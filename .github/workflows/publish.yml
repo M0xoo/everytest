@@ -72,7 +72,7 @@ jobs:
           rm -r files/built/npm
           mkdir files/draft
           cp files/built/everytest-*.tar.gz install.sh install.ps1 files/draft
-          SIGN_IDENTITY=- scripts/release/sign.sh --no-notarize files/draft/everytest-macos-*.tar.gz
+          SIGN_IDENTITY=- scripts/release/sign.sh --no-notarize files/draft/everytest-*macos-*.tar.gz
           export EVERYTEST_DIST=$PWD/files/draft
           scripts/release/checksums.sh
           node scripts/release/formula.mjs
@@ -109,14 +109,17 @@ jobs:
       - name: The Mac programs are signed by us and notarized, and nothing else changed since the build
         run: |
           for system in arm64 x86_64; do
-            mac=everytest-macos-$system.tar.gz
-            if [ "$GITHUB_REF_TYPE" = tag ]; then
-              scripts/release/check-signature.sh "files/draft/$mac" "files/built/$mac"
-            else
-              ! scripts/release/check-signature.sh "files/draft/$mac" || { echo "::error::it accepts programs that we did not sign"; exit 1; }
-              scripts/release/same-programs.sh "files/draft/$mac" "files/built/$mac"
-            fi
-            for os in linux windows; do cmp "files/draft/everytest-$os-$system.tar.gz" "files/built/everytest-$os-$system.tar.gz"; done
+            for mac in everytest-macos-$system.tar.gz everytest-studio-macos-$system.tar.gz; do
+              if [ "$GITHUB_REF_TYPE" = tag ]; then
+                scripts/release/check-signature.sh "files/draft/$mac" "files/built/$mac"
+              else
+                ! scripts/release/check-signature.sh "files/draft/$mac" || { echo "::error::it accepts programs that we did not sign"; exit 1; }
+                scripts/release/same-programs.sh "files/draft/$mac" "files/built/$mac"
+              fi
+            done
+            for os in linux windows; do
+              for file in everytest-$os-$system.tar.gz everytest-studio-$os-$system.tar.gz; do cmp "files/draft/$file" "files/built/$file"; done
+            done
           done
           for file in install.sh install.ps1; do cmp "files/draft/$file" "$file"; done
           mkdir -p target/dist

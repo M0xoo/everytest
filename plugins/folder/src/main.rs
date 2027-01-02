@@ -11,14 +11,16 @@ use std::{
 
 use everytest_plugin_sdk::{
     Action, Events, Json, Plugin, PluginError, Result, Setting,
-    connection::{DATA, Data, ENDED, Ended, KIND, PLACE, SAID, SANDBOX, START, STAYS, Said, Start, Target, WRITE},
-    from_json, serve, to_json,
+    connection::{Data, ENDED, Ended, KIND, PLACE, SANDBOX, START, STAYS, Start, Target, WRITE},
+    from_json,
+    program::{emit, follow},
+    serve, to_json,
 };
 use serde_json::value::RawValue;
 use sha2::{Digest, Sha256};
 use tokio::{
-    io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
-    process::{Child, ChildStdin, Command},
+    io::AsyncWriteExt,
+    process::{ChildStdin, Command},
     sync::Mutex,
     task::JoinHandle,
     time::timeout,
@@ -58,8 +60,6 @@ const NEEDED: &[&str] = &[
 const NEEDED_FAMILIES: &[&str] = &["LC_", "XDG_"];
 /// How long the program may take to end what it started.
 const FAREWELL: Duration = Duration::from_secs(5);
-/// How long its output is still read once it has ended, as something that it started may hold it open.
-const REST: Duration = Duration::from_secs(1);
 
 #[derive(Default)]
 struct Folder {
@@ -185,50 +185,13 @@ impl Place {
             .spawn()
             .map_err(|error| PluginError::internal(format!("cannot start a program here: {error}")))?;
         *self.program.input.lock().await = process.stdin.take();
-        *self.program.running.lock().unwrap() = Some(tokio::spawn(follow(process, self.events.clone())));
+        let events = self.events.clone();
+        *self.program.running.lock().unwrap() = Some(tokio::spawn(async move {
+            let code = follow(process, &events).await;
+            emit(&events, ENDED, &Ended { code, lost: None });
+        }));
         Ok(())
     }
-}
-
-/// Passes on what the program does until it ends.
-async fn follow(mut process: Child, events: Events) {
-    let (Some(mut output), Some(errors)) = (process.stdout.take(), process.stderr.take()) else { return };
-    let pass_on = async {
-        let mut buffer = vec![0; 32 * 1024];
-        while let Ok(count @ 1..) = output.read(&mut buffer).await {
-            emit(&events, DATA, &Data { data: buffer[..count].to_vec() });
-        }
-    };
-    let listen = async {
-        let mut lines = BufReader::new(errors).lines();
-        while let Ok(Some(text)) = lines.next_line().await {
-            emit(&events, SAID, &Said { text });
-        }
-    };
-    let all = async { tokio::join!(pass_on, listen) };
-    tokio::pin!(all);
-    let mut is_read = false;
-    let status = loop {
-        tokio::select! {
-            status = process.wait() => break status,
-            _ = &mut all, if !is_read => is_read = true,
-        }
-    };
-    if !is_read {
-        let _ = timeout(REST, all).await;
-    }
-    emit(&events, ENDED, &Ended { code: status.ok().map(code), lost: None });
-}
-
-#[cfg(unix)]
-fn code(status: std::process::ExitStatus) -> i32 {
-    use std::os::unix::process::ExitStatusExt;
-    status.code().unwrap_or_else(|| 128 + status.signal().unwrap_or_default())
-}
-
-#[cfg(windows)]
-fn code(status: std::process::ExitStatus) -> i32 {
-    status.code().unwrap_or(1)
 }
 
 #[cfg(unix)]
@@ -243,12 +206,6 @@ fn shell(command: &str) -> Command {
     let mut shell = Command::new("cmd");
     shell.raw_arg(format!("/D /S /C \"{command}\""));
     shell
-}
-
-fn emit(events: &Events, name: &str, data: &impl serde::Serialize) {
-    if let Ok(data) = to_json(data) {
-        events.emit(name, data);
-    }
 }
 
 fn is_needed(name: &str) -> bool {
@@ -271,7 +228,8 @@ fn take(locks: &Path, project: &Path) -> io::Result<(String, fs::File)> {
         Sha256::digest(project.as_os_str().as_encoded_bytes()).iter().take(4).map(|byte| format!("{byte:02x}")).collect();
     for number in 1_u32.. {
         let name = format!("{project}-{number}");
-        let file = fs::File::options().create(true).append(true).open(locks.join(&name))?;
+        // Windows locks no file that is opened only to append to it.
+        let file = fs::File::options().read(true).create(true).append(true).open(locks.join(&name))?;
         match file.try_lock() {
             Ok(()) => return Ok((name, file)),
             Err(fs::TryLockError::WouldBlock) => {}
@@ -295,11 +253,12 @@ mod tests {
         let locks = env::temp_dir().join(format!("everytest-folder-{}", std::process::id()));
         let [shop, other] = ["/shop", "/other"].map(Path::new);
         let (first, one) = take(&locks, shop).unwrap();
-        let (second, _two) = take(&locks, shop).unwrap();
+        let (second, two) = take(&locks, shop).unwrap();
         assert_eq!(first.strip_suffix("-1"), second.strip_suffix("-2"));
         assert_ne!(take(&locks, other).unwrap().0, first);
         drop(one);
         assert_eq!(take(&locks, shop).unwrap().0, first);
+        drop(two);
         fs::remove_dir_all(locks).unwrap();
     }
 }

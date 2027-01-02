@@ -1,12 +1,12 @@
 // Whoever runs a server can put a program of their own in the place of ours, and is told what is wrong with it.
 import { createHmac } from 'node:crypto';
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer, request as ask } from 'node:http';
 import { join } from 'node:path';
 import type { AddressInfo } from 'node:net';
 import { freePort } from '../project';
 import { place } from './aws';
-import { ended, expect, started, test as base } from './team';
+import { ended, expect, removeMachines, started, test as base } from './team';
 
 const everytest = process.env.EVERYTEST_UNDER_TEST!;
 const KEY = 'the-key-of-the-page';
@@ -101,6 +101,72 @@ for (const [kind, what, from, to, says] of FAULTS) {
     expect(exitCode).toBe(1);
   });
 }
+
+// Its machines are gotten to at an address, and not through the server.
+const reach = `
+function reach(place, { owner, name }) {
+  if (!isOn(place, owner, name)) throw failure('closed', \`\${name} is not on\`);
+  const { url, token } = JSON.parse(readFileSync(join(place, '../door.json'), 'utf8'));
+  return { url: \`\${url}/\${name}\`, headers: { 'x-aws-proxy-auth': token } };
+}
+`;
+
+for (const [what, pass, says, code] of [['gets to a machine at the address of its plugin', 'token', '✓ carries on a run after it was killed three times', 0], ['finds an address that lets nobody in', "'another'", '✗ starts EveryTest on the machine', 1]] as const) {
+  test(`plugin check ${what}`, async ({ run, folder }) => {
+    test.setTimeout(120_000);
+    const machines = mkdtempSync('/tmp/em-');
+    const door = await started(['node', join(__dirname, 'door.mjs'), machines], machines, {});
+    await run('plugin', 'new', 'machines', 'ours.mjs');
+    let source = readFileSync(join(folder, 'ours.mjs'), 'utf8');
+    for (const [from, to] of [
+      ["kinds: ['machines', 'connection']", "kinds: ['machines']"],
+      ["    if (place && action === 'offer')", "    if (place && action === 'reach') return reach(place, params);\n    if (place && action === 'offer')"],
+      ['const places =', `${reach.replace("'x-aws-proxy-auth': token", `'x-aws-proxy-auth': ${pass}`)}\nconst places =`],
+    ] as const) {
+      expect(source).toContain(from);
+      source = source.replace(from, () => to);
+    }
+    writeFileSync(join(folder, 'ours.mjs'), source);
+    const { said, exitCode } = await run('plugin', 'check', './ours.mjs', `folder=${machines}/on`);
+    await ended(door.process);
+    removeMachines(machines);
+    rmSync(machines, { recursive: true, force: true });
+    expect(said).toContain('✓ has a way to its machines (without the server)');
+    expect(said).toContain('On the machine, at the address of `reach`:');
+    expect(said).toContain(says);
+    expect(exitCode).toBe(code);
+  });
+}
+
+test('a way to the machine of a server is checked without one', async ({ run }) => {
+  test.setTimeout(120_000);
+  const ours = await run('plugin', 'check', 'cloud');
+  expect(ours.said).toContain('✓ gives up when the server refuses the run');
+  expect(ours.said).toContain('✓ carries on a run after it was killed three times');
+  expect(ours.said).not.toContain('✗');
+  expect(ours.exitCode).toBe(0);
+  // It asks the server only after it has answered `start`.
+  const another = await run('plugin', 'check', join(__dirname, '../strangers/programs/way.py'));
+  expect(another.said.match(/✗[^:\n]*/g)).toEqual(['✗ gives up when the server refuses the run']);
+  expect(another.exitCode).toBe(1);
+});
+
+test('a plugin of several kinds is checked as each that its options are for', async ({ run, folder }) => {
+  await run('plugin', 'new', 'storage', 'ours.mjs');
+  const code = readFileSync(join(folder, 'ours.mjs'), 'utf8');
+  const withKinds = (kinds: string) => {
+    expect(code).toContain("kinds: ['storage', 'files']");
+    writeFileSync(join(folder, 'ours.mjs'), code.replace("kinds: ['storage', 'files']", `kinds: [${kinds}]`));
+    return run('plugin', 'check', './ours.mjs', 'file=check.json');
+  };
+  const one = await withKinds("'storage', 'files', 'machines'");
+  expect(one.said).toContain('✓ keeps a value as it is');
+  expect(one.said).not.toMatch(/✗|As `/);
+  expect(one.exitCode).toBe(0);
+  const both = await withKinds("'storage', 'files', 'sign-in'");
+  expect(both.said).toMatch(/As `storage`:[^]*✓ keeps a value as it is[^]*As `sign-in`:[^]*✗/);
+  expect(both.exitCode).toBe(1);
+});
 
 test('a server works the same with both in the place of ours', async ({ run, folder, person, request }) => {
   await run('plugin', 'new', 'storage', 'storage.mjs');

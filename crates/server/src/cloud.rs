@@ -12,7 +12,7 @@ use reqwest::Method;
 use tokio::{signal, sync::watch, time::sleep};
 
 use crate::{
-    api::{Heard, JobKey, State},
+    api::{Heard, JobKey, OnMachine, State},
     send::{Beat, Failed, Proof, Sending, say, send, server},
 };
 
@@ -48,6 +48,7 @@ pub async fn check(
     })?;
     // The machine ends with the run, so nothing can wait there.
     options.keep_after = None;
+    options.is_alone = true;
     options.tells_where = options.record && !options.list;
     let mut sending = Sending::new(server()?, proof, PathBuf::new());
     let run = describe(directory.to_owned(), options.env.clone()).await;
@@ -104,7 +105,22 @@ async fn wait(sending: &Sending, id: &str) -> Result<bool> {
         let mut pause = LONG_PAUSE;
         let request = sending.server.request(Method::POST, &format!("/v1/runs/{id}/events?from=0"));
         match sending.ask::<Heard>(request).await {
-            Ok(Heard { state: State::Running, .. }) => return Ok(true),
+            Ok(Heard { state: State::Running, .. }) => {
+                let request = sending.server.request(Method::POST, &format!("/v1/runs/{id}/reach"));
+                match sending.ask::<OnMachine>(request).await {
+                    Ok(OnMachine { is_on: true, .. }) => return Ok(true),
+                    Ok(OnMachine { why, .. }) => {
+                        let why = why.unwrap_or_else(|| "it is not on yet".into());
+                        if told.as_ref() != Some(&why) {
+                            eprintln!("  Waiting for its machine: {why}");
+                            told = Some(why);
+                        }
+                    }
+                    // If it is over by now, the next answer says why.
+                    _ => {}
+                }
+                tries = 0;
+            }
             Ok(Heard { state: State::Waiting, why, .. }) => {
                 if why.is_none() {
                     pause = PAUSE;

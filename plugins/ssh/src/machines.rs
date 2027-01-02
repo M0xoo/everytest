@@ -8,10 +8,11 @@ use std::{collections::HashMap, process::Stdio, sync::Mutex as Held, time::Durat
 use everytest_plugin_sdk::{
     PluginError, Result,
     machines::{List, Offer, Start, Started, Stop, Wants},
+    program,
 };
 use futures_util::future::join_all;
 use serde_json::{Map, Value};
-use tokio::{io::AsyncWriteExt, time::timeout};
+use tokio::{io::AsyncWriteExt, process::Command, time::timeout};
 
 use crate::{explain, quoted, ssh};
 
@@ -66,14 +67,23 @@ async fn ask(host: &str, words: &[&str]) -> Result<String> {
             // If the computer hangs up, what it said says why.
             let _ = input.write_all(SCRIPT.as_bytes()).await;
         }
-        process.wait_with_output().await.map_err(PluginError::internal)
+        program::wait_with_output(process).await.map_err(PluginError::internal)
     };
     let output = timeout(PATIENCE, asked).await.map_err(|_| PluginError::internal(format!("{host} does not answer")))??;
     if output.status.success() {
         return Ok(String::from_utf8_lossy(&output.stdout).trim().to_owned());
     }
     let said: Vec<String> = String::from_utf8_lossy(&output.stderr).lines().map(str::to_owned).collect();
-    Err(PluginError::internal(format!("{host}: {}", explain(host, &said))))
+    let problem = explain(host, &said);
+    // The keys and the known computers are those of the user that the server runs as, who may not be whoever reads this.
+    let who = if problem.contains("`ssh ") { user().await } else { None };
+    let who = who.map(|user| format!(". All of this is about {user}, the user of the server: put `sudo -u {user}` in front"));
+    Err(PluginError::internal(format!("{host}: {problem}{}", who.unwrap_or_default())))
+}
+
+async fn user() -> Option<String> {
+    let said = program::output(Command::new("id").arg("-un")).await.ok().filter(|said| said.status.success())?;
+    Some(String::from_utf8_lossy(&said.stdout).trim().to_owned())
 }
 
 async fn look(host: &str) -> Result<Look> {
@@ -113,18 +123,18 @@ impl Places {
 
     /// The least that any of them has. One that is off now does not keep the server from starting.
     pub async fn offer(&self, hosts: &[String]) -> Offer {
-        let mut least = None;
+        let (mut least, mut problems) = (None, Vec::new());
         for (_, look) in look_at(hosts).await {
             match look {
                 Ok(Look { processors, memory, .. }) => {
                     let (most_processors, most_memory) = least.unwrap_or((processors, memory));
                     least = Some((processors.min(most_processors), memory.min(most_memory)));
                 }
-                Err(error) => eprintln!("  ! machines: {error}"),
+                Err(error) => problems.push(error.message),
             }
         }
         let (processors, memory) = least.unwrap_or((1, 1));
-        Offer { processors, memory: memory.max(1), start: 0.0, minute: 0.0, least: 0 }
+        Offer { processors, memory: memory.max(1), start: 0.0, minute: 0.0, least: 0, problems }
     }
 
     pub async fn start(&self, hosts: &[String], start: Start) -> Result<Started> {
@@ -142,7 +152,7 @@ impl Places {
         looks.sort_by_key(|(_, look)| {
             look.as_ref().map_or(3, |look| if look.claim == claim { 0 } else { 1 + u8::from(!look.claim.is_empty()) })
         });
-        let (mut is_taken, mut problem) = (false, None);
+        let (mut taken, mut problems) = (Vec::new(), Vec::new());
         for (host, look) in looks {
             let answer = match look {
                 Err(error) => Err(error),
@@ -154,19 +164,20 @@ impl Places {
                     self.0.lock().unwrap().insert(name, host.clone());
                     return Ok(Started { is_on: true, why: None });
                 }
-                Ok("taken") => is_taken = true,
+                Ok("taken") => taken.push(host.as_str()),
                 Ok("other") => {}
-                Ok(answer) => problem = Some(PluginError::internal(format!("{host} answers {answer:?}"))),
-                Err(_) => problem = answer.err(),
+                Ok(answer) => problems.push(format!("{host} answers {answer:?}")),
+                Err(error) => problems.push(error.message.clone()),
             }
         }
-        match problem {
-            _ if is_taken => {
-                Ok(Started { is_on: false, why: Some("its computers all have other runs at the moment".to_owned()) })
-            }
-            Some(problem) => Err(problem),
-            None => Err(PluginError::invalid("none of the `hosts` is such a machine")),
+        if !taken.is_empty() {
+            problems.insert(0, format!("other runs have {}", taken.join(" and ")));
+            return Ok(Started { is_on: false, why: Some(problems.join("; ")) });
         }
+        if problems.is_empty() {
+            return Err(PluginError::invalid("none of the `hosts` is such a machine"));
+        }
+        Err(PluginError::internal(problems.join("; ")))
     }
 
     pub async fn stop(&self, hosts: &[String], Stop { owner, name }: Stop) -> Result<()> {
@@ -174,7 +185,10 @@ impl Places {
         let known = self.0.lock().unwrap().get(&name).cloned();
         let hosts = known.as_ref().map_or(hosts, std::slice::from_ref);
         for stopped in join_all(hosts.iter().map(|host| ask(host, &words))).await {
-            stopped?;
+            // What is on a computer that does not answer is stopped once the server finds it there again, or ends by itself.
+            if let Err(error) = stopped {
+                eprintln!("  ! machines: {error}");
+            }
         }
         self.0.lock().unwrap().remove(&name);
         Ok(())

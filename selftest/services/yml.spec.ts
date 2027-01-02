@@ -19,6 +19,7 @@ const YML = `sandbox:
     CACHE: "{cache.url}"
     PAPERS: "{papers.url}"
     POST: "{post.url}"
+    POST_OFFICE: "{post.management}"
     LOG: "{log.url}"
     FILES: "{files.url}"
     WORDS: "{pg.password} {my.password} {files.password}"
@@ -42,7 +43,10 @@ test.describe('the others', () => {
   test('kafka', async ({ kafka }) => { await kafka.send('things', { name: 'mine' }); await expect(kafka.topic('things')).toContainMessage({ name: 'mine' }); });
   test('s3', async ({ s3 }) => { await s3.put('things/a.json', { name: 'mine' }); await expect(s3.object('things/a.json')).toHaveValue({ name: 'mine' }); });
 });
-// Its fixture also needs the port for management, which the address does not have, so the server itself is asked.
+test.describe('with its management', () => {
+  test.use({ rabbitmqOptions: { server: process.env.POST, management: process.env.POST_OFFICE } });
+  test('a test publishes', async ({ rabbitmq }) => { await rabbitmq.declare('things'); await rabbitmq.publish('things', { name: 'mine' }); await expect(rabbitmq.published('things')).toContainMessage({ name: 'mine' }); });
+});
 test('rabbitmq', async ({ terminal }) => {
   const { username, password, port, pathname } = new URL(process.env.POST!);
   const id = (await terminal.exec(['docker', 'ps', '-q', '--filter', 'publish=' + port])).stdout.trim();
@@ -69,7 +73,7 @@ test.describe.configure({ mode: 'serial' });
 test('every service has its server for one run, and none stays', async ({ project }) => {
   await prepare(project);
   const { said, exitCode } = await project.run([everytest, 'check'], { HOME: project.at('home') });
-  expect(said).toContain('8 passed');
+  expect(said).toContain('9 passed');
   expect(said).toContain('••• ••• •••');
   expect(exitCode).toBe(0);
   await gone(project, () => containers(project), 30_000);

@@ -41,6 +41,8 @@ everytest machine office
 
 It says how fast each machine of the group answers, its system, its versions of EveryTest and Node, how much of its disk is free, and which runs go on there now. It sees only runs of the account you connect with. Like a first run, it sets up EveryTest there if this version is missing. It fails if one of the machines cannot be reached, so a script can ask it too.
 
+EveryTest runs your own `ssh`. To log in only once for several commands, turn on `ControlMaster` in your SSH config.
+
 A run warns you as well when less than 1 GB is free there.
 
 ### A machine with another system
@@ -68,8 +70,8 @@ A build of your own has no release. Build the same source for the other system t
 |---|---|
 | Files of the project | Those that are new or changed since the last run. What you delete goes there too |
 | What Git ignores | Stays on your computer, `node_modules` included |
-| Files that look like secrets and are not in Git: `.env`, `.envrc`, `.npmrc`, `.netrc`, SSH keys, and those that end in `.pem`, `.key`, `.crt`, `.cer`, `.p12`, `.pfx`, `.jks` or `.keystore` | Stay on your computer |
-| Environment variables | Stay on your computer, except `CI`, `TZ`, `NO_COLOR` and `FORCE_COLOR` |
+| Files that look like secrets and are not in Git: `.env` and others that begin with `.env.`, `.envrc`, `.npmrc`, `.netrc`, SSH keys, and those that end in `.pem`, `.key`, `.crt`, `.cer`, `.p12`, `.pfx`, `.jks` or `.keystore` | Stay on your computer |
+| Environment variables | Stay on your computer, except `CI`, `TZ`, `NO_COLOR`, `FORCE_COLOR`, `EVERYTEST_RUNTIME`, and those of Playwright that say where `json` and `junit` go |
 
 The output names the files that look like secrets and were not sent. If a test fails and asked for something that Git ignores, the end of the output says so. A test file that Git ignores and your config runs all the same, as with `respectGitIgnore: false`, makes the run fail and is named: send it with `git add -f`, or copy it to the machine once.
 
@@ -95,9 +97,19 @@ everytest attach
 
 It shows the last run in this folder from its beginning, goes on with it if it is not over, and fetches its reports.
 
-It works in the folder, and on the computer, where you started the run.
+It works in the folder, and on the computer, where you started the run. `Ctrl-C` stops the run on the machine too.
 
-`Ctrl-C` stops the run on the machine too.
+## Join a run from another computer
+
+`everytest machine office` shows the address of each run that goes on there. Give it to `attach`, in your copy of the project:
+
+```sh
+everytest attach --on office 3f9c21d07b5e-8a41c6e2f07d93b5
+```
+
+It shows the run from its beginning, goes on with it, and fetches its reports, traces and pictures. Files of the project that tests changed are only named, and stay as they are in your copy. `Ctrl-C` only stops looking: the run goes on.
+
+This needs no more than `--on office` does: a login to the same account on the machine.
 
 ## Fix and carry on
 

@@ -44,6 +44,6 @@ jobs:
       - run: |
           node bench/measure.mjs api target/release/everytest --rounds 20 --tools hurl --out results > /dev/null
           node bench/board.mjs show results/api.json
-          node bench/board.mjs add results/api.json > /dev/null; git diff --stat; git diff bench/board.json | grep seconds | head -2 | cut -c1-200
+          node bench/board.mjs add results/api.json > /dev/null; git diff --stat; git diff bench/board.json > changed; grep -m 2 seconds changed | cut -c1-200
           node bench/gate.mjs target/release/everytest target/release/everytest --suites api
         shell: bash

@@ -55,7 +55,10 @@ const LISTEN: &str = "{
         if (pressed instanceof HTMLInputElement && pressed.type === 'file') globalThis.__everytest_asks = pressed;
     }, true);
     document.addEventListener('__everytest_call', ({ detail }) => tell({ call: detail }));
-    navigation.addEventListener('currententrychange', () => tell({ url: location.href }));
+    const moved = () => tell({ url: location.href });
+    for (const event of ['popstate', 'hashchange']) addEventListener(event, moved);
+    // Comes before the address changes.
+    navigation.addEventListener('navigate', ({ destination }) => destination.sameDocument && queueMicrotask(moved));
 }";
 
 /// WebKit has no word for having nothing to do.

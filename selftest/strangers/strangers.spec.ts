@@ -534,3 +534,41 @@ test('prints the total', async ({ terminal }) => {
   expect(refused.stdout).toContain('Only files of tests may change');
   expect(shop.read('receipt.py')).toContain('Totl');
 });
+
+test('Studio has a page of a stranger, and a button next to a failed test', async ({ shop }) => {
+  shop.take('quarantine.rb');
+  shop.write({ 'everytest.config.ts': "export default { studio: [{ plugin: './tools/quarantine.rb', file: 'aside.txt' }] };\n" });
+  const env = Object.fromEntries(Object.entries({ ...process.env, ...shop.env, USER: 'ada' }).filter(([, value]) => value !== null)) as NodeJS.ProcessEnv;
+  // As Studio talks to its plugins.
+  const pages = spawn(shop.everytest, ['pages'], { cwd: shop.directory, env, stdio: ['pipe', 'pipe', 'inherit'] });
+  shop.running.push(pages);
+  let said = '';
+  pages.stdout.on('data', (data) => (said += data));
+  const next = async () => {
+    await expect.poll(() => said, { timeout: 20_000 }).toContain('\n');
+    const [line] = said.split('\n', 1);
+    said = said.slice(line.length + 1);
+    return JSON.parse(line);
+  };
+  expect(await next()).toEqual({ plugins: ['./tools/quarantine.rb'] });
+  let id = 0;
+  const ask = async (action: string, params?: object) => {
+    pages.stdin.write(`${JSON.stringify({ id: ++id, plugin: 0, action, params })}\n`);
+    const { id: of, result, error } = await next();
+    expect(of).toBe(id);
+    return error ?? result;
+  };
+  const about = { test: { file: 'checkout.spec.ts', line: 4, titles: ['places an order'], status: 'failed', error: 'no element matches' } };
+  const name = 'checkout.spec.ts › places an order';
+  expect(await ask('start')).toEqual({ pages: { pages: [{ id: 'quarantine', name: 'Quarantine' }] } });
+  expect((await ask('about', about)).blocks).toContainEqual({ block: 'action', id: 'aside', name: 'Put it aside' });
+  const press = { action: 'aside', press: 'p1', about };
+  expect(await ask('act', press)).toEqual({ said: `${name} is put aside` });
+  expect(await ask('act', press)).toEqual({ said: `${name} is put aside` });
+  expect(shop.read('aside.txt').split('\n').slice(1)).toEqual([`${name}\tfailed: no element matches\tada`, '']);
+  const { blocks } = await ask('page', { page: 'quarantine' });
+  expect(blocks).toContainEqual(expect.objectContaining({ block: 'list', rows: [expect.objectContaining({ text: name, more: 'by ada: failed: no element matches' })] }));
+  expect((await ask('about', about)).blocks).toContainEqual({ block: 'action', id: 'back', name: 'Take it back' });
+  expect(await ask('act', { action: 'back', press: 'p2', about })).toEqual({ said: `${name} is taken back` });
+  expect(shop.read('aside.txt')).not.toContain(name);
+});

@@ -3,7 +3,7 @@
 use everytest_plugin_sdk::{PluginError, Result};
 use serde_json::Value;
 
-use crate::is_same;
+use crate::{fits, is_same};
 
 /// How many messages the report of a failure shows.
 const SHOWN: usize = 10;
@@ -50,6 +50,7 @@ pub fn check(matcher: &str, wanted: Option<&Value>, messages: &[Message]) -> Res
 /// A message can have more fields than the test names.
 fn is_like(wanted: &Value, body: &Value) -> bool {
     match (wanted, body) {
+        _ if let Some(fits) = fits(wanted, body, is_same) => fits,
         (Value::Object(all), Value::Object(fields)) => {
             all.iter().all(|(name, wanted)| fields.get(name).is_some_and(|value| is_same(wanted, value)))
         }

@@ -326,6 +326,11 @@ pub trait Host: Any {
         None
     }
 
+    /// The values that its JSON is made of.
+    fn parts(&self) -> &[Value] {
+        &[]
+    }
+
     /// What `typeof` says.
     fn type_name(&self) -> &'static str {
         "object"
@@ -632,6 +637,7 @@ impl Value {
             Self::Number(number) if number.is_finite() => {}
             Self::Number(_) => found.push((place.to_owned(), self.show())),
             _ if self.to_json().is_none() => found.push((place.to_owned(), self.show())),
+            Self::Host(host) => host.parts().iter().for_each(|part| part.without_json(place, found)),
             _ => {}
         }
     }

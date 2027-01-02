@@ -7,7 +7,7 @@ mod server;
 use std::time::Duration;
 
 use everytest_plugin_sdk::Pattern;
-use serde_json::Value;
+use serde_json::{Value, json};
 use tokio::{
     sync::watch,
     time::{Instant, sleep, timeout},
@@ -38,11 +38,66 @@ pub fn is_same(wanted: &Value, value: &Value) -> bool {
         (Value::Object(pattern), Value::String(text)) if pattern.contains_key("regex") => {
             Pattern::parse(wanted, false).is_ok_and(|pattern| !pattern.find(text).is_empty())
         }
+        _ if let Some(fits) = fits(wanted, value, is_same) => fits,
         (Value::Array(_) | Value::Object(_), Value::String(text)) => {
-            serde_json::from_str::<Value>(text).is_ok_and(|value| *wanted == value)
+            serde_json::from_str::<Value>(text).is_ok_and(|value| !value.is_string() && is_same(wanted, &value))
+        }
+        (Value::Array(wanted), Value::Array(items)) => {
+            wanted.len() == items.len() && wanted.iter().zip(items).all(|(wanted, item)| is_same_inside(wanted, item))
+        }
+        (Value::Object(all), Value::Object(fields)) => {
+            let is_in = |(name, wanted): (&String, &Value)| fields.get(name).is_some_and(|value| is_same_inside(wanted, value));
+            all.len() == fields.len() && all.iter().all(is_in)
         }
         _ => wanted == value,
     }
+}
+
+/// JSON has truth values of its own.
+fn is_same_inside(wanted: &Value, value: &Value) -> bool {
+    if wanted.is_boolean() { wanted == value } else { is_same(wanted, value) }
+}
+
+/// Whether a value is what `expect.any()` and the like stand for, if `wanted` is one of them. `has` compares what they hold.
+pub fn fits(wanted: &Value, value: &Value, has: fn(&Value, &Value) -> bool) -> Option<bool> {
+    let (name, held) = (wanted.get("fits")?.as_str()?, wanted.get("wanted")?);
+    let parsed = value.as_str().and_then(|text| serde_json::from_str::<Value>(text).ok());
+    let json = parsed.as_ref().filter(|json| json.is_array() || json.is_object()).unwrap_or(value);
+    let fits = match name {
+        "anything" => !value.is_null(),
+        "any" => match held.as_str()? {
+            "Array" => json.is_array(),
+            "Boolean" => value.is_boolean() || matches!(value.as_i64(), Some(0 | 1)),
+            "Number" => value.is_number(),
+            "Object" => json.is_array() || json.is_object(),
+            "String" => value.is_string(),
+            _ => return None,
+        },
+        "arrayContaining" => {
+            let is_in = |wanted: &Value| json.as_array().is_some_and(|items| items.iter().any(|item| has(wanted, item)));
+            held.as_array()?.iter().all(is_in)
+        }
+        "arrayOf" => json.as_array().is_some_and(|items| items.iter().all(|item| has(held, item))),
+        "objectContaining" => {
+            let fields = json.as_object();
+            let is_in =
+                |(name, wanted): (&String, &Value)| fields.and_then(|all| all.get(name)).is_some_and(|value| has(wanted, value));
+            fields.is_some() && held.as_object()?.iter().all(is_in)
+        }
+        "stringContaining" => value.as_str().is_some_and(|text| held.as_str().is_some_and(|part| text.contains(part))),
+        "stringMatching" => {
+            let pattern = held.as_str().map(|source| json!({ "regex": source }));
+            let pattern = Pattern::parse(pattern.as_ref().unwrap_or(held), false).ok()?;
+            value.as_str().is_some_and(|text| pattern.is_all_of(text))
+        }
+        "closeTo" => {
+            let digits = wanted.get("digits").and_then(Value::as_f64).unwrap_or(2.0);
+            let apart = value.as_f64()? - held.as_f64()?;
+            apart.abs() < 10_f64.powf(-digits) / 2.0
+        }
+        _ => return None,
+    };
+    Some(fits != wanted["not"].as_bool().unwrap_or_default())
 }
 
 /// Tells when a service may have changed.

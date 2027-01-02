@@ -64,6 +64,7 @@ If your app says `database is locked`, it wrote while a check was reading and di
 ```ts
 await expect(database.table('customers')).toHaveRows([{ name: 'Ada' }, { name: 'Bob' }]);
 await expect(database.table('customers')).toContainRow({ name: /^A/ });
+await expect(database.table('customers')).toContainRow({ id: expect.any(Number), name: expect.stringContaining('leo') });
 const { id } = await database.table('customers', { name: 'Bob' }).row();
 expect(await database.run('DELETE FROM customers WHERE id = ?', id)).toBe(1);
 ```

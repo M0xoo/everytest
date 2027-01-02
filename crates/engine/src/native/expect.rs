@@ -154,6 +154,23 @@ impl Host for Fits {
     fn call(self: Rc<Self>, _: Rc<World>, method: Name, _: Vec<Value>) -> Local<Flow<Value>> {
         Box::pin(std::future::ready(Err(Stop::missing(&method))))
     }
+    /// For a plugin, which has to compare by itself.
+    fn to_json(&self) -> Option<serde_json::Value> {
+        let wanted = match self.arguments.first() {
+            Some(Value::Native(native)) if matches!(native.name, "Array" | "Boolean" | "Number" | "Object" | "String") => {
+                native.name.into()
+            }
+            Some(wanted) => wanted.to_json()?,
+            None => serde_json::Value::Null,
+        };
+        let digits = self.arguments.get(1).and_then(Value::as_number);
+        Some(serde_json::json!({ "fits": self.name, "wanted": wanted, "digits": digits, "not": self.not }))
+    }
+
+    fn parts(&self) -> &[Value] {
+        if self.name == "any" { &[] } else { &self.arguments }
+    }
+
     fn describe(&self) -> String {
         let arguments: Vec<_> = self
             .arguments

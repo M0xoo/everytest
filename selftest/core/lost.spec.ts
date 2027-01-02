@@ -11,7 +11,7 @@ const WRONG = {
   "expect(database.table('things')).not.toContainRow({ name: nobody.name })": 'toContainRow() got undefined as "name"',
   "expect(database.table('things')).toHaveRows([{ n: 1, name: nobody.name }])": 'toHaveRows() got undefined as "[0].name"',
   "expect(database.table('things')).toContainRow({ n: NaN })": 'toContainRow() got NaN as "n"',
-  "expect(database.table('things')).toContainRow({ n: expect.any(String) })": 'toContainRow() got ',
+  "expect(database.table('things')).toContainRow(expect.objectContaining({ name: nobody.name }))": 'toContainRow() got undefined as "name"',
   "expect(database.table('things', { name: nobody.name })).toHaveCount(1)": 'table() got undefined as "name"',
   "expect(database.table('things', nobody.name)).toHaveCount(1)": 'table() got undefined,',
   "expect(database.query('SELECT * FROM things WHERE name = ?', nobody.name)).toBeEmpty()": 'query() got undefined,',

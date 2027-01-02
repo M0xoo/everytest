@@ -11,6 +11,7 @@ mod event;
 pub mod for_node;
 mod format_worker;
 mod formats;
+mod git;
 mod ground;
 pub mod keeper;
 mod native;

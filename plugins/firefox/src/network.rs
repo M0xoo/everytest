@@ -24,6 +24,8 @@ pub struct Gate {
     patterns: Vec<String>,
     /// What the browser calls our wish to stop requests.
     intercept: Option<String>,
+    /// Requests that wait for what the test decides.
+    held: BTreeSet<String>,
     /// Requests that were given the credentials; asking again means they are wrong.
     signed_in: BTreeSet<String>,
 }
@@ -91,7 +93,12 @@ impl Tab {
         let is_blocked = params["isBlocked"] == true;
         let is_held = is_blocked && {
             let address = url.split('#').next().unwrap_or_default();
-            self.gate.lock().unwrap().patterns.iter().any(|pattern| fits(pattern.as_bytes(), address.as_bytes()))
+            let mut gate = self.gate.lock().unwrap();
+            let is_meant = gate.patterns.iter().any(|pattern| fits(pattern.as_bytes(), address.as_bytes()));
+            if is_meant {
+                gate.held.insert(id.to_owned());
+            }
+            is_meant
         };
         if is_blocked && !is_held {
             drop(self.bidi.send("network.continueRequest", json!({ "request": id })));
@@ -279,6 +286,11 @@ impl Page {
         let intercept = match known {
             Some(known) => {
                 self.tab.bidi.send("network.removeIntercept", json!({ "intercept": known })).await?;
+                // The browser still waits for a decision about these, which may never come.
+                let held = std::mem::take(&mut self.tab.gate.lock().unwrap().held);
+                for id in held {
+                    drop(self.tab.bidi.send("network.continueRequest", json!({ "request": id })));
+                }
                 None
             }
             None => {
@@ -292,6 +304,7 @@ impl Page {
     }
 
     pub async fn decide(&self, id: &str, decision: Decision) -> Result<()> {
+        self.tab.gate.lock().unwrap().held.remove(id);
         let body = |given: &Value| json!({ "type": "base64", "value": given });
         let headers = |given: &Value| {
             let given = given.as_array().into_iter().flatten();

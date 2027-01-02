@@ -33,6 +33,18 @@ test('every page names its address on everytest.dev', async ({ site }) => {
   }
 });
 
+test('search engines find every page, and the proofs that the site is ours', async ({ site }) => {
+  const file = (name: string) => readFileSync(join(site, name), 'utf8');
+  expect(file('robots.txt')).toBe('User-agent: *\nAllow: /\n\nSitemap: https://everytest.dev/sitemap.xml\n');
+  const listed = [...file('sitemap.xml').matchAll(/<loc>(.*?)<\/loc>/g)].map(([, address]) => address);
+  expect(listed.sort()).toEqual(PATHS.map((path) => `https://everytest.dev/${path}`).sort());
+  expect(file('googleed01775f8351ca5c.html')).toBe('google-site-verification: googleed01775f8351ca5c.html');
+  expect(file('7702f100eaecb95daab12ff31d6c670f.txt')).toBe('7702f100eaecb95daab12ff31d6c670f');
+  const [, facts] = file('index.html').match(/<script type="application\/ld\+json">(.*?)<\/script>/)!;
+  expect(JSON.parse(facts)['@graph'].map((fact: { '@type': string; url: string }) => [fact['@type'], fact.url])).toEqual([
+    ['WebSite', 'https://everytest.dev/'], ['SoftwareApplication', 'https://everytest.dev/']]);
+});
+
 test('what is not there yet leaves no trace, and what is shown needs its pictures', async ({ terminal }) => {
   const copy = mkdtempSync('/tmp/everytest-site-');
   cpSync(join(ROOT, 'site'), join(copy, 'site'), { recursive: true, filter: (file) => !/site\/(node_modules|dist)|shots\/teams-/.test(file) });

@@ -23,44 +23,28 @@ jobs:
   web:
     if: contains(inputs.platforms || 'web android ios', 'web')
     runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [1, 2]
     timeout-minutes: 150
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - run: cargo build --release --locked
       - run: compat/maestro/prepare.sh "$RUNNER_TEMP/maestro"
-      # both drive the Chrome of the machine
-      - run: |
-          export JAVA_HOME="$JAVA_HOME_17_X64" SE_CHROMEDRIVER="$CHROMEWEBDRIVER/chromedriver" EVERYTEST_CHROMIUM="$(which google-chrome)"
-          google-chrome --version
-          python3 compat/maestro/measure.py web --workspaces "$RUNNER_TEMP/maestro/source/e2e/workspaces" \
-            --maestro "$RUNNER_TEMP/maestro/cli/maestro/bin/maestro" --everytest "$PWD/target/release/everytest" \
-            --rounds "$ROUNDS" --only "$ONLY" --output web.json | tee -a "$GITHUB_STEP_SUMMARY"
-        shell: bash
-        env:
-          SE_AVOID_STATS: "true"
       - name: What they do to a page
         if: always()
         run: |
           export JAVA_HOME="$JAVA_HOME_17_X64" SE_CHROMEDRIVER="$CHROMEWEBDRIVER/chromedriver" EVERYTEST_CHROMIUM="$(which google-chrome)"
           pip install --quiet --break-system-packages pyyaml==6.0.3
           python3 compat/maestro/effects.py web --maestro "$RUNNER_TEMP/maestro/cli/maestro/bin/maestro" \
-            --everytest "$PWD/target/release/everytest" --only "$ONLY" | tee -a "$GITHUB_STEP_SUMMARY"
-        shell: bash
-        env:
-          SE_AVOID_STATS: "true"
-      - name: How each flow leaves its pages, and in which browser
-        if: always()
-        run: |
-          export JAVA_HOME="$JAVA_HOME_17_X64" SE_CHROMEDRIVER="$CHROMEWEBDRIVER/chromedriver" EVERYTEST_CHROMIUM="$(which google-chrome)"
-          python3 compat/maestro/ends.py --workspaces "$RUNNER_TEMP/maestro/source/e2e/workspaces" \
-            --maestro "$RUNNER_TEMP/maestro/cli/maestro/bin/maestro" --everytest "$PWD/target/release/everytest" \
-            --only "$ONLY" | tee -a "$GITHUB_STEP_SUMMARY"
+            --everytest "$PWD/target/release/everytest" --part "${{ matrix.part }}/2" --only "$ONLY" | tee -a "$GITHUB_STEP_SUMMARY"
         shell: bash
         env:
           SE_AVOID_STATS: "true"
       - name: Bugs put in on purpose
-        if: always()
+        if: always() && matrix.part == 1
         run: |
           export JAVA_HOME="$JAVA_HOME_17_X64" SE_CHROMEDRIVER="$CHROMEWEBDRIVER/chromedriver" EVERYTEST_CHROMIUM="$(which google-chrome)"
           python3 compat/maestro/effects.py plant
@@ -73,7 +57,7 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
-          name: maestro-web
+          name: maestro-web-${{ matrix.part }}
           path: |
             web.json
             effects.json
@@ -83,6 +67,10 @@ jobs:
   android:
     if: contains(inputs.platforms || 'web android ios', 'android')
     runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [1, 2, 3, 4, 5]
     timeout-minutes: 330
     env:
       IMAGE: system-images;android-36;google_apis;x86_64
@@ -104,13 +92,6 @@ jobs:
           "$ANDROID_HOME/platform-tools/adb" wait-for-device
           timeout 300 "$ANDROID_HOME/platform-tools/adb" shell 'until [ "$(getprop sys.boot_completed)" = 1 ]; do sleep 1; done'
           sleep 30
-      - run: |
-          export JAVA_HOME="$JAVA_HOME_17_X64" PATH="$ANDROID_HOME/platform-tools:$PATH"
-          python3 compat/maestro/measure.py android --device emulator-5554 --app "$RUNNER_TEMP/maestro/wikipedia.apk" \
-            --workspaces "$RUNNER_TEMP/maestro/source/e2e/workspaces" \
-            --maestro "$RUNNER_TEMP/maestro/cli/maestro/bin/maestro" --everytest "$PWD/target/release/everytest" \
-            --rounds "$ROUNDS" --only "$ONLY" --output android.json | tee -a "$GITHUB_STEP_SUMMARY"
-        shell: bash
       - name: What they do to a phone
         if: always()
         run: |
@@ -119,21 +100,12 @@ jobs:
           compat/maestro/effects/app/build.sh "$RUNNER_TEMP/effects.apk"
           python3 compat/maestro/effects.py android --device emulator-5554 --app "$RUNNER_TEMP/effects.apk" \
             --maestro "$RUNNER_TEMP/maestro/cli/maestro/bin/maestro" --everytest "$PWD/target/release/everytest" \
-            --only "$ONLY" | tee -a "$GITHUB_STEP_SUMMARY"
-        shell: bash
-      - name: Bugs put in on purpose
-        if: always()
-        run: |
-          export JAVA_HOME="$JAVA_HOME_17_X64" PATH="$ANDROID_HOME/platform-tools:$PATH"
-          python3 compat/maestro/effects.py plant
-          cargo build --release --locked
-          python3 compat/maestro/effects.py android --device emulator-5554 --app "$RUNNER_TEMP/effects.apk" --planted --maestro "$RUNNER_TEMP/maestro/cli/maestro/bin/maestro" \
-            --everytest "$PWD/target/release/everytest" | tee -a "$GITHUB_STEP_SUMMARY"
+            --part "${{ matrix.part }}/5" --only "$ONLY" | tee -a "$GITHUB_STEP_SUMMARY"
         shell: bash
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
-          name: maestro-android
+          name: maestro-android-${{ matrix.part }}
           path: |
             android.json
             effects.json

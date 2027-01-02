@@ -370,6 +370,7 @@ details .facts { margin-top: 8px; }
   .run .by { grid-column: 3; grid-row: 3; max-width: 40vw; text-align: right; }
   .went a { grid-template-columns: minmax(12em, 1fr) minmax(0, auto); }
   .went .test:not(:has(~ .took)) { grid-column: 1 / -1; }
+  .went a:has(.took) { grid-template-columns: minmax(0, 1fr) auto; }
   .went .took { grid-column: 2; grid-row: 1; }
   .went span:empty { display: none; }
   .messages summary { grid-template-columns: 16px minmax(0, 1fr) auto; gap: 0 10px; }

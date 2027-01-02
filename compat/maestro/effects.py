@@ -25,6 +25,7 @@ import shutil
 import sqlite3
 import subprocess
 import tempfile
+import struct
 import threading
 import time
 from http.server import ThreadingHTTPServer
@@ -202,8 +203,11 @@ def pictures_of(folders):
 
 
 def seconds_of(film):
-    """As the head of an MP4 says it, or 0 for another film."""
+    """As the head of an MP4 or of a WebM of ours says it, or 0."""
     data = film.read_bytes()
+    if film.suffix == ".webm":
+        said = data.find(b"\x44\x89\x88")
+        return struct.unpack(">d", data[said + 3 : said + 11])[0] / 1000 if said > 0 else 0
     at = data.find(b"mvhd") + 4
     if at < 4:
         return 0
@@ -377,6 +381,13 @@ def compared(options, phone, effect):
         found["without"][wanted] = state
         if is_same(state, ours[0][1]):
             found["wrong"].append(f"without {wanted} the state is the same: {json.dumps(state)}")
+        if "on purpose" in effect:
+            continue
+        # What is left when it is not said has to be the same as well.
+        phone.begin()
+        _, other = run(options, phone, "Maestro", effect, without(effect["commands"], wanted))
+        if not is_same(other, state):
+            found["wrong"].append(f"without {wanted} Maestro leaves {json.dumps(other)}, EveryTest {json.dumps(state)}")
     return found
 
 

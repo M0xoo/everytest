@@ -428,13 +428,14 @@
     - launchApp
     - setLocation: {latitude: 52.3676, longitude: 4.9041}
     - extendedWaitUntil: {visible: Now at 52.3676 and 4.9041, timeout: 20000}
+# Maestro is 57 times as fast as `speed` says, so this takes 55 seconds.
 - name: journey
   platforms: [android, ios]
   reads: [place, heard from, on the way, took long]
   proves: [travel, travel.speed]
   commands:
     - launchApp
-    - travel: {points: ["52.3676,4.9041", "52.3696,4.9061"], speed: 100}
+    - travel: {points: ["52.3676,4.9041", "52.3696,4.9061"], speed: 0.1}
     - extendedWaitUntil: {visible: Now at 52.3696 and 4.9061, timeout: 60000}
 - {name: media, platforms: [android, ios], reads: [added], proves: [addMedia], commands: [addMedia: [teal.png], addMedia: [teal.png, gold.png]]}
 - {name: picture, platforms: [android, ios, web], reads: [picture], proves: [takeScreenshot], commands: [launchApp, takeScreenshot: shot]}
@@ -481,7 +482,7 @@
   reads: [waited]
   proves: [waitForAnimationToEnd, waitForAnimationToEnd.timeout]
   commands:
-    - launchApp: {url: "http://127.0.0.1:8791/effects.html?ticks"}
+    - launchApp: {url: "http://127.0.0.1:8791/effects.html?flashes"}
     - tapOn: Tap me
     - waitForAnimationToEnd: {timeout: 40000}
     - tapOn: Tap me
@@ -490,7 +491,7 @@
   reads: [is filmed, film is short]
   proves: [stopRecording]
   commands:
-    - launchApp: {url: "http://127.0.0.1:8791/effects.html?ticks"}
+    - launchApp: {url: "http://127.0.0.1:8791/effects.html?flashes"}
     - startRecording: film
     - stopRecording
     - waitForAnimationToEnd: {timeout: 60000}
@@ -504,9 +505,9 @@
     - extendedWaitUntil: {visible: Now at 52.3676 and 4.9041, timeout: 20000}
 - name: journey
   platforms: [web]
-  reads: [place, on the way]
-  proves: [travel]
+  reads: [place, on the way, took long]
+  proves: [travel, travel.speed]
   commands:
     - launchApp: {url: "http://127.0.0.1:8791/effects.html?where"}
-    - travel: {points: ["52.3676,4.9041", "52.3696,4.9061"], speed: 100}
-    - extendedWaitUntil: {visible: Now at 52.3696 and 4.9061, timeout: 20000}
+    - travel: {points: ["52.3676,4.9041", "52.3696,4.9061"], speed: 0.1}
+    - extendedWaitUntil: {visible: Now at 52.3696 and 4.9061, timeout: 60000}

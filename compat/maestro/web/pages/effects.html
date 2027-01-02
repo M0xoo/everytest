@@ -49,10 +49,18 @@
         state.taps++;
         tell();
       };
-      if (location.search.includes("ticks")) setInterval(() => (now.textContent = Date.now()), 50);
+      // In every frame, as a tool may look twice at almost the same time.
+      const flash = (at) => {
+        box.style.background = `rgb(${at % 256} 0 0)`;
+        requestAnimationFrame(flash);
+      };
+      if (location.search.includes("flashes")) flash(0);
+      let left;
       const heard = ({ coords }) => {
         state.place = `${coords.latitude}, ${coords.longitude}`;
         now.textContent = `Now at ${coords.latitude.toFixed(4)} and ${coords.longitude.toFixed(4)}`;
+        left ??= Date.now();
+        state["took long"] = Date.now() - left > 40_000;
         const isBetween = coords.latitude > 52.3677 && coords.latitude < 52.3695;
         state["on the way"] ||= isBetween;
         tell();

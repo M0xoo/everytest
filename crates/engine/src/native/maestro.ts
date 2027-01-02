@@ -633,7 +633,10 @@ class Flow {
     await this.app.setLocation({ latitude: Number(latitude), longitude: Number(longitude) });
   }
 
-  /** As somebody walks it, so that an app hears of the places in between: 4 metres a second, and 50 places from point to point. */
+  /**
+   * An app hears of 50 places from point to point. Maestro 2.14.0 makes radians of them twice, which makes the way 57 times
+   * shorter and the journey as much faster than `speed` says.
+   */
   async travel({ points, speed = 4 }) {
     const places = points.map((text) => text.split(",").map(Number));
     for (const [at, [latitude, longitude]] of places.entries()) {
@@ -642,8 +645,8 @@ class Flow {
         continue;
       }
       const [before, beside] = places[at - 1];
-      const across = (longitude - beside) * Math.cos((latitude * Math.PI) / 180);
-      const time = (Math.hypot(latitude - before, across) * 111_320 * 1000) / Number(speed);
+      const metres = Math.hypot(latitude - before, longitude - beside) * (Math.PI / 180) ** 2 * 6_371_000;
+      const time = (metres * 1000) / Number(speed);
       for (let step = 1; step <= 50; step++) {
         const part = step / 50;
         await this.app.setLocation({ latitude: before + (latitude - before) * part, longitude: beside + (longitude - beside) * part });

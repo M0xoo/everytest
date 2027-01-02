@@ -8,7 +8,7 @@ const isGoingOn = run => run.state === 'running' || run.state === 'waiting';
 const isEmpty = run => run.state === 'passed' && !run.tests;
 /** Whether somebody should look at it: also what never tested anything. */
 const isBad = run => ['failed', 'stopped', 'refused'].includes(run.state) || isEmpty(run);
-const TRUNKS = ['main', 'master', 'trunk'];
+export const TRUNKS = ['main', 'master', 'trunk'];
 
 /** The look of a state, and its name for those who do not see it. */
 function state(run) {

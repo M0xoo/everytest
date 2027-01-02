@@ -43,6 +43,8 @@ final class Delegate: NSObject, NSApplicationDelegate {
         window.contentView = NSHostingView(rootView: NotesView(notes: self.notes))
         window.makeKeyAndOrderFront(nil)
         self.window = window
+        // As many apps do. What tests them has to keep them from it.
+        if ProcessInfo.processInfo.environment["NOTES_COMES_FORWARD"] != nil { NSApp.activate(ignoringOtherApps: true) }
         print("Notes is ready")
         fflush(stdout)
     }

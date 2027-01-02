@@ -29,7 +29,7 @@ jobs:
           node-version: 24
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          save-if: ${{ github.ref == 'refs/heads/main' }}
+          save-if: false
       - run: cargo build --release --locked -p everytest -p everytest-desktop
       - name: A second build, in which one action after the other does nothing
         run: |
@@ -91,7 +91,7 @@ jobs:
           node-version: 24
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          save-if: ${{ github.ref == 'refs/heads/main' }}
+          save-if: false
       - run: cargo build --release --locked -p everytest -p everytest-desktop
       - name: A second build, in which one action after the other does nothing
         run: |

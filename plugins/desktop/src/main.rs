@@ -6,6 +6,8 @@ mod app;
 #[cfg(target_os = "macos")]
 mod ax;
 #[cfg(target_os = "macos")]
+mod behind;
+#[cfg(target_os = "macos")]
 mod crash;
 #[cfg(any(target_os = "linux", target_os = "macos", windows))]
 mod film;

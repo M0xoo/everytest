@@ -29,7 +29,7 @@ for (const { command, url } of recipe.start ?? []) {
     await sleep(500);
   }
 }
-if (process.env.PROBE) run(`node ${join(import.meta.dirname, 'probe.mjs')} ${process.env.PROBE}`, folder);
+if (process.env.PROBE) run(`node ${import.meta.dirname}/${process.env.PROBE}`, folder);
 const report = resolve('report.json');
 const all = (suite, titles = []) => [
   ...(suite.specs ?? []).map((spec) => ({ spec, name: [...titles, spec.title].join(' > ') })),
@@ -136,16 +136,23 @@ if (existsSync('steps.jsonl')) {
   const theirs = readFileSync('steps.jsonl', 'utf8').trim().split('\n').flatMap((line) => JSON.parse(line).steps).filter(({ line }) => line !== 0);
   for (const [tool, steps] of [['playwright', theirs], ...Object.entries(mine).map(([tool, tests]) => [tool, tests.flatMap((test) => test.steps ?? [])])])
     for (const [kind, [times, sum]] of kinds(steps)) console.log(`KIND ${tool}: ${Math.round(sum)} ms in ${times} x ${kind}`);
-  // A phase may lie inside another one, so these do not add up.
-  for (const name of ['fill', 'click', 'goto']) {
+  // Each moment counts once, for the innermost phase: the one that began last, and of those the shortest.
+  const own = new Map();
+  for (const step of (mine.everytest ?? []).flatMap((test) => test.steps ?? [])) {
+    const action = step.title.replace(/\((?:[^()]|\((?:[^()]|\([^()]*\))*\))*\)/g, '()').match(/[\w$]+\(\)(?!.*\(\))/)?.[0] ?? step.title.slice(0, 30);
+    const phases = (step.phases ?? []).map((phase) => ({ ...phase, end: phase.at + phase.ms }));
+    const edges = [...new Set(phases.flatMap(({ at, end }) => [at, end]))].sort((a, b) => a - b);
     const sums = new Map();
-    for (const step of (mine.everytest ?? []).flatMap((test) => test.steps ?? []))
-      if (step.title.includes(`.${name}(`)) for (const { kind, detail, ms } of step.phases ?? []) {
-        const [times, sum] = sums.get(`${kind} ${detail ?? ''}`) ?? [0, 0];
-        sums.set(`${kind} ${detail ?? ''}`, [times + 1, sum + ms]);
-      }
-    for (const [what, [times, sum]] of [...sums].sort((a, b) => b[1][1] - a[1][1]).slice(0, 12)) console.log(`PHASE ${name}: ${Math.round(sum)} ms in ${times} x ${what.slice(0, 80)}`);
+    for (let i = 1; i < edges.length; i++) {
+      const inner = phases.filter(({ at, end }) => at <= edges[i - 1] && end >= edges[i]).sort((a, b) => b.at - a.at || a.ms - b.ms)[0];
+      if (inner) sums.set(inner, (sums.get(inner) ?? 0) + edges[i] - edges[i - 1]);
+    }
+    const counted = new Map();
+    for (const [{ kind, detail }, ms] of sums) counted.set(`${action} ${kind} ${kind === 'notice' ? (detail ?? '') : ''}`, (counted.get(`${action} ${kind} ${kind === 'notice' ? (detail ?? '') : ''}`) ?? 0) + ms);
+    for (const [name, ms] of counted) own.set(name, [...(own.get(name) ?? []), ms]);
   }
+  const total = (every) => every.reduce((sum, ms) => sum + ms, 0);
+  for (const [name, every] of [...own].sort((a, b) => total(b[1]) - total(a[1])).slice(0, 40)) console.log(`OWN ${name}: ${Math.round(total(every))} ms in ${every.length} steps, middle ${middle(every).toFixed(1)}, longest ${Math.max(...every).toFixed(0)}`);
 }
 // A pipe takes a moment: what is written last was lost with process.exit() alone.
 process.stdout.write('', () => process.exit());

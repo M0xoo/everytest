@@ -190,6 +190,9 @@ pub fn replaced(config: &Value, overrides: &Json) -> Flow<Value> {
     let replace = |below: &Value| {
         let mut fields = merged(below, &overrides);
         fields.insert("use".into(), Value::object(merged(&below.field("use"), &overrides.field("use"))));
+        if let plugins @ Value::Object(_) = overrides.field("plugins") {
+            fields.insert("plugins".into(), Value::object(merged(&below.field("plugins"), &plugins)));
+        }
         fields
     };
     let mut fields = replace(config);

@@ -40,6 +40,8 @@ What users notice, newest first, in the form of [Keep a Changelog](https://keepa
     (notifications too), `startRecording`, `stopApp`, `swipe`, `takeScreenshot` with `cropOn`, `tapOn`, `toggleDarkMode` and `travel`
 
   The others are not proven yet.
+- `assertWithAI`, `assertNoDefectsWithAI` and `extractTextWithAI` in flows of Maestro ask your own agent, such as
+  `--agent command --option run='claude -p'`. Without one they are passed over, and the run says so.
 - Cypress's end-to-end tests run as they are, in Chromium, for projects with Cypress 13 to 16. Each project gets the behaviour of its
   own version. `cy.prompt` does not run yet; it and commands EveryTest does not know stop with their name.
 - Cypress's component tests of React and Vue run with `everytest check --component`, with the Vite or webpack of your project, a

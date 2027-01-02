@@ -135,25 +135,33 @@ pub fn flow(documents: &[Node], name: &str, folder: &Path, free: &[String]) -> O
     let properties: Vec<_> = properties
         .filter_map(|(name, value)| Some(format!("{{ type: {}, description: {} }}", quoted(name.text()?), quoted(value.text()?))))
         .collect();
+    let (title, file) = (quoted(title), quoted(name));
+    let on = |app: &str| {
+        let run = |more: &str| {
+            format!(
+                "$test({title}, $about, async ({{ {app}{more} }}) => run($begin({app}, $platform{more}), $variables({file})))"
+            )
+        };
+        format!("{{ if ($hasAgent) {}; else {}; }}", run(", agent"), run(""))
+    };
     writer.out.line(
         top,
         &format!(
             "export const declare = () => {{ const $platform = $platformFor({is_web}); $test.use($options($platform)); \
              const $about = {{ tag: [{}], annotation: [{}] }}; \
-             if ($platform === \"ios\") $test({title}, $about, async ({{ ios }}) => run($begin(ios, $platform), $variables({file}))); \
-             else if ($platform === \"web\") $test({title}, $about, async ({{ web }}) => run($begin(web, $platform), $variables({file}))); \
-             else $test({title}, $about, async ({{ android }}) => run($begin(android, $platform), $variables({file}))); }};",
+             if ($platform === \"ios\") {ios} else if ($platform === \"web\") {web} else {android} }};",
             tags.join(", "),
             properties.join(", "),
             is_web = config.get("url").is_some() || app.text().is_some_and(|app| app.starts_with("http")),
-            title = quoted(title),
-            file = quoted(name),
+            ios = on("ios"),
+            web = on("web"),
+            android = on("android"),
         ),
     );
     writer.out.line(
         top,
         &format!(
-            "import {{ begin as $begin, options as $options, platformFor as $platformFor, test as $test, variables as $variables }} from {};",
+            "import {{ begin as $begin, hasAgent as $hasAgent, options as $options, platformFor as $platformFor, test as $test, variables as $variables }} from {};",
             quoted(COMMANDS)
         ),
     );
@@ -232,7 +240,8 @@ impl Writer<'_> {
                 if known == "addMedia" {
                     self.media(item, given)?;
                 }
-                self.out.line(item.at, &format!("await $flow.do({}, () => ({}));", quoted(name), value(given)));
+                let keep = if known == "extractTextWithAI" { self.keep(given) } else { String::new() };
+                self.out.line(item.at, &format!("await $flow.do({}, () => ({}){keep});", quoted(name), value(given)));
                 return Ok(());
             }
             unknown => return Err(item.error(format!("Maestro has no command `{unknown}`"))),
@@ -289,6 +298,13 @@ impl Writer<'_> {
             (None, None) => Err(item.error("expected a `file` or `commands`")),
             (Some(_), Some(_)) => Err(item.error("expected either a `file` or `commands`, not both")),
         }
+    }
+
+    /// Puts what was read into the variable that is meant.
+    fn keep(&self, given: &Node) -> String {
+        let name = given.get("outputVariable").and_then(Node::text).unwrap_or("aiOutput");
+        let own = if is_identifier(name) { format!(" {name} = $text;") } else { String::new() };
+        format!(", ($text) => {{ $env{}[{}] = $text;{own} }}", self.depth, quoted(name))
     }
 
     /// The variables for what is inside.

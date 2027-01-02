@@ -93,7 +93,7 @@ const FIXES = texts.flatMap((title, at) => [
 
 const members = (count: number) => Array.from({ length: count }, (_, at) => ({ id: `p${at}`, name: at < 6 ? texts[at] : `Person ${at}`, role: ['owner', 'member', 'viewer'][at % 3], since: now, keys: at === 1 ? texts.map(name => ({ name: name.slice(0, 60) })) : [] }));
 const keys = (count: number) => Array.from({ length: count }, (_, at) => ({ id: `k${at}`, name: (texts[at] ?? `CI ${at}`).slice(0, 60), project: 'averyveryveryveryverylongprojectname-1', by: texts[at % 6].slice(0, 200), made: now, ends: now + 90 * 1440 * MINUTE, last: at % 2 ? now : undefined }));
-const projects = (count: number) => Array.from({ length: count }, (_, at) => ({ id: `averyveryveryveryverylongprojectname-${at}`, tests: 1_234_567, failing: at }));
+const projects = (count: number) => Array.from({ length: count }, (_, at) => ({ id: `averyveryveryveryverylongprojectname-${at}`, tests: 1_234_567, failing: at, minutes: at % 2 ? 1_234_567 : undefined, keeps_files: at % 3 > 0 }));
 
 const EVENTS = ['run.started', 'run.passed', 'run.failed', 'run.stopped', 'run.recovered', 'test.flaky'];
 const BECAME = ['sent', 'waiting', 'failed'];

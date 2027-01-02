@@ -53,14 +53,19 @@ jobs:
           if [ -n "$BEFORE" ]; then git fetch --depth=1 origin "$BEFORE" && git checkout FETCH_HEAD; else git checkout HEAD^1; fi
         env:
           BEFORE: ${{ inputs.before }}
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
         with:
-          shared-key: build # check.yml builds the same on main
-          save-if: false
-      - run: cargo build --release --locked -p everytest -p everytest-chromium -p everytest-terminal -p everytest-database
+          version: 0.17.1
+          use-cache: false
+      - uses: taiki-e/install-action@fe39cc19c8f6b1bc171c48a13a5da942d7cdecbd # v2.91.13
+        with:
+          tool: cargo-zigbuild@0.24.1
+      - run: rustup target add x86_64-unknown-linux-musl
+      # as scripts/release/build.sh does: what costs little with glibc can cost much with musl
+      - run: cargo zigbuild --release --locked --target x86_64-unknown-linux-musl -p everytest -p everytest-chromium -p everytest-terminal -p everytest-database
       - run: |
           mkdir "$WHICH"
-          find target/release -maxdepth 1 -type f -name 'everytest*' ! -name '*.d' -exec cp {} "$WHICH" \;
+          find target/x86_64-unknown-linux-musl/release -maxdepth 1 -type f -name 'everytest*' ! -name '*.d' -exec cp {} "$WHICH" \;
           tar -czf "$WHICH.tar.gz" "$WHICH"
         env:
           WHICH: ${{ matrix.which }}

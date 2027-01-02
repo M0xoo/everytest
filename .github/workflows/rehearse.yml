@@ -1,0 +1,30 @@
+name: Rehearse a preview
+on:
+  push:
+    branches: [preview-proof]
+permissions:
+  contents: read
+  actions: read
+env:
+  RUN: 53219646212
+  TRIED: 12dab421
+jobs:
+  user:
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-latest, ubuntu-24.04-arm, windows-2025, windows-11-arm]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release
+          path: target/dist
+          run-id: ${{ env.RUN }}
+          github-token: ${{ github.token }}
+      - run: bash rehearse.sh
+        shell: bash

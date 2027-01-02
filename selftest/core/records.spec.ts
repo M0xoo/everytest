@@ -142,3 +142,60 @@ test('a run that was told to ignore Ctrl-C goes on', async ({ project }) => {
   running.kill('SIGHUP');
   expect(await ended).toEqual([0, null]);
 });
+
+test('a failure has its picture when the page takes a while to draw it', async ({ project }) => {
+  project.write({
+    'a.spec.ts': `import { test } from 'everytest';
+test('fails', async ({ page }) => {
+  await page.setContent('<h1>Shop</h1>');
+  await page.evaluate(() => {
+    setTimeout(() => {
+      const end = Date.now() + 2000;
+      while (Date.now() < end);
+    });
+  });
+  throw new Error('on purpose');
+});
+`,
+  });
+  expect((await project.run([everytest, 'check'])).exitCode).toBe(1);
+  const [name] = records(project);
+  const pictures = events(project, name).filter(({ event }) => event === 'screen').map(({ shows }) => shows.file);
+  expect(pictures).toHaveLength(1);
+  expect(existsSync(project.at(`.everytest/runs/${name}/pictures/${pictures[0]}`))).toBe(true);
+  expect(events(project, name).find(({ event }) => event === 'ended').annotations).toBeUndefined();
+});
+
+test('a failure without a picture says why', async ({ project }) => {
+  project.write({
+    'a.spec.ts': `import { test } from 'everytest';
+test('busy', async ({ page }) => {
+  await page.setContent('<h1>Shop</h1>');
+  await page.evaluate(() => {
+    setTimeout(() => {
+      const end = Date.now() + 7000;
+      while (Date.now() < end);
+    });
+  });
+  throw new Error('on purpose');
+});
+`,
+    'b.spec.ts': `import { test } from 'everytest';
+test('asks', async ({ page }) => {
+  page.on('dialog', () => {});
+  const asked = page.waitForEvent('dialog');
+  await page.setContent('<script>setTimeout(() => confirm("Sure?"))</script>');
+  await asked;
+  throw new Error('on purpose');
+});
+`,
+  });
+  expect((await project.run([everytest, 'check'])).exitCode).toBe(1);
+  const all = events(project, records(project)[0]);
+  expect(all.filter(({ event }) => event === 'screen')).toEqual([]);
+  const notes = all.filter(({ event }) => event === 'ended').flatMap(({ annotations }) => annotations);
+  expect(notes.sort((a, b) => a.description.localeCompare(b.description))).toEqual([
+    { type: 'no picture', description: 'The page showed a dialog when the test failed, so it was not drawn.' },
+    { type: 'no picture', description: 'The screen was not drawn within 5 seconds after the test failed.' },
+  ]);
+});

@@ -523,6 +523,8 @@ pub struct RunningTest {
     pub artifacts: Artifacts,
     /// What stands for the last picture that those who watch got.
     pub glanced: Cell<u64>,
+    /// Why there is no last picture of its failure.
+    pub lacks_picture: Cell<Option<&'static str>>,
 }
 
 impl RunningTest {
@@ -556,6 +558,7 @@ impl RunningTest {
             traffic: Traffic { open: Cell::default(), last: Cell::new(started) },
             artifacts: Artifacts::default(),
             glanced: Cell::default(),
+            lacks_picture: Cell::default(),
         });
         running.has_changed();
         running

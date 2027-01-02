@@ -1638,8 +1638,13 @@ impl Page {
     }
 
     /// The window as it is right now, as a JPEG in base64.
-    pub async fn glance(&self, world: &World) -> Option<String> {
-        parsed(self.context.ask(world, "glance", &json!({ "page": self.id, "timeout": 1000 })).await.ok()?.as_ref()).ok()
+    pub async fn glance(&self, world: &World, patience: Duration) -> Option<String> {
+        let asked = json!({ "page": self.id, "timeout": patience.as_millis() as u64 });
+        parsed(self.context.ask(world, "glance", &asked).await.ok()?.as_ref()).ok()
+    }
+
+    pub fn has_dialog(&self) -> bool {
+        self.dialog.borrow().is_some()
     }
 
     pub fn url(&self) -> String {

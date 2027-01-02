@@ -35,8 +35,8 @@ What users notice, newest first, in the form of [Keep a Changelog](https://keepa
     `pasteText`, `pressKey`, `setClipboard`, `startRecording`, `takeScreenshot` with `cropOn` and `tapOn`
   - on an iPhone: `addMedia`, `clearKeychain`, `clearState`, `copyTextFrom`, `doubleTapOn`, `eraseText`, `hideKeyboard`, `inputText`,
     the `inputRandom` commands, `killApp`, `launchApp` with `arguments` and `permissions`, `longPressOn`, `openLink`, `pasteText`,
-    `pressKey`, `scroll`, `scrollUntilVisible`, `setClipboard`, `setDarkMode`, `setLocation`, `setOrientation`, `setPermissions`,
-    `startRecording`, `stopApp`, `swipe`, `takeScreenshot` with `cropOn`, `tapOn`, `toggleDarkMode` and `travel`
+    `pressKey`, `scroll`, `scrollUntilVisible`, `setClipboard`, `setDarkMode`, `setLocation`, `setOrientation`, `setPermissions`
+    (notifications too), `startRecording`, `stopApp`, `swipe`, `takeScreenshot` with `cropOn`, `tapOn`, `toggleDarkMode` and `travel`
 
   The others are not proven yet.
 - Cypress's end-to-end tests run as they are, in Chromium, for projects with Cypress 13 to 16. Each project gets the behaviour of its

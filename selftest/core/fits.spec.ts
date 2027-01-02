@@ -16,7 +16,7 @@ const RIGHT = [
 const WRONG = [
   `${ROW}.toContainRow({ name: expect.any(Number) })`,
   `${ROW}.toContainRow({ n: expect.any(String) })`,
-  `${ROW}.toContainRow({ nothing: expect.anything() })`,
+  `${ROW}.toContainRow({ gone: expect.anything() })`,
   `${ROW}.toContainRow({ n: expect.closeTo(1.52) })`,
   `${ROW}.toContainRow({ name: expect.stringContaining('x') })`,
   `${ROW}.toContainRow({ name: expect.not.stringContaining('ad') })`,
@@ -33,7 +33,7 @@ test('a plugin knows what stands for other values', async ({ project }) => {
   project.write({
     'a.spec.ts': `import { test, expect } from 'everytest';
 ${[...RIGHT, ...WRONG].map((check, i) => `test('${i < RIGHT.length ? 'right' : 'wrong'} ${i}', async ({ database, mail, terminal }) => {
-  await database.run('CREATE TABLE things (name text, n real, about text, nothing text)');
+  await database.run('CREATE TABLE things (name text, n real, about text, gone text)');
   await database.insert('things', { name: 'ada', n: 1.5, about: '{"tags":["a","b"],"paid":true}' });
   await terminal.exec(['sh', '-c', \`printf 'Subject: one\\\\n\\\\nhello\\\\n' | curl -sS "$MAIL" --mail-from a@example.com --mail-rcpt b@example.com --upload-file -\`], { env: { MAIL: await mail.address() } });
   await ${check.replace(/\)$/, ', { timeout: 200 })')};

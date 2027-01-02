@@ -18,6 +18,8 @@ export default {
   servers: ['server.mjs'],
   /** It has about as much to do as the tools, so it matters where it runs. */
   isServerBusy: true,
+  /** The gate lets EveryTest take at most this part of its time. */
+  rival: { name: 'Hurl', most: 0.9 },
   /** Every request that the server got, and its answer. */
   effect: (lines) => lines('log'),
   async ready() {

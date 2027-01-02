@@ -12,8 +12,8 @@ const now = Date.now();
 
 const texts = Object.values(WORDS);
 
-/** A test and how it ends: `lost` finds no button, `total` gets another text, `terminal` shows text, `error` has a long address. */
-type Ends = 'passed' | 'skipped' | 'lost' | 'total' | 'terminal' | 'error' | 'running';
+/** A test and how it ends: `lost` finds no button, `total` gets another text, `terminal` shows text, `error` has a long address, `unseen` has no screen. */
+type Ends = 'passed' | 'skipped' | 'lost' | 'total' | 'terminal' | 'error' | 'unseen' | 'running';
 interface Made { id: string; title: string; ends: Ends }
 
 const errors = (text: string) => ({
@@ -22,9 +22,11 @@ const errors = (text: string) => ({
   error: { title: `page.goto('/${text}')`, message: `Error: page.goto: net::ERR_CONNECTION_REFUSED at http://localhost:3000/${text}/${text}?of=${text}` },
 });
 
+const UNSEEN = 'The screen was not drawn within 5 seconds after the test failed.';
+
 function played({ id, title, ends }: Made, worker: number, at: number) {
   const began = { event: 'began', test: id, attempt: 0, carries_on: false, at, worker };
-  const ended = (status: string, duration: number, said: string[] = []) => ({ event: 'ended', test: id, status, duration, kept: ends === 'lost', errors: said.map(message => ({ message, file: 'checkout.spec.ts', line: 14 })), page_errors: ends === 'error' ? [`TypeError: ${title} is not a function`] : [] });
+  const ended = (status: string, duration: number, said: string[] = []) => ({ event: 'ended', test: id, status, duration, kept: ends === 'lost', annotations: ends === 'unseen' ? [{ type: 'no picture', description: UNSEEN }] : [], errors: said.map(message => ({ message, file: 'checkout.spec.ts', line: 14 })), page_errors: ends === 'error' ? [`TypeError: ${title} is not a function`] : [] });
   if (ends === 'skipped') return [began, ended('skipped', 0)];
   const lines: object[] = [began];
   const does = (step: number, title: string, start: number, duration: number, shows?: object, error: string | null = null) => {
@@ -33,10 +35,10 @@ function played({ id, title, ends }: Made, worker: number, at: number) {
     lines.push({ event: 'step_ended', test: id, step, duration, error, kept: false });
   };
   if (ends === 'terminal') does(1, `terminal.run('${title}')`, 0, 400, { text: `$ ${title}\n${title.repeat(3)}` });
-  else does(1, "page.goto('/')", 0, 900, { file: 'screen.svg' });
-  does(2, `page.getByLabel('${title}').fill('${title}')`, 900, 100, { file: ends === 'total' ? 'missing.svg' : 'screen.svg' });
+  else does(1, "page.goto('/')", 0, 900, ends === 'unseen' ? undefined : { file: 'screen.svg' });
+  does(2, `page.getByLabel('${title}').fill('${title}')`, 900, 100, ends === 'unseen' ? undefined : { file: ends === 'total' ? 'missing.svg' : 'screen.svg' });
   if (ends === 'running') return lines;
-  const failed = errors(title)[ends as 'lost'];
+  const failed = errors(title)[ends === 'unseen' ? 'total' : ends as 'lost'];
   if (!failed) return [...lines, ended('passed', 1000)];
   does(3, failed.title, 1000, 1010, undefined, failed.message);
   if (ends === 'lost') lines.push({ event: 'seen', test: id, view: { name: 'page', title, url: `http://localhost:3000/${title}`, size: [1440, 1024], lines: [`button "${title}"`], areas: [[64, 560, 190, 80]], similar: [`button "${title}"`], similar_areas: [[64, 560, 190, 80]] } });
@@ -71,6 +73,7 @@ const people = texts.map(name => ({ name: name.slice(0, 200), kind: 'person' }))
 const run = (id: string, given: object = {}) => ({ id, number: 12_345, project: 'averyveryveryveryverylongprojectname-1', branch: WORDS.word, commit: 'a41c9e2', message: WORDS.long, by: people[0], account: 'acme', tests: 1_234_567, done: 1_234_567, failed: 0, state: 'passed', started: now - 9 * MINUTE, duration: 5_025_000, ...given });
 const RECORDINGS: Record<string, { about: object; tests: Made[] }> = {
   failed: { about: { state: 'failed', failed: 12, tests: TESTS.length, done: TESTS.length, held: [{ test: 'lost-0', until: now + 15 * MINUTE }] }, tests: TESTS },
+  unseen: { about: { state: 'failed', failed: 1, tests: 1, done: 1 }, tests: [{ id: 'one', title: WORDS.word, ends: 'unseen' }] },
   passed: { about: { tests: 1, done: 1 }, tests: [{ id: 'one', title: WORDS.word, ends: 'passed' }] },
   many: { about: { state: 'failed', tests: 1000, done: 1000, failed: 25 }, tests: many(1000) },
   running: { about: { state: 'running', tests: 40, done: 30, duration: undefined }, tests: [...many(36), ...many(4, 'running').map(test => ({ ...test, id: `now-${test.id}` }))] },
@@ -194,6 +197,7 @@ const PAGES: Record<string, { path: string; says?: Record<string, unknown>; does
   ...Object.fromEntries(Object.keys(RECORDINGS).map(id => [`run, ${id}`, { path: `/runs/${id}` }])),
   ...Object.fromEntries(texts.flatMap((_, at) => FAILS.filter(ends => ends === 'lost' || at < 2).map(ends => [`replay, ${ends}, ${Object.keys(WORDS)[at]}`, { path: `/runs/failed?test=${ends}-${at}` }]))),
   'tests over time': { path: '/runs/failed?times' },
+  'replay, no screen': { path: '/runs/unseen?test=one' },
   'replay, passed': { path: '/runs/passed?test=one' },
 };
 

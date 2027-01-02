@@ -8,7 +8,7 @@ use std::{
 };
 
 use everytest_engine::{Error, Event, Result};
-use everytest_protocol::event::{EVENTS, PICTURES, RUNS, Shown};
+use everytest_protocol::event::{EVENTS, NO_PICTURE, PICTURES, RUNS, Shown};
 use serde::Serialize;
 use serde_json::Value;
 
@@ -135,6 +135,9 @@ pub struct Said {
     pub url: Option<String>,
     /// The page or screen as text.
     pub screen: Vec<String>,
+    /// Why there is no picture of the failure.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub no_picture: Option<String>,
     /// What comes close to what the test was looking for.
     pub similar: Vec<String>,
     pub page_errors: Vec<String>,
@@ -183,7 +186,9 @@ pub fn case(directory: &Path, wanted: Option<&str>, why: Option<Wait>) -> Result
     let texts =
         |list: &Value| list.as_array().into_iter().flatten().filter_map(|text| text.as_str().map(clean)).collect::<Vec<_>>();
     let errors = test["errors"].as_array().into_iter().flatten();
+    let mut notes = test["annotations"].as_array().into_iter().flatten();
     let mut said = Said {
+        no_picture: notes.find(|note| note["type"] == NO_PICTURE).and_then(|note| note["description"].as_str().map(clean)),
         errors: errors.filter_map(|error| error["message"].as_str().map(clean)).collect(),
         page_errors: texts(&test["page_errors"]),
         output: test["output"].as_array().into_iter().flatten().filter_map(printed).map(clean).collect(),
@@ -452,6 +457,9 @@ impl Case {
         list(&mut text, "Failed in the same run", &self.others);
         let said = &self.untrusted;
         let mut data = said.errors.join("\n\n");
+        if let Some(why) = &said.no_picture {
+            let _ = write!(data, "\n\nThere is no picture of this failure. {why}");
+        }
         let mut part = |name: &str, lines: &[String]| {
             if !lines.is_empty() {
                 let more = if lines.len() > SHOWN_LINES {

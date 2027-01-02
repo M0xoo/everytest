@@ -11,7 +11,9 @@ use std::{
 use base64::{Engine, prelude::BASE64_STANDARD};
 use everytest_protocol::mask::Mask;
 
-pub use everytest_protocol::event::{Annotation, Area, Attachment, Event, Listed, Problem, Run, Seen, Shown, VERSION};
+pub use everytest_protocol::event::{
+    Annotation, Area, Attachment, Event, Listed, NO_PICTURE, Problem, Run, Seen, Shown, VERSION,
+};
 
 use crate::{
     git::{self, Checkout},

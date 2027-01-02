@@ -28,7 +28,7 @@ pub use told::{Chosen, Known, Told};
 use crate::{
     Error, Result,
     aside::Aside,
-    event::{Annotation, Attachment, Event, Problem},
+    event::{Annotation, Attachment, Event, NO_PICTURE, Problem},
     output::{Console, Output},
     parts, processors,
     run::{Again, Busy, Late},
@@ -654,6 +654,10 @@ impl<'a> Report<'a> {
             text += &outline(page, &self.config.root);
         }
         text.extend(result.views.iter().map(sight));
+        for note in result.annotations.iter().filter(|note| note["type"] == NO_PICTURE) {
+            let why = note["description"].as_str().unwrap_or_default();
+            let _ = writeln!(text, "\n    There is no picture of this failure. {why}");
+        }
         let _ = write!(text, "\n    Run it again: {}", self.command(test));
         if result.kept {
             let others =

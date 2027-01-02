@@ -47,6 +47,7 @@ pub async fn check(
     })?;
     // The machine ends with the run, so nothing can wait there.
     options.keep_after = None;
+    options.is_alone = true;
     options.tells_where = options.record && !options.list;
     let mut sending = Sending::new(server()?, proof, PathBuf::new());
     let run = describe(directory.to_owned(), options.env.clone()).await;

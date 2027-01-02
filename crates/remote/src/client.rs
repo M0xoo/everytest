@@ -984,13 +984,17 @@ impl<'s> Run<'s> {
         let (show, name) = (self.show, self.machine_name().to_owned());
         let link = self.link()?;
         link.send(&Order::Open(places.keys().copied().collect()), &[]).await?;
+        let (sender, pieces) = mpsc::channel(16);
+        let tunnel = Tunnel::new(places, sender);
         let unsure = loop {
-            if let (Answer::Open(unsure), _) = link.next().await? {
-                break unsure;
+            match link.next().await? {
+                (Answer::Open(unsure), _) => break unsure,
+                // Who waited for the port may be through it before the answer is.
+                (Answer::App(piece), bytes) => tunnel.take(piece, bytes),
+                _ => {}
             }
         };
-        let (sender, pieces) = mpsc::channel(16);
-        link.app = Some(Tunnel::new(places, sender));
+        link.app = Some(tunnel);
         self.pieces = Some(pieces);
         for port in unsure {
             tell(

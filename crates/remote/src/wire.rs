@@ -40,6 +40,9 @@ pub struct Project {
     /// Whether a run ends when whoever started it is gone.
     #[serde(default)]
     pub is_bound: bool,
+    /// The run to look at, if another computer began it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub joins: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

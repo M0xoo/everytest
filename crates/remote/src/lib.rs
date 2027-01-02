@@ -18,7 +18,7 @@ use std::fmt::Write;
 pub use about::look;
 pub use agent::act;
 pub use client::{
-    Afar, Asked, Ending, FOLDER, Variables, attach, check, check_app_here, check_in, several::check_several, why_no_sandbox,
+    Afar, Asked, Ending, FOLDER, Variables, attach, check, check_app_here, check_in, join, several::check_several, why_no_sandbox,
 };
 use everytest_engine::{hash, keeper, plugin, trust};
 pub use kit::{create, examine, read_option};

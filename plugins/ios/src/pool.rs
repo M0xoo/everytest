@@ -1,15 +1,25 @@
 //! The simulators, and which of them are in use.
 
-use std::{collections::HashSet, sync::Arc};
+use std::{
+    collections::HashSet,
+    sync::{Arc, atomic::Ordering},
+    time::Duration,
+};
 
 use everytest_app_sdk::Lock;
 use everytest_plugin_sdk::{PluginError, Result};
-use tokio::sync::{Mutex, Notify};
+use tokio::{
+    sync::{Mutex, Notify},
+    time::sleep,
+};
 
 use crate::{
     device::{self, Device},
+    phone::Phone,
     simctl::{self, Model},
 };
+
+const RESTS_AFTER: Duration = Duration::from_secs(60);
 
 /// Which simulator a test asks for.
 pub struct Wanted<'a> {
@@ -45,9 +55,32 @@ impl Pool {
         }
     }
 
-    pub async fn give_back(&self, device: &Device) {
+    pub async fn give_back(self: &Arc<Self>, device: &Arc<Device>) {
+        self.free(device).await;
+        if device.phone.is_some() {
+            let uses = device.uses.fetch_add(1, Ordering::Relaxed) + 1;
+            let (pool, device) = (Arc::clone(self), Arc::clone(device));
+            tokio::spawn(async move {
+                sleep(RESTS_AFTER).await;
+                pool.rest(&device, uses).await;
+            });
+        }
+    }
+
+    async fn free(&self, device: &Device) {
         self.state.lock().await.in_use.remove(&device.udid);
         self.returned.notify_waiters();
+    }
+
+    /// Leaves a phone as it was, unless it was used again. The session may wait much longer for the next run.
+    async fn rest(&self, device: &Device, uses: u64) {
+        let mut state = self.state.lock().await;
+        if device.uses.load(Ordering::Relaxed) != uses || !state.in_use.insert(device.udid.clone()) {
+            return;
+        }
+        drop(state);
+        device.stop().await;
+        self.free(device).await;
     }
 
     /// The simulator, or nothing if one has to be given back first.
@@ -55,7 +88,7 @@ impl Pool {
         let mut guard = self.state.lock().await;
         let state = &mut *guard;
         let fits = |device: &&Arc<Device>| match (wanted.udid, wanted.model) {
-            (Some(udid), _) => device.udid == udid,
+            (Some(udid), _) => device.is_called(udid),
             (None, _) if !device.is_ours => false,
             (None, model) => model.is_none_or(|model| device.model == model),
         };
@@ -93,11 +126,15 @@ impl Pool {
     }
 }
 
-/// A simulator the user has and named.
+/// A simulator or a phone that the user has and named.
 async fn theirs(udid: &str) -> Result<Device> {
     let known = simctl::simulators().await?;
-    let named = known.into_iter().find(|simulator| simulator.udid == udid);
-    let named = named.ok_or_else(|| PluginError::invalid(format!("there is no simulator {udid}; see `xcrun simctl list`")))?;
+    let Some(named) = known.into_iter().find(|simulator| simulator.udid == udid) else {
+        let phone = Phone::find(udid).await?;
+        let nothing =
+            || format!("there is no simulator or phone {udid}; see `xcrun simctl list` and `xcrun devicectl list devices`");
+        return phone.map(Device::real).ok_or_else(|| PluginError::invalid(nothing()));
+    };
     let was_running = named.state == "Booted";
     Device::start(named.udid, named.name, None, !was_running).await
 }

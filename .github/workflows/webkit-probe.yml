@@ -13,9 +13,8 @@ jobs:
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24
-      - run: sudo apt-get update -qq && sudo apt-get install -qqy webkit2gtk-driver xvfb gir1.2-webkit2-4.1 python3-gi python3-gi-cairo > /dev/null
-      - name: Our own host
+      - run: sudo apt-get update -qq && sudo apt-get install -qqy xvfb gir1.2-webkit2-4.1 python3-gi python3-gi-cairo > /dev/null
+      - name: The ten questions
         if: always()
         run: |
-          pkill MiniBrowser || true
-          GSETTINGS_BACKEND=memory GIO_USE_NETWORK_MONITOR=base timeout 75 xvfb-run -a "$(which node)" probe/inspector.mjs
+          GSETTINGS_BACKEND=memory GIO_USE_NETWORK_MONITOR=base timeout 110 xvfb-run -a "$(which node)" probe/eight.mjs

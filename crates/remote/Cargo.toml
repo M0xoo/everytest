@@ -9,13 +9,15 @@ base64.workspace = true
 everytest-engine.workspace = true
 everytest-maestro.workspace = true
 everytest-protocol.workspace = true
-futures-util = { version = "0.3", default-features = false, features = ["alloc"] }
+futures-util = { version = "0.3", default-features = false, features = ["alloc", "sink"] }
 flate2.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+sha1.workspace = true
 sha2.workspace = true
 tar.workspace = true
 tokio = { workspace = true, features = ["signal"] }
+tokio-tungstenite.workspace = true
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["test-util"] }

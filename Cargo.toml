@@ -55,6 +55,7 @@ percent-encoding = "2"
 png = "0.18"
 regress = "0.12"
 rustls = { version = "0.23", default-features = false, features = ["aws-lc-rs", "std", "tls12"] }
+rustls-native-certs = "0.8"
 rustls-platform-verifier = "0.7"
 rusqlite = { version = "0.44", features = ["bundled"] }
 redis = { version = "1.8", default-features = false, features = ["tokio-comp", "tokio-rustls-comp"] }

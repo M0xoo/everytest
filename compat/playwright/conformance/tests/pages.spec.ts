@@ -70,3 +70,15 @@ test('a page is closed with its context', async ({ browser }) => {
   await context.close();
   expect(closed).toBe(1);
 });
+
+test('a page that the browser opened takes all of its context along', async ({ browser }) => {
+  const page = await browser.newPage();
+  await page.goto('/');
+  const [opened] = await Promise.all([page.waitForEvent('popup'), page.evaluate(() => void window.open('/form'))]);
+  let closed = 0;
+  page.on('close', () => closed++);
+  await page.close();
+  await page.close();
+  expect(closed).toBe(1);
+  expect(opened.isClosed()).toBe(true);
+});

@@ -1,12 +1,17 @@
 //! Runs tests: hosts plugins, hands tests to workers, and reports what happened.
 
+// Each function such a future is handed on to copies all of it.
+#![warn(clippy::large_futures)]
+
 mod aside;
 mod disk;
 mod door;
+mod ending;
 mod event;
 pub mod for_node;
 mod format_worker;
 mod formats;
+mod git;
 mod ground;
 pub mod keeper;
 mod native;
@@ -35,7 +40,7 @@ mod web_server;
 mod worker;
 mod zip;
 
-use std::fmt::Write;
+use std::{fmt::Write, sync::LazyLock, thread::available_parallelism};
 
 use everytest_protocol::mask::Mask;
 
@@ -45,6 +50,7 @@ pub use ground::{Ground, Server, Service, Step, made};
 pub use native::is_script;
 pub use node::version as node_version;
 pub use output::Output;
+pub use record::{Arrival, record_of};
 pub use report::show::show;
 pub use run::{Again, Engine, Filter, KEEP_AFTER, Options};
 pub use runtime::{cache, is_cypress};
@@ -58,6 +64,12 @@ pub const VERSION: &str = match option_env!("EVERYTEST_RELEASE") {
     Some(version) => version,
     None => env!("CARGO_PKG_VERSION"),
 };
+
+/// How many processors there are for us. To find out takes Linux ten files each time.
+fn processors() -> usize {
+    static COUNT: LazyLock<usize> = LazyLock::new(|| available_parallelism().map_or(1, usize::from));
+    *COUNT
+}
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {

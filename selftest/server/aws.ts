@@ -49,6 +49,7 @@ export async function place() {
     KeySchema: [{ AttributeName: 'group', KeyType: 'HASH' }, { AttributeName: 'name', KeyType: 'RANGE' }],
   });
   await ask('s3', 'PUT', `/${name}`);
+  await ask('s3', 'PUT', `/${name}?versioning=`, '<VersioningConfiguration><Status>Enabled</Status></VersioningConfiguration>');
   return {
     name,
     env: who(),

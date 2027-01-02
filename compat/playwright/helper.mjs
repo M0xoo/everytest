@@ -288,6 +288,7 @@ function environmentChanges() {
 }
 
 function applyEnvironment(changed) {
+  if (changed.length === 0) return; // to read all of it takes longer than most questions
   for (const [name, value] of changed) {
     if (value === null) delete process.env[name];
     else process.env[name] = value;
@@ -312,6 +313,9 @@ async function load({ from, specifier, names: wanted }) {
   if (isCommon && isWanted('module.exports')) entries.push(['module.exports', share(module['module.exports'] ?? module.default)]);
   return { ok: { $: 'object', id: 0, entries } };
 }
+
+/** The class of the test that an object is being made of. */
+let making;
 
 const operations = {
   load,
@@ -363,10 +367,49 @@ const operations = {
     return { ok: pack({ type: encoded.headers.get('content-type'), body: Buffer.from(await encoded.arrayBuffer()) }) };
   },
   wait: async ({ id }) => ({ ok: pack(await things.get(id)) }),
-  call({ id, name, args, is_new, awaited }) {
+  // A class of the test that extends one from here. Its constructor is there, so only the test makes objects of it.
+  extend({ id, name, members }) {
+    const { [name]: made } = {
+      [name]: class extends things.get(id) {
+        constructor(...given) {
+          if (making !== new.target) throw new Error(`${name} is a class of the test, and a helper cannot make objects of it`);
+          super(...given);
+        }
+      },
+    };
+    for (const [member, kind, packed] of members) {
+      const before = kind === 'value' ? { writable: true } : Object.getOwnPropertyDescriptor(made.prototype, member);
+      Object.defineProperty(made.prototype, member, { ...before, [kind]: unpack(packed), configurable: true });
+    }
+    return { ok: reference(made) };
+  },
+  make({ id, args }) {
+    const before = making;
+    making = things.get(id);
+    try {
+      return { ok: reference(new making(...args.map(unpack))) };
+    } finally {
+      making = before;
+    }
+  },
+  /** A field that the test gives an object. What is kept there cannot be read or changed here, other than a function. */
+  field({ id, name, value, is_new, is_kept }) {
+    const thing = things.get(id);
+    let holder = thing;
+    while (holder && !Object.hasOwn(holder, name)) holder = Object.getPrototypeOf(holder);
+    if (!is_new && holder && holder !== thing && Object.getOwnPropertyDescriptor(holder, name).set) return { refused: `giving the setter ${name} in Node something of the test` };
+    const refuse = () => {
+      throw new Error(`${name} is kept by the test, where a helper cannot reach it`);
+    };
+    const content = value ? { value: unpack(value), writable: !is_kept } : { get: refuse, set: refuse };
+    Object.defineProperty(thing, name, { ...content, configurable: true, enumerable: true });
+    return { ok: null };
+  },
+  call({ id, above, name, args, is_new, awaited }) {
     const thing = things.get(id);
     const given = args.map(unpack);
     if (is_new) return { ok: pack(new thing(...given)) };
+    if (above) return { ok: pack(Object.getPrototypeOf(things.get(above).prototype)[name].apply(thing, given)) };
     const result = name === null ? thing(...given) : thing[name](...given);
     if (!awaited && result instanceof Promise) result.catch(() => {}); // whoever waits for it hears of it
     return awaited && isThenable(result) ? Promise.resolve(result).then((value) => ({ ok: pack(value) })) : { ok: pack(result) };

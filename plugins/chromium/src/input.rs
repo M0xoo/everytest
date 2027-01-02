@@ -14,7 +14,10 @@ use everytest_web::{
 };
 use serde::Serialize;
 use serde_json::{json, value::RawValue};
-use tokio::time::{Instant, sleep};
+use tokio::{
+    sync::watch,
+    time::{Instant, sleep, timeout_at},
+};
 
 use crate::{
     cdp::{Pending, SESSION_GONE},
@@ -46,12 +49,25 @@ const FRAME_TIMEOUT: Duration = Duration::from_secs(1);
 /// How long it may also take to load the fonts of what it shows.
 const FONTS_TIMEOUT: Duration = Duration::from_millis(1500);
 
+/// How far input that the test did not wait for is ahead of what comes after it.
+const HEAD_START: Duration = Duration::from_millis(100);
+
 /// How long to wait before looking again whether something still covers a frame.
 const PAUSE: Duration = Duration::from_millis(20);
 /// How long frames have to say whether a password is typed there.
 const FRAMES_ANSWER: Duration = Duration::from_millis(500);
 
 impl Page {
+    /// Lets input go first that began before and that the test did not wait for. Ours is over when the answer is dropped.
+    pub async fn take_turn(&self) -> watch::Sender<()> {
+        let (ours, is_over) = watch::channel(());
+        let before = self.last_input.lock().unwrap().replace((Instant::now(), is_over));
+        if let Some((began, mut is_over)) = before {
+            let _ = timeout_at(began + HEAD_START, is_over.changed()).await;
+        }
+        ours
+    }
+
     // --- mouse ---
 
     /// Clicks once the element can take it. The page checks where the press landed: if something
@@ -413,14 +429,14 @@ impl Page {
     }
 
     pub async fn focus(&self, target: &RawValue, deadline: Instant) -> Result<()> {
-        self.let_draw().await;
+        self.catch_up().await;
         let (moves_caret, _): (bool, _) = self.inject_at(target, "focus", RawValue::to_owned, deadline).await?;
         self.held().is_ahead |= moves_caret;
         Ok(())
     }
 
     pub async fn select_text(&self, target: &RawValue, deadline: Instant) -> Result<()> {
-        self.let_draw().await;
+        self.catch_up().await;
         let ((), _) = self.inject_at(target, "select_text", RawValue::to_owned, deadline).await?;
         self.held().is_ahead = true;
         Ok(())

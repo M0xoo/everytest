@@ -5,7 +5,7 @@ use std::{
     env,
     path::PathBuf,
     process::Stdio,
-    sync::Arc,
+    sync::{Arc, Mutex},
     time::Duration,
 };
 
@@ -27,6 +27,7 @@ use crate::{
     format_worker, formats, native, node,
     output::{Console, Output},
     plugins::{Need, Plugins},
+    run::Busy,
     runtime,
     schedule::{Group, Queue},
     selection::Listed,
@@ -603,6 +604,9 @@ pub struct PageView {
     pub unloaded: Option<Unloaded>,
     /// Nothing matched what the test was looking for.
     pub missing: bool,
+    /// What lies over it, if something does.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub covered: Option<String>,
     /// Elements that come close to it, best first.
     pub similar: Vec<String>,
     /// The visible elements, indented by how they are nested.
@@ -678,6 +682,9 @@ pub enum Notice {
 
 pub type Inbox = mpsc::UnboundedSender<(WorkerId, Notice)>;
 
+/// What a worker is busy with, as the engine and the worker both know it.
+pub type Work = Arc<Mutex<Option<Busy>>>;
+
 /// Starts worker processes. They load nothing of the project until they are told to.
 pub struct Launcher {
     pub directory: PathBuf,
@@ -703,6 +710,7 @@ pub enum Runtime {
 
 pub struct Worker {
     pub outbox: Outbox,
+    pub work: Work,
     body: Body,
 }
 
@@ -725,18 +733,20 @@ impl Launcher {
             let runner = formats::runner(at).ok_or_else(|| Error::Setup("the plugin of a format is gone".into()))?;
             let (plugins, inbox) = (Arc::clone(&self.plugins), self.inbox.clone());
             let (outbox, done) = format_worker::launch(id, runner, plugins, inbox, self.console.of(id));
-            return Ok(Worker { outbox, body: Body::Thread(done) });
+            return Ok(Worker { outbox, work: Work::default(), body: Body::Thread(done) });
         }
+        let work = Work::default();
         let (outbox, done) = native::launch(
             id,
             self.directory.clone(),
             Arc::clone(&self.plugins),
             Arc::clone(&self.translated),
             self.inbox.clone(),
+            Arc::clone(&work),
             self.console.of(id),
         )
         .map_err(Error::io("cannot start a worker"))?;
-        Ok(Worker { outbox, body: Body::Thread(done) })
+        Ok(Worker { outbox, work, body: Body::Thread(done) })
     }
 
     fn launch_node(&self, id: WorkerId, script: &str) -> Result<Worker> {
@@ -776,7 +786,7 @@ impl Launcher {
             plugins.release(id);
             let _ = inbox.send((id, Notice::Exited));
         });
-        Ok(Worker { outbox, body: Body::Process { process: Box::new(process), printing } })
+        Ok(Worker { outbox, work: Work::default(), body: Body::Process { process: Box::new(process), printing } })
     }
 }
 

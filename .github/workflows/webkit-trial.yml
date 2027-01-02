@@ -41,7 +41,16 @@ jobs:
             echo "=== $file: $code, $(tail -1 /tmp/$file.txt)"
             echo "    $(free -m | awk '/Mem/ {print $3 " MB used"}'), $(pgrep -fc 'everytest-webkit|WebKit') processes"
             [ $code = 0 ] || sed 1,3d /tmp/$file.txt | cut -c1-300 | head -c 40000
-            pkill -f everytest-webkit; sleep 0.5
+            sleep 1; ps -A -o pid,ppid,stat,etime,args | grep -iE "webkit|xvfb" | grep -v grep | cut -c1-110 | head -8
+            pkill -f everytest-webkit
             echo "    then $(free -m | awk '/Mem/ {print $3 " MB used"}'), $(pgrep -fc 'everytest-webkit|WebKit') processes"
           done
           kill %1
+      - name: what Playwright says
+        if: ${{ !cancelled() }}
+        working-directory: compat/playwright/conformance
+        env:
+          COMPARED_DEVICE: Desktop Safari
+        run: |
+          npx playwright install --with-deps webkit > /dev/null 2>&1
+          timeout -k 5 300 npx playwright test --reporter list --retries 0 2>&1 | grep -E "^ +[✓✘-] |^ +[0-9]+ (passed|failed)|Error:|Expected|Received" | cut -c1-200

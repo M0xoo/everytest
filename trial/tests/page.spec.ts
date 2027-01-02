@@ -54,3 +54,31 @@ test('moves in a frame', async ({ page, at }) => {
   await page.evaluate(() => history.replaceState(null, '', '/third'));
   expect(page.url()).toBe(`${at}/third`);
 });
+test('fills once', async ({ page, at }) => {
+  await page.goto(at);
+  await page.evaluate(() => ['keydown', 'input'].forEach((name) => addEventListener(name, (event: any) => ((window as any).heard ??= []).push([name, event.data ?? null, event.inputType ?? null]))));
+  await page.locator('#i').fill('Ada');
+  expect(await page.evaluate(() => (window as any).heard)).toEqual([['input', 'Ada', 'insertText']]);
+  await expect(page.locator('#i')).toHaveValue('Ada');
+});
+test('holds an element', async ({ page, at }) => {
+  await page.goto(at);
+  const held = (await page.$('h1'))!;
+  expect(await held.textContent()).toBe('One');
+  expect(await (await page.$('iframe'))!.contentFrame()).toBe(page.frame('f'));
+});
+test('comes from another page', async ({ page, at }) => {
+  await page.goto(at, { referer: 'http://from.test/' });
+  expect(await page.evaluate(() => document.referrer)).toBe('http://from.test/');
+});
+test('goes on in a frame', async ({ page, at }) => { await page.goto(at); await page.frame('f')!.goto(`${at}/two`); await expect(page.frameLocator('iframe').locator('h1')).toHaveText('Two'); });
+test('opens a tab', async ({ page, context, at }) => {
+  await page.goto(at);
+  const [other] = await Promise.all([context.waitForEvent('page'), page.getByText('two').click({ modifiers: ['Control'] })]);
+  await expect(other).toHaveTitle('two');
+  expect(page.url()).toBe(`${at}/`);
+});
+test.describe('without scripts', () => {
+  test.use({ javaScriptEnabled: false });
+  test('clicks nothing', async ({ page, at }) => { await page.goto(at); await page.locator('button').click(); await expect(page).toHaveTitle('one'); });
+});

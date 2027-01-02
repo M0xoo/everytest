@@ -3,7 +3,7 @@
 use std::{array, collections::BTreeSet, fs, iter::successors};
 
 use rune::{
-    Color, Cx, El, Env, Runtime,
+    ChromeInsets, Color, Cx, El, Env, Runtime,
     color::{srgb_decode, srgb_encode},
     el, row, text,
 };
@@ -145,6 +145,38 @@ fn hard(words: &str) -> Runtime<State> {
     window.frame(3.0);
     fs::remove_dir_all(root).unwrap();
     window
+}
+
+#[test]
+fn the_buttons_of_a_window_lie_on_nothing() {
+    use crate::view::{EDGE, TOP};
+
+    const WIDE: f32 = 138.0;
+    let below = |window: &mut Runtime<State>| {
+        window.set_chrome_insets(ChromeInsets::new(0.0, WIDE, TOP));
+        let mut all = Vec::new();
+        for size in SIZES {
+            window.set_viewport(size, 1.0);
+            window.frame(1.0);
+            window.frame(1.0);
+            let elements = window.elements();
+            let on_bar = elements.iter().filter(|one| one.text.is_some() && one.visible[1] < EDGE + TOP);
+            let covered = on_bar.filter(|one| one.visible[0] + one.visible[2] > size.0 - WIDE);
+            all.extend(covered.map(|one| format!("{}: {:?}", size.0, one.text)));
+            all.extend(faults(window).into_iter().map(|fault| format!("{}: {fault}", size.0)));
+        }
+        all
+    };
+    let (mut window, root) = open();
+    let mut all = below(&mut window);
+    click(&mut window, "button", "Record a test");
+    all.extend(below(&mut window));
+    let (answers, team) = team_answers();
+    all.extend(below(&mut team_window(answers)));
+    for folder in [root, team] {
+        fs::remove_dir_all(folder).unwrap();
+    }
+    assert!(all.is_empty(), "{}", all.join("\n"));
 }
 
 #[test]

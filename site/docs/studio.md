@@ -5,21 +5,35 @@ description: A desktop app that shows what a test does, step by step, and helps 
 
 ## Open it
 
-Studio is built from this repository for now. It needs the `everytest` command.
+`EVERYTEST_STUDIO=1` installs Studio together with [EveryTest](/docs/getting-started/):
 
 ```sh
-cargo run --release --manifest-path studio/Cargo.toml -- path/to/project
+curl -fsSL https://everytest.dev/install.sh | EVERYTEST_STUDIO=1 sh
 ```
 
-On a Mac, `studio/bundle.sh` makes an app of it.
+On Windows, in PowerShell:
 
-With the app in `Applications`, or the program `everytest-studio` on your path, this opens the project you are in:
+```powershell
+$env:EVERYTEST_STUDIO = 1; irm https://everytest.dev/install.ps1 | iex
+```
+
+Then this opens the project you are in:
 
 ```sh
 everytest check --ui
 ```
 
-> Studio is tested on a Mac only, with web pages, terminals and the iPhone simulator. Android and desktop apps were not tried in it yet.
+| System | What it needs | Where it is then |
+|---|---|---|
+| macOS | macOS 13 | `EveryTest Studio` in `Applications` of your home folder |
+| Windows | Windows 10 | In the Start menu |
+| Linux | glibc 2.31, as in Ubuntu 20.04, and a Vulkan driver | In the menu of your desktop |
+
+Use the installer rather than a download from your browser. Apple has not checked the app yet, so macOS refuses one that a browser fetched, and Windows warns with SmartScreen, because the program is not signed.
+
+To build it yourself, run `cargo run --release --manifest-path studio/Cargo.toml -- path/to/project` in the [repository](https://github.com/M0xoo/everytest).
+
+> Studio was tried with web pages, terminals and the iPhone simulator, and mostly on a Mac. Android and desktop apps were not tried in it yet.
 
 ## Watch a test
 
@@ -82,6 +96,8 @@ A page may offer to take the place of `To fix` or `Tests`. It does so when you p
 `Copy for agent` copies the failure, the steps and what is on the screen.
 
 ## Keys
+
+On Windows and Linux, `⌘` is `Ctrl`, here and above.
 
 | Key | What it does |
 |---|---|

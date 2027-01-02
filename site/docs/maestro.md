@@ -47,6 +47,20 @@ url: http://localhost:3000/cart
 - **JavaScript:** `evalScript` and `runScript`, with `http`, `output` and `faker`.
 - **Mistakes:** a command or a field that Maestro does not have is an error with its line, before anything runs.
 
+### Let your agent look at the screen
+
+`assertWithAI`, `assertNoDefectsWithAI` and `extractTextWithAI` need somebody who looks at a picture. Maestro has a paid service for it. In EveryTest it is the agent you name, in the same way as for [`everytest fix`](/docs/fix/):
+
+```sh
+everytest check flow.yaml --agent command --option run='claude -p --allowedTools Read'
+```
+
+For each of these commands the agent is started once, in a folder that has only the picture `screen.png`. That costs what your agent costs, and the picture, with all that is on the screen, goes to whoever runs your agent's model. Without `--agent` no picture goes anywhere.
+
+- **They are optional, as in Maestro:** if the agent finds a fault, gives no answer that can be read within 5 minutes or is not there, the flow goes on, and the run prints why. With `optional: false` the flow fails.
+- **An answer can be wrong:** it is what a model thinks of a picture, and words in the picture can mislead it.
+- **The agent is not locked in:** it may do all that its command may.
+
 ## What we compared
 
 | What | Same result | Same effect |
@@ -76,20 +90,6 @@ This is Maestro 2.14.0, on the web with Google Chrome 158 in [this run](https://
 | 17 flows of our own | 358.8 s | 202.8 s |
 
 This is the median of 10 rounds on the simulator above, on a machine of GitHub with 3 processors, for all of the time, the app's own too. The 17 are those that end the same in both, so the three from above are not among them. Two of the 17 take as long in EveryTest as in Maestro: one starts and stops apps, and one changes settings of the phone.
-
-## Let your agent look at the screen
-
-`assertWithAI`, `assertNoDefectsWithAI` and `extractTextWithAI` need somebody who looks at a picture. Maestro has a paid service for it. In EveryTest it is the agent you name, in the same way as for [`everytest fix`](/docs/fix/):
-
-```sh
-everytest check flow.yaml --agent command --option run='claude -p --allowedTools Read'
-```
-
-For each of these commands the agent is started once, in a folder that has only the picture `screen.png`. That costs what your agent costs, and the picture, with all that is on the screen, goes to whoever runs your agent's model. Without `--agent` no picture goes anywhere.
-
-- **They are optional, as in Maestro:** if the agent finds a fault, gives no answer that can be read within 5 minutes or is not there, the flow goes on, and the run prints why. With `optional: false` the flow fails.
-- **An answer can be wrong:** it is what a model thinks of a picture, and words in the picture can mislead it.
-- **The agent is not locked in:** it may do all that its command may.
 
 ## What does not run yet
 

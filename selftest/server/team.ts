@@ -1,5 +1,5 @@
 // A server of its own for each worker, a service to sign in with, and people with a home and a browser of their own.
-import { type ChildProcess, spawn } from 'node:child_process';
+import { type ChildProcess, execFileSync, spawn } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test as base, expect } from 'everytest';
@@ -78,6 +78,19 @@ export async function ended(child: ChildProcess) {
   const exit = new Promise(resolve => child.once('exit', resolve));
   child.kill();
   await exit;
+}
+
+/** Puts a disk of 400 MB at `folder`, and answers how to take it away. */
+export function disk(folder: string): () => void {
+  mkdirSync(folder);
+  if (process.platform === 'darwin') {
+    const image = `${folder}.sparseimage`;
+    execFileSync('hdiutil', ['create', '-quiet', '-size', '400m', '-type', 'SPARSE', '-fs', 'HFS+', image]);
+    execFileSync('hdiutil', ['attach', '-quiet', '-nobrowse', '-mountpoint', folder, image]);
+    return () => void execFileSync('hdiutil', ['detach', '-quiet', '-force', folder]);
+  }
+  execFileSync('sudo', ['-n', 'mount', '-t', 'tmpfs', '-o', 'size=400m,mode=777', 'tmpfs', folder]);
+  return () => void execFileSync('sudo', ['-n', 'umount', '-l', folder]);
 }
 
 /** The machines of machines.mjs have their homes elsewhere, as the way there has to be short. */

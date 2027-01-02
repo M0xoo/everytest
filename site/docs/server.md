@@ -198,7 +198,7 @@ docker compose pull
 docker compose up --detach
 ```
 
-If the version is another one than before, the server first copies everything to `before-update`, beside `server.yml`. This needs as much room as the server uses, and replaces the copy of the update before. Each preview is a version of its own, which `everytest --version` shows.
+If the version is another one than before, the server first copies everything to `before-update`, beside `server.yml`. This needs as much room as the server uses, and replaces the copy of the update before. Without that room the new version does not start, and nothing is changed: make room, or install the version from before again. Each preview is a version of its own, which `everytest --version` shows.
 
 An older version does not open what a newer one wrote if that looks different, and says so. To go back, first bring the copy back with the version that you have, and then install the older one. Runs that came after the update are gone then.
 
@@ -275,7 +275,7 @@ Then delete the folder with `compose.yml` and `.env`. To remove a service:
 
 ```sh
 sudo systemctl disable --now everytest
-sudo rm -r /etc/systemd/system/everytest.service /etc/everytest.env /var/lib/everytest
+sudo rm -rf /etc/systemd/system/everytest.service /etc/everytest.env /var/lib/everytest
 sudo userdel everytest
 sudo rm /usr/local/bin/everytest*
 ```

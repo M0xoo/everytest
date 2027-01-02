@@ -217,11 +217,19 @@ The answer is `{ "is_on": false }` until the machine is on, so ask again half a 
 { "is_on": true, "reach": { "url": "https://…", "headers": { "…": "…" } } }
 ```
 
+An error has a status and `{ "error": "…" }`. With a status from 400 to 499, asking again is no use: answer `start` with `invalid` and that text. So do not answer `start` before you have `reach`.
+
 Open a WebSocket to `url` with those `headers`. First send a text, `{ "command": "…" }`. From then on, messages in bytes are the stdin of the program, and its stdout on the way back. The machine also sends texts:
 
 - `{ "said": "…" }` is what the program wrote to its stderr.
-- `{ "ended": { "code": 0 } }` is the last one.
+- `{ "ended": { "code": 0 } }` is the last one. Pass on what is in it.
 
-A text comes at least every 5 seconds, also an empty `{}`. If nothing comes for 15 seconds, the machine is gone: send `ended` with `lost`.
+A text comes at least every 5 seconds, also an empty `{}`. If nothing comes for 15 seconds, the machine is gone: send `ended` with `lost`. Close the WebSocket when the session is closed, and the program there ends.
 
 If there is no `reach` although the machine is on, only the server can reach it. Leave those machines to `everytest-cloud`.
+
+To check yours you need no server and no key. Without these three options, `plugin check` stands in for the server, and your own computer for the machine:
+
+```sh
+everytest plugin check ./tools/our-way.mjs
+```

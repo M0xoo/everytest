@@ -9,7 +9,7 @@ use crate::{
     code::Part,
     model::{Status, Step, Test},
     state::{Panel, State},
-    ui::{BODY, Icon, MONO, Paint, SMALL, STRONG, button, icon, label, press},
+    ui::{BODY, Icon, MONO, Paint, SMALL, STRONG, button, icon, label, press, shortcut},
     words,
 };
 
@@ -44,8 +44,8 @@ pub fn view(state: &State, paint: Paint, test: &Test, wide: f32, high: f32) -> E
         .px(10.0)
         .gap(2.0)
         .center_y()
-        .child(tab("tab-steps", "Steps", Panel::Steps).help("⌘E"))
-        .child(tab("tab-code", "Code", Panel::Code).help("⌘E"))
+        .child(tab("tab-steps", "Steps", Panel::Steps).help(shortcut("⌘E")))
+        .child(tab("tab-code", "Code", Panel::Code).help(shortcut("⌘E")))
         .child(tab("tab-output", "Output", Panel::Output));
     let (name, inside) = match state.panel {
         Panel::Steps => ("steps", steps(state, paint, test, wide - 1.0)),

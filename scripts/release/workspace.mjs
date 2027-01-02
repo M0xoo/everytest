@@ -1,7 +1,7 @@
 // What a release is made of, read from Cargo.toml: `workspace.mjs version`, `programs <system>`, `triple <name>`,
-// `licenses <triple>`, `notes <version>` from CHANGELOG.md, and `matrix`.
+// `licenses <triple> [<Cargo.toml>]`, `notes <version>` from CHANGELOG.md, and `matrix`.
 import { execFileSync } from 'node:child_process';
-import { readdirSync, readFileSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -48,15 +48,27 @@ export function programs(system) {
     .sort();
 }
 
+/** The files in a folder that say what is allowed. */
+function legal(folder, names = /^(licen[sc]e|copying|notice|unlicense|third.party.notices)/i) {
+  const files = readdirSync(folder, { withFileTypes: true }).filter((file) => file.isFile() && names.test(file.name));
+  return files.map((file) => join(folder, file.name));
+}
+
+/** Those of a crate. One that comes from a repository can have them at the top of it, and those of its fonts beside them. */
+function legalOf({ manifest_path, source }) {
+  let folder = dirname(manifest_path);
+  if (!source.startsWith('git+')) return legal(folder);
+  const assets = join(folder, 'assets');
+  const ofFonts = existsSync(assets) ? legal(assets, /-licen[sc]e\b/i) : [];
+  while (!legal(folder).length && !existsSync(join(folder, '.git'))) folder = dirname(folder);
+  return [...legal(folder), ...ofFonts];
+}
+
 /** The licenses of everything that is compiled in, each text once. */
-export function licenses(triple) {
+export function licenses(triple, manifest = 'Cargo.toml') {
   const texts = new Map();
-  for (const one of metadata('--filter-platform', triple).filter((one) => one.source)) {
-    const folder = dirname(one.manifest_path);
-    const files = readdirSync(folder, { withFileTypes: true }).filter(
-      (file) => file.isFile() && /^(licen[sc]e|copying|notice|unlicense)/i.test(file.name),
-    );
-    const text = files.map((file) => readFileSync(join(folder, file.name), 'utf8').trim()).join('\n\n');
+  for (const one of metadata('--manifest-path', manifest, '--filter-platform', triple).filter((one) => one.source)) {
+    const text = legalOf(one).map((file) => readFileSync(file, 'utf8').trim()).join('\n\n');
     const users = texts.get(text) ?? [];
     texts.set(text, [...users, `${one.name} ${one.version} (${one.license ?? 'see below'})`]);
   }
@@ -87,12 +99,12 @@ export function notes(release) {
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
-  const [what, given] = process.argv.slice(2);
+  const [what, given, also] = process.argv.slice(2);
   const answers = {
     version,
     programs: () => programs(given).join('\n'),
     triple: () => systems[given]?.triple ?? '',
-    licenses: () => licenses(given),
+    licenses: () => licenses(given, also),
     notes: () => notes(given),
     matrix: () => matrix(given),
   };

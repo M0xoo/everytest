@@ -181,7 +181,7 @@ jobs:
         shell: bash
         working-directory: compat/playwright/conformance
       - run: cargo clippy --locked --all-targets -p everytest-terminal -- -D warnings
-      - run: cargo test --locked -p everytest-terminal
+      - run: cargo test --locked -p everytest-terminal -p everytest-folder
         if: ${{ !cancelled() }}
       - id: build
         run: cargo build --locked -p everytest -p everytest-terminal -p everytest-command -p everytest-folder -p everytest-chromium -p everytest-database -p everytest-html -p everytest-android -p everytest-desktop -p everytest-kafka -p everytest-mail -p everytest-mongodb -p everytest-rabbitmq -p everytest-redis -p everytest-s3 -p everytest-storage -p everytest-oauth -p everytest-oidc -p everytest-slack -p everytest-teams -p everytest-discord -p everytest-gitlab -p everytest-jira -p everytest-linear -p everytest-pagerduty

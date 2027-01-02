@@ -102,8 +102,8 @@ EveryTest reads your `playwright.config.ts` and runs its tests. See [Playwright 
 | `request` | [An API](/docs/api/), without a browser |
 | `database` | [An SQLite database](/docs/database/) |
 | `terminal` | [A program](/docs/terminal/) in a terminal |
-| `android` | [An app](/docs/android/) on an Android emulator |
-| `ios` | [An app](/docs/ios/) in an iPhone or iPad simulator |
+| `android` | [An app](/docs/android/) on an Android emulator or your phone |
+| `ios` | [An app](/docs/ios/) in an iPhone or iPad simulator, or on your own device |
 | `desktop` | [A Mac, Windows or Linux app](/docs/desktop/) |
 | your own | [A plugin](/docs/write-a-plugin/) you write |
 

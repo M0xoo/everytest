@@ -44,6 +44,20 @@ test('a key with a limit says how much of it is used', async ({ visit }) => {
   await expect(page.getByText('shop-web, by keys-omar, 0 of 50 minutes')).toBeVisible();
 });
 
+test('a key that only reads says so, and cannot send a run', async ({ visit, server, request }) => {
+  const page = await visit('keys-nora', '/keys-nora/keys');
+  await makeProject(page, 'shop-web');
+  await page.getByLabel('It may').selectOption('only read runs');
+  const key = await makeKey(page, 'board');
+  await expect(page.getByText('shop-web, only reads, by keys-nora')).toBeVisible();
+  expect(await status(request, server.address, key)).toBe(200);
+  const sent = await request.post(`${server.address}/v1/runs`, { headers: { authorization: `Bearer ${key}` }, data: { id: 'one', person: 'Nora' } });
+  expect(sent.status()).toBe(403);
+  // So the way to a first run does not ask for this key.
+  await page.goto(`${server.address}/keys-nora`);
+  await expect(page.getByRole('button', { name: 'Make its key' })).toBeVisible();
+});
+
 test('a key works until the end of the day that is chosen', async ({ visit }) => {
   const page = await visit('keys-lena', '/keys-lena/keys');
   await makeProject(page, 'shop-web');
@@ -69,6 +83,30 @@ test('a project that is deleted takes its keys with it, and says which', async (
   expect(await status(request, server.address, key)).toBe(401);
 });
 
+test('an owner says whether the files of a project are kept', async ({ visit }) => {
+  const page = await visit('keys-maja', '/keys-maja/keys');
+  await expect(page.getByText('7 days after their last use')).toBeHidden();
+  await makeProject(page, 'shop-web');
+  await expect(page.getByText('7 days after their last use')).toBeVisible();
+  const keeps = page.getByLabel('Keep the files of shop-web');
+  const isKept = () => page.evaluate(async () => (await (await fetch('/v1/accounts/keys-maja/projects')).json())[0].keeps_files);
+  await expect(keeps).toBeChecked();
+  await keeps.click();
+  await expect(page.getByText('The files of shop-web are not kept, and those that were are deleted')).toBeVisible();
+  expect(await isKept()).toBe(false);
+  await page.reload();
+  await expect(keeps).not.toBeChecked();
+  await keeps.click();
+  await expect(page.getByText('The files of shop-web are kept')).toBeVisible();
+  expect(await isKept()).toBe(true);
+
+  // What is shown is what the server has.
+  await page.route('**/projects/shop-web', route => route.fulfill({ status: 503, json: { error: 'the storage does not answer' } }));
+  await keeps.click();
+  await expect(page.getByText('the storage does not answer')).toBeVisible();
+  await expect(keeps).toBeChecked();
+});
+
 test('members make keys, viewers see projects, and keys stop with whoever made them', async ({ visit, server, request }) => {
   const owner = await visit('keys-sara', '/new-team');
   await makeTeam(owner, 'keys-mill');
@@ -90,6 +128,8 @@ test('members make keys, viewers see projects, and keys stop with whoever made t
   await expect(member.getByRole('button', { name: 'Withdraw of-vera' })).toBeVisible();
   await expect(member.getByRole('button', { name: 'Withdraw of-sara' })).toHaveCount(0);
   await expect(member.getByRole('button', { name: 'Delete shop-web' })).toHaveCount(0);
+  await expect(member.getByText('files are kept', { exact: true })).toBeVisible();
+  await expect(member.getByRole('checkbox')).toHaveCount(0);
 
   await owner.goto(`${server.address}/keys-mill/people`);
   await expect(owner.getByText('made the key of-vera')).toBeVisible();
@@ -121,6 +161,7 @@ test('a name of any length stays in its place, and one that is too long says so'
   await makeProject(page, long);
   await makeKey(page, long);
   await page.reload();
+  await expect(title(page)).toHaveText('1 project, 1 key');
   for (const [width, height] of [[1440, 1024], [390, 844]]) {
     await page.setViewportSize({ width, height });
     await looksGood(page, 'long-keys');

@@ -1,0 +1,869 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "EveryTest server",
+    "version": "1",
+    "description": "What a program can read with the key of a project."
+  },
+  "security": [
+    {
+      "key": []
+    }
+  ],
+  "paths": {
+    "/v1/key": {
+      "get": {
+        "operationId": "readKey",
+        "summary": "What the key is for, and until when",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "What the key is for, and until when",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/KeyFor"
+                }
+              }
+            },
+            "headers": {
+              "RateLimit-Limit": {
+                "$ref": "#/components/headers/RateLimit-Limit"
+              },
+              "RateLimit-Remaining": {
+                "$ref": "#/components/headers/RateLimit-Remaining"
+              },
+              "RateLimit-Reset": {
+                "$ref": "#/components/headers/RateLimit-Reset"
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Refused"
+          },
+          "429": {
+            "$ref": "#/components/responses/TooOften"
+          }
+        }
+      }
+    },
+    "/v1/accounts/{account}/runs": {
+      "get": {
+        "operationId": "listRuns",
+        "summary": "The runs of the project, the newest first",
+        "parameters": [
+          {
+            "name": "account",
+            "in": "path",
+            "required": true,
+            "description": "Whose project it is, such as `acme`.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "before",
+            "in": "query",
+            "required": false,
+            "description": "Only runs that began before this: `next` of the answer before.",
+            "schema": {
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "description": "How many.",
+            "schema": {
+              "minimum": 1,
+              "maximum": 100,
+              "default": 20,
+              "type": "integer"
+            }
+          },
+          {
+            "name": "project",
+            "in": "query",
+            "required": false,
+            "description": "Only those of this project. A key has one only.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The runs of the project, the newest first",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Runs"
+                }
+              }
+            },
+            "headers": {
+              "RateLimit-Limit": {
+                "$ref": "#/components/headers/RateLimit-Limit"
+              },
+              "RateLimit-Remaining": {
+                "$ref": "#/components/headers/RateLimit-Remaining"
+              },
+              "RateLimit-Reset": {
+                "$ref": "#/components/headers/RateLimit-Reset"
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Refused"
+          },
+          "429": {
+            "$ref": "#/components/responses/TooOften"
+          }
+        }
+      }
+    },
+    "/v1/accounts/{account}/tests": {
+      "get": {
+        "operationId": "listTests",
+        "summary": "How each test went in the last finished runs",
+        "parameters": [
+          {
+            "name": "account",
+            "in": "path",
+            "required": true,
+            "description": "Whose project it is, such as `acme`.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "project",
+            "in": "query",
+            "required": false,
+            "description": "Only those of this project. A key has one only.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "branch",
+            "in": "query",
+            "required": false,
+            "description": "Only runs of this branch.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "test",
+            "in": "query",
+            "required": false,
+            "description": "Only the test with this id.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "runs",
+            "in": "query",
+            "required": false,
+            "description": "How many runs.",
+            "schema": {
+              "minimum": 1,
+              "maximum": 50,
+              "default": 50,
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "How each test went in the last finished runs",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Tests"
+                }
+              }
+            },
+            "headers": {
+              "RateLimit-Limit": {
+                "$ref": "#/components/headers/RateLimit-Limit"
+              },
+              "RateLimit-Remaining": {
+                "$ref": "#/components/headers/RateLimit-Remaining"
+              },
+              "RateLimit-Reset": {
+                "$ref": "#/components/headers/RateLimit-Reset"
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Refused"
+          },
+          "429": {
+            "$ref": "#/components/responses/TooOften"
+          }
+        }
+      }
+    },
+    "/v1/runs/{run}": {
+      "get": {
+        "operationId": "readRun",
+        "summary": "One run",
+        "parameters": [
+          {
+            "name": "run",
+            "in": "path",
+            "required": true,
+            "description": "The id of the run, such as `r_…`.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "One run",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Run"
+                }
+              }
+            },
+            "headers": {
+              "RateLimit-Limit": {
+                "$ref": "#/components/headers/RateLimit-Limit"
+              },
+              "RateLimit-Remaining": {
+                "$ref": "#/components/headers/RateLimit-Remaining"
+              },
+              "RateLimit-Reset": {
+                "$ref": "#/components/headers/RateLimit-Reset"
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Refused"
+          },
+          "429": {
+            "$ref": "#/components/responses/TooOften"
+          }
+        }
+      }
+    },
+    "/v1/runs/{run}/text": {
+      "get": {
+        "operationId": "explainRun",
+        "summary": "What failed in a run and why, as text for people and agents",
+        "parameters": [
+          {
+            "name": "run",
+            "in": "path",
+            "required": true,
+            "description": "The id of the run, such as `r_…`.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "What failed in a run and why, as text for people and agents",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "headers": {
+              "RateLimit-Limit": {
+                "$ref": "#/components/headers/RateLimit-Limit"
+              },
+              "RateLimit-Remaining": {
+                "$ref": "#/components/headers/RateLimit-Remaining"
+              },
+              "RateLimit-Reset": {
+                "$ref": "#/components/headers/RateLimit-Reset"
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Refused"
+          },
+          "429": {
+            "$ref": "#/components/responses/TooOften"
+          }
+        }
+      }
+    },
+    "/v1/runs/{run}/events": {
+      "get": {
+        "operationId": "followRun",
+        "summary": "What happened in a run, one JSON object in each line. It goes on until the run is over",
+        "parameters": [
+          {
+            "name": "run",
+            "in": "path",
+            "required": true,
+            "description": "The id of the run, such as `r_…`.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "from",
+            "in": "query",
+            "required": false,
+            "description": "How many lines are known already.",
+            "schema": {
+              "minimum": 0,
+              "default": 0,
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "What happened in a run, one JSON object in each line. It goes on until the run is over",
+            "content": {
+              "application/x-ndjson": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "headers": {
+              "RateLimit-Limit": {
+                "$ref": "#/components/headers/RateLimit-Limit"
+              },
+              "RateLimit-Remaining": {
+                "$ref": "#/components/headers/RateLimit-Remaining"
+              },
+              "RateLimit-Reset": {
+                "$ref": "#/components/headers/RateLimit-Reset"
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Refused"
+          },
+          "429": {
+            "$ref": "#/components/responses/TooOften"
+          }
+        }
+      }
+    },
+    "/v1/runs/{run}/pictures/{picture}": {
+      "get": {
+        "operationId": "readPicture",
+        "summary": "A picture that the events of a run name",
+        "parameters": [
+          {
+            "name": "run",
+            "in": "path",
+            "required": true,
+            "description": "The id of the run, such as `r_…`.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "picture",
+            "in": "path",
+            "required": true,
+            "description": "Its name.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "A picture that the events of a run name",
+            "content": {
+              "image/png": {},
+              "image/jpeg": {}
+            },
+            "headers": {
+              "RateLimit-Limit": {
+                "$ref": "#/components/headers/RateLimit-Limit"
+              },
+              "RateLimit-Remaining": {
+                "$ref": "#/components/headers/RateLimit-Remaining"
+              },
+              "RateLimit-Reset": {
+                "$ref": "#/components/headers/RateLimit-Reset"
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Refused"
+          },
+          "429": {
+            "$ref": "#/components/responses/TooOften"
+          }
+        }
+      }
+    },
+    "/v1/runs/{run}/stop": {
+      "post": {
+        "operationId": "stopRun",
+        "summary": "Stops a run. A key that only reads cannot",
+        "parameters": [
+          {
+            "name": "run",
+            "in": "path",
+            "required": true,
+            "description": "The id of the run, such as `r_…`.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Stops a run. A key that only reads cannot",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "null"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Refused"
+          }
+        }
+      }
+    }
+  },
+  "components": {
+    "securitySchemes": {
+      "key": {
+        "type": "http",
+        "scheme": "bearer",
+        "description": "The key of a project."
+      }
+    },
+    "headers": {
+      "RateLimit-Limit": {
+        "description": "How often the key can read in a minute.",
+        "schema": {
+          "type": "integer"
+        }
+      },
+      "RateLimit-Remaining": {
+        "description": "How often it still can in this minute.",
+        "schema": {
+          "type": "integer"
+        }
+      },
+      "RateLimit-Reset": {
+        "description": "In how many seconds the next minute begins.",
+        "schema": {
+          "type": "integer"
+        }
+      },
+      "Retry-After": {
+        "description": "In how many seconds to ask again.",
+        "schema": {
+          "type": "integer"
+        }
+      }
+    },
+    "responses": {
+      "TooOften": {
+        "description": "The key has read too often in this minute.",
+        "headers": {
+          "RateLimit-Limit": {
+            "$ref": "#/components/headers/RateLimit-Limit"
+          },
+          "RateLimit-Remaining": {
+            "$ref": "#/components/headers/RateLimit-Remaining"
+          },
+          "RateLimit-Reset": {
+            "$ref": "#/components/headers/RateLimit-Reset"
+          },
+          "Retry-After": {
+            "$ref": "#/components/headers/Retry-After"
+          }
+        },
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Refusal"
+            }
+          }
+        }
+      },
+      "Refused": {
+        "description": "It did not work, and the answer says why.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Refusal"
+            }
+          }
+        }
+      }
+    },
+    "schemas": {
+      "KeyFor": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "account": {
+            "type": "string"
+          },
+          "project": {
+            "type": "string"
+          },
+          "reads": {
+            "type": "boolean",
+            "description": "Whether it only sees runs, and can neither send nor stop one."
+          },
+          "ends": {
+            "type": "integer",
+            "format": "uint64",
+            "minimum": 0,
+            "description": "Milliseconds since 1970."
+          }
+        },
+        "required": [
+          "name",
+          "account",
+          "project",
+          "reads",
+          "ends"
+        ],
+        "description": "What a key is for: `GET /v1/key`, asked with it."
+      },
+      "Runs": {
+        "type": "object",
+        "properties": {
+          "runs": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Run"
+            }
+          },
+          "more": {
+            "type": "boolean"
+          },
+          "next": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "uint64",
+            "minimum": 0,
+            "description": "What `before` has to be for the ones before these. Missing if there are none."
+          }
+        },
+        "required": [
+          "runs",
+          "more"
+        ]
+      },
+      "Run": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "number": {
+            "type": "integer",
+            "format": "uint64",
+            "minimum": 0
+          },
+          "account": {
+            "type": "string"
+          },
+          "project": {
+            "type": "string"
+          },
+          "branch": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "commit": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "message": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The first line of what the commit says."
+          },
+          "by": {
+            "$ref": "#/components/schemas/By"
+          },
+          "started": {
+            "type": "integer",
+            "format": "uint64",
+            "minimum": 0,
+            "description": "Milliseconds since 1970."
+          },
+          "duration": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double",
+            "description": "Milliseconds. Missing as long as it goes on."
+          },
+          "state": {
+            "$ref": "#/components/schemas/State"
+          },
+          "tests": {
+            "type": "integer",
+            "format": "uint",
+            "minimum": 0
+          },
+          "done": {
+            "type": "integer",
+            "format": "uint",
+            "minimum": 0,
+            "description": "Also those that failed or were skipped."
+          },
+          "failed": {
+            "type": "integer",
+            "format": "uint",
+            "minimum": 0
+          },
+          "skipped": {
+            "type": "integer",
+            "format": "uint",
+            "minimum": 0
+          },
+          "why": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "What it waits for, or why it was stopped or did not begin, for people to read."
+          },
+          "pull": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The address of the pull request that it tests."
+          }
+        },
+        "required": [
+          "id",
+          "number",
+          "account",
+          "project",
+          "by",
+          "started",
+          "state",
+          "tests",
+          "done",
+          "failed",
+          "skipped"
+        ]
+      },
+      "By": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "kind": {
+            "$ref": "#/components/schemas/Kind"
+          }
+        },
+        "required": [
+          "name",
+          "kind"
+        ]
+      },
+      "Kind": {
+        "type": "string",
+        "enum": [
+          "person",
+          "agent",
+          "ci"
+        ]
+      },
+      "State": {
+        "oneOf": [
+          {
+            "type": "string",
+            "enum": [
+              "running",
+              "passed",
+              "failed"
+            ]
+          },
+          {
+            "type": "string",
+            "const": "waiting",
+            "description": "For a machine."
+          },
+          {
+            "type": "string",
+            "const": "stopped",
+            "description": "Nothing was heard of it any more, or its time was over."
+          },
+          {
+            "type": "string",
+            "const": "refused",
+            "description": "It never began, as a limit was reached or there was no machine."
+          }
+        ]
+      },
+      "Tests": {
+        "type": "object",
+        "properties": {
+          "runs": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Run"
+            },
+            "description": "The newest first."
+          },
+          "tests": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/OverTime"
+            }
+          }
+        },
+        "required": [
+          "runs",
+          "tests"
+        ]
+      },
+      "OverTime": {
+        "type": "object",
+        "properties": {
+          "test": {
+            "type": "string"
+          },
+          "project": {
+            "type": "string",
+            "description": "The project of the config, such as a browser."
+          },
+          "file": {
+            "type": "string"
+          },
+          "line": {
+            "type": "integer",
+            "format": "uint32",
+            "minimum": 0
+          },
+          "titles": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "runs": {
+            "type": "array",
+            "items": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/Outcome"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "description": "One for each of the runs, `null` where it was not among the tests."
+          }
+        },
+        "required": [
+          "test",
+          "project",
+          "file",
+          "line",
+          "titles",
+          "runs"
+        ]
+      },
+      "Outcome": {
+        "type": "object",
+        "properties": {
+          "verdict": {
+            "$ref": "#/components/schemas/Verdict"
+          },
+          "duration": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double",
+            "description": "Milliseconds of its last try."
+          },
+          "error": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "In one line, also of a try that failed before it passed."
+          }
+        },
+        "required": [
+          "verdict"
+        ]
+      },
+      "Verdict": {
+        "oneOf": [
+          {
+            "type": "string",
+            "enum": [
+              "passed",
+              "failed",
+              "skipped"
+            ]
+          },
+          {
+            "type": "string",
+            "const": "flaky",
+            "description": "It failed first, and then passed."
+          },
+          {
+            "type": "string",
+            "const": "aside",
+            "description": "It failed, and the project says that this is fine for now."
+          },
+          {
+            "type": "string",
+            "const": "not-run",
+            "description": "The run was over before it ended."
+          }
+        ]
+      },
+      "Refusal": {
+        "type": "object",
+        "properties": {
+          "error": {
+            "type": "string",
+            "description": "For people to read."
+          }
+        },
+        "required": [
+          "error"
+        ]
+      }
+    }
+  }
+}

@@ -32,7 +32,7 @@ pub fn check(agent: Option<&str>) -> Result<(), Refused> {
         status: StatusCode::UPGRADE_REQUIRED,
         message: format!(
             "it needs EveryTest {OLDEST} or newer, and this one is {version}. \
-             https://everytest.dev/docs/getting-started/ says how to update"
+             https://everytest.dev/docs/#install says how to update"
         ),
     })
 }

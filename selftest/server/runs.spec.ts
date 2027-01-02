@@ -508,6 +508,28 @@ test('the largest part that is taken is there as it came', async ({ server, pers
   expect((await events.text()).startsWith(line)).toBe(true);
 });
 
+test('the end of a large run does not wait for each of its parts', async ({ shape, person, request }) => {
+  test.skip(shape !== 'server', 'it has files of its own, whose plugin would start with each request');
+  const own = await serve(shape, `files: { plugin: ${JSON.stringify(join(__dirname, 'slow.mjs'))} }\n`);
+  try {
+    const rosa = await enter(own, person, request, 'rosa');
+    const key = await keyFor(rosa, 'rosa', 'shop');
+    const run = await begin(own, key, 'a');
+    const post = (from: number, text: string) => send(own, key, 'POST', `/runs/${run}/events?from=${from}`, text);
+    await post(0, lines(found('a'), began('a')));
+    // Too large for an entry, each of them.
+    const part = `${JSON.stringify({ event: 'made-up', text: 'x'.repeat(70_000) })}\n`;
+    for (let at = 0; at < 30; at++) expect((await post(2 + at, part)).status).toBe(200);
+    const before = Date.now();
+    expect((await post(32, lines(ended('a', 'no button'), finished(false)))).status).toBe(200);
+    // One after the other they take 6 s.
+    expect(Date.now() - before).toBeLessThan(3000);
+    expect((await rosa.ask('GET', `/runs/${run}`)).body).toMatchObject({ state: 'failed', tests: 1, failed: 1 });
+  } finally {
+    await own.end();
+  }
+});
+
 test('a storage that ends is started again', async ({ shape, person, request, terminal }) => {
   test.skip(shape === 'calls', 'every request has a new one there');
   const server = await serve(shape);

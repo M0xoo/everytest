@@ -68,8 +68,10 @@ they saw, and `conformance/compare.mjs` compares that with EveryTest. "16" means
 - Keys pressed together, as `{shift+alt+q}`, type nothing. With `{ctrl}` held, a letter that follows is still typed.
 - Typing sends `beforeinput`, `textInput`, `input`; the last has no `inputType`.
 - A right click sends `contextmenu` before `pointerup`, and no `auxclick`. `buttons` is 0 on release in 16, and still 2 before.
-- Whether Cypress waits for an element that moves is a matter of luck: it compares two moments that no frame has to be between, and
-  mostly clicks at once on what CSS moves. Here an element has to stand still for a frame, unless its animation never ends.
+- Whether Cypress waits for an element that moves is a matter of luck: it compares two moments that no frame has to be between. With
+  60 frames a second it gives up on what a script never stops moving (179 of 180 times); where a frame takes 50 ms it clicks (60 of
+  60). What CSS moves for longer than the time limit, 13 and 15 click about every second time. Here an element has to stand still for
+  a frame, or for 20 ms where a frame takes longer, unless its animation never ends.
 - `select` presses the menu twice, and an `option` never.
 - When the browser window does not have the focus, the browser sends no `focus`, `focusin`, `blur` and `focusout`. Cypress sends them
   itself then, also when the page moves the focus: not trusted, not `composed`, without a `relatedTarget`, and made in its own window.

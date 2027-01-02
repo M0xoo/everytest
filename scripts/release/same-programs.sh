@@ -7,7 +7,8 @@ mkdir "$work/signed" "$work/built"
 tar -xzf "$1" -C "$work/signed"
 tar -xzf "$2" -C "$work/built"
 # The same plain signature for both: a program without one still shows how long the last one was.
-for program in "$work"/signed/*/everytest* "$work"/built/*/everytest*; do
+for program in "$work"/signed/*/everytest* "$work"/built/*/everytest* "$work"/signed/*/*.app "$work"/built/*/*.app; do
+  [ -e "$program" ] || continue
   codesign --remove-signature "$program"
   codesign --force --sign - --identifier same "$program" 2>/dev/null
 done

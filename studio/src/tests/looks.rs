@@ -3,7 +3,7 @@
 use std::{array, collections::BTreeSet, fs, iter::successors};
 
 use rune::{
-    Color, Cx, El, Env, Runtime,
+    ChromeInsets, Color, Cx, El, Env, Runtime,
     color::{srgb_decode, srgb_encode},
     el, row, text,
 };
@@ -148,6 +148,38 @@ fn hard(words: &str) -> Runtime<State> {
 }
 
 #[test]
+fn the_buttons_of_a_window_lie_on_nothing() {
+    use crate::view::{EDGE, TOP};
+
+    const WIDE: f32 = 138.0;
+    let below = |window: &mut Runtime<State>| {
+        window.set_chrome_insets(ChromeInsets::new(0.0, WIDE, TOP));
+        let mut all = Vec::new();
+        for size in SIZES {
+            window.set_viewport(size, 1.0);
+            window.frame(1.0);
+            window.frame(1.0);
+            let elements = window.elements();
+            let on_bar = elements.iter().filter(|one| one.text.is_some() && one.visible[1] < EDGE + TOP);
+            let covered = on_bar.filter(|one| one.visible[0] + one.visible[2] > size.0 - WIDE);
+            all.extend(covered.map(|one| format!("{}: {:?}", size.0, one.text)));
+            all.extend(faults(window).into_iter().map(|fault| format!("{}: {fault}", size.0)));
+        }
+        all
+    };
+    let (mut window, root) = open();
+    let mut all = below(&mut window);
+    click(&mut window, "button", "Record a test");
+    all.extend(below(&mut window));
+    let (answers, team) = team_answers();
+    all.extend(below(&mut team_window(answers)));
+    for folder in [root, team] {
+        fs::remove_dir_all(folder).unwrap();
+    }
+    assert!(all.is_empty(), "{}", all.join("\n"));
+}
+
+#[test]
 fn every_word_fits_in_an_earlier_run() {
     let mut all = Vec::new();
     for words in WORDS {
@@ -159,6 +191,11 @@ fn every_word_fits_in_an_earlier_run() {
         all.extend(everywhere(&mut window, "output"));
         window.update(|state, _| (state.panel, state.lists_runs) = (Panel::Steps, true));
         all.extend(everywhere(&mut window, "the list of runs"));
+        window.update(|state, _| {
+            state.lists_runs = false;
+            state.opened.as_mut().unwrap().past.at = "2020-09-23T05:31[UTC]".parse().unwrap();
+        });
+        all.extend(everywhere(&mut window, "a run of long ago"));
     }
     assert!(all.is_empty(), "{}", all.join("\n"));
 }

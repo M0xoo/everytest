@@ -256,6 +256,9 @@ jobs:
         timeout-minutes: 5
       - run: npm ci --ignore-scripts --no-audit --no-fund
         working-directory: site
+      # connections.spec.ts asks the kernel whom a run calls.
+      - if: matrix.name == 'all others'
+        run: sudo apt-get install -y -qq strace
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: '{programs,judge}'
@@ -292,7 +295,7 @@ jobs:
           merge-multiple: true
       - run: tar -xzf programs.tar.gz && tar -xzf judge.tar.gz
       - run: docker run -d -p 8000:8000 amazon/dynamodb-local:3.3.2@sha256:6ada631ec7aa5fc83446855eb17233e3dad184fec47477e8140c6c569cfe0c86 -jar DynamoDBLocal.jar -inMemory -sharedDb -disableTelemetry
-      - run: docker run -d -p 7070:7070 --entrypoint sh versity/versitygw:v1.12.0@sha256:6c597c8e9f7aa4ea25ebc1c414349949d1b385a08eac84705e1ec2a876bb8158 -c 'mkdir /about /files && exec versitygw --access owner --secret not-to-be-seen --port :7070 posix --sidecar /about /files'
+      - run: docker run -d -p 7070:7070 --entrypoint sh versity/versitygw:v1.12.0@sha256:6c597c8e9f7aa4ea25ebc1c414349949d1b385a08eac84705e1ec2a876bb8158 -c 'mkdir /about /files /versions && exec versitygw --access owner --secret not-to-be-seen --port :7070 posix --sidecar /about --versioning-dir /versions /files'
       - run: timeout 60 sh -c 'for port in 8000 7070; do until curl -s "http://127.0.0.1:$port"; do sleep 1; done; done'
       - run: node selftest/run.mjs server -- --project aws
   # an emulator that adb reaches over the network, which EveryTest takes for somebody's phone
@@ -361,6 +364,10 @@ jobs:
           # the processor draws the screen: the same layout, in a quarter of the pixels
           sed -i -E 's/^(hw.lcd.width) *=.*/\1=540/; s/^(hw.lcd.height) *=.*/\1=1200/; s/^(hw.lcd.density) *=.*/\1=210/' "$ANDROID_AVD_HOME/phone.avd/config.ini"
           grep hw.lcd "$ANDROID_AVD_HOME/phone.avd/config.ini"
+      - name: Keep what Android says
+        run: |
+          # every command below starts the device anew
+          while :; do "$ANDROID_HOME/platform-tools/adb" wait-for-device logcat; sleep 1; done > "$RUNNER_TEMP/android.log" 2>&1 &
       # what sessions that share a device leave behind, and what it refuses
       - run: cargo test --locked -p everytest-android -- --ignored --test-threads=1
       - run: ../../target/release/everytest check
@@ -368,3 +375,13 @@ jobs:
       - run: target/release/everytest plugin check android package=com.android.settings keepData=true
       - run: JAVA_HOME="$JAVA_HOME_17_X64" PATH="$JAVA_HOME_17_X64/bin:$PATH" app/build.sh && ../../../../target/release/everytest check
         working-directory: plugins/android/tests/permissions
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: failure()
+        with:
+          name: android
+          path: |
+            ${{ runner.temp }}/android.log
+            examples/android/test-results
+            plugins/android/tests/permissions/.everytest/results
+          include-hidden-files: true
+          retention-days: 7

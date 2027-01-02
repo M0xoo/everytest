@@ -6,7 +6,7 @@ use everytest_plugin_sdk::{PluginError, Result, program};
 use serde_json::{Value, json};
 use tokio::{process::Command, time::timeout};
 
-use crate::simctl;
+use crate::{device::Answer, simctl};
 
 const SERVICE: &str = "com.apple.tccd";
 const WRITTEN_WITHIN: Duration = Duration::from_secs(30);
@@ -50,6 +50,15 @@ pub async fn set(udid: &str, bundle: &str, wanted: &Value) -> Result<()> {
     }
     // `simctl` gives one at a time, ends an app that runs, does not give photos and does not know all of them.
     write(udid, &statement(bundle, &services)).await
+}
+
+/// What to answer when an app asks whether it may send notifications, which it cannot be given before.
+pub fn notifications(wanted: &Value) -> Option<Answer> {
+    match wanted.get("notifications").or_else(|| wanted.get("all"))?.as_str()? {
+        "allow" => Some(Answer::Yes),
+        "deny" => Some(Answer::No),
+        _ => None,
+    }
 }
 
 /// Takes all from an app that an earlier installation of it was given. The system may not have done so yet.
@@ -151,6 +160,15 @@ mod tests {
         assert_eq!((services["Camera"], services["Photos"], services.len()), ("allow", "deny", SERVICES.len()));
         assert_eq!(read(&json!({ "contacts": "unset" })).unwrap(), (None, BTreeMap::from([("AddressBook", "unset")])));
         assert!(read(&json!({ "camera": "maybe" })).unwrap_err().message.ends_with("not \"maybe\""));
+    }
+
+    #[test]
+    fn notifications_go_by_their_own_name_before_all() {
+        let answer = |wanted: Value| notifications(&wanted);
+        assert_eq!(answer(json!({ "all": "allow" })), Some(Answer::Yes));
+        assert_eq!(answer(json!({ "all": "allow", "notifications": "deny" })), Some(Answer::No));
+        assert_eq!(answer(json!({ "all": "deny", "notifications": "unset" })), None);
+        assert_eq!(answer(json!({ "camera": "allow" })), None);
     }
 
     #[test]

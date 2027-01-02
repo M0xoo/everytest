@@ -9,12 +9,16 @@ use std::{
 };
 
 use base64::{Engine, prelude::BASE64_STANDARD};
-use everytest_protocol::{mask::Mask, program};
-use tokio::process::Command;
+use everytest_protocol::mask::Mask;
 
-pub use everytest_protocol::event::{Annotation, Area, Attachment, Event, Listed, Problem, Run, Seen, Shown, VERSION};
+pub use everytest_protocol::event::{
+    Annotation, Area, Attachment, Event, Listed, NO_PICTURE, Problem, Run, Seen, Shown, VERSION,
+};
 
-use crate::worker::{FromWorker, PageView, Screen, Step, StepBegan, StepEnded, SubjectView, Test, TestResult};
+use crate::{
+    git::{self, Checkout},
+    worker::{FromWorker, PageView, Screen, Step, StepBegan, StepEnded, SubjectView, Test, TestResult},
+};
 
 pub fn listed(test: &Test, project: &str) -> Listed {
     Listed {
@@ -104,18 +108,12 @@ pub fn afterwards(test: &str, result: &mut TestResult) -> Vec<Event> {
 /// What there is to say about a run of the project in `root` before it starts.
 pub async fn run(root: PathBuf, env: HashMap<String, String>) -> Run {
     let started = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default();
-    let (place, branch, message, remote) = tokio::join!(
-        git(&root, &["rev-parse", "--show-prefix", "HEAD"]),
-        git(&root, &["symbolic-ref", "--short", "HEAD"]),
-        git(&root, &["log", "-1", "--format=%s"]),
-        git(&root, &["config", "--get", "remote.origin.url"]),
-    );
+    let Checkout { folder, branch, commit, message, remote } = git::checkout(&root).await;
     let known = |name: &str| env.get(name).filter(|value| !value.is_empty()).cloned();
-    let (folder, commit) = place.as_deref().and_then(|place| place.split_once('\n')).unzip();
-    let project = remote.as_deref().and_then(repository).map(|repository| {
-        let folder = folder.unwrap_or_default().trim_end_matches('/');
-        if folder.is_empty() { repository } else { format!("{repository}/{folder}") }
-    });
+    let project = remote
+        .as_deref()
+        .and_then(repository)
+        .map(|repository| if folder.is_empty() { repository } else { format!("{repository}/{folder}") });
     // A service checks out a commit, not a branch.
     let checked_out = || known("GITHUB_HEAD_REF").or_else(|| known("GITHUB_REF_NAME")).or_else(|| known("CI_COMMIT_REF_NAME"));
     let agents = [("CLAUDECODE", "Claude Code"), ("CURSOR_AGENT", "Cursor"), ("GEMINI_CLI", "Gemini CLI")];
@@ -128,8 +126,8 @@ pub async fn run(root: PathBuf, env: HashMap<String, String>) -> Run {
         root,
         project,
         branch: branch.or_else(checked_out),
-        message: message.filter(|message| !message.is_empty()),
-        commit: commit.map(ToOwned::to_owned),
+        message,
+        commit,
         pull: pull(known),
         machine: machine(),
         on: None,
@@ -148,12 +146,6 @@ fn pull(known: impl Fn(&str) -> Option<String>) -> Option<String> {
     let reference = known("GITHUB_REF")?;
     let number = reference.strip_prefix("refs/pull/")?.split('/').next()?;
     Some(format!("{}/{}/pull/{number}", known("GITHUB_SERVER_URL")?, known("GITHUB_REPOSITORY")?))
-}
-
-async fn git(root: &Path, arguments: &[&str]) -> Option<String> {
-    let output = program::output(Command::new("git").arg("-C").arg(root).args(arguments)).await.ok()?;
-    let said = String::from_utf8(output.stdout).ok()?;
-    output.status.success().then(|| said.trim_end().to_owned())
 }
 
 /// `github.com/owner/name` of any address git knows it by, without the password some have.
@@ -244,6 +236,31 @@ fn local(file: &Path, root: &Path) -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::git::git;
+
+    #[tokio::test]
+    async fn says_which_commit_of_which_branch_it_runs() {
+        let root = std::env::temp_dir().join(format!("everytest-event-{}", std::process::id()));
+        let inside = root.join("apps/shop");
+        std::fs::create_dir_all(&inside).unwrap();
+        let said = async || {
+            let Run { project, branch, message, commit, .. } = run(inside.clone(), HashMap::new()).await;
+            (project, branch, message, commit)
+        };
+        let some = |text: &str| Some(text.to_owned());
+        let commit = ["-c", "user.name=a", "-c", "user.email=a@b.test", "commit", "-q", "--allow-empty", "-m", "First"];
+
+        git(&root, &["init", "-q", "-b", "fix/cart"]).await.unwrap();
+        git(&root, &["config", "remote.origin.url", "git@github.com:owner/name.git"]).await.unwrap();
+        let project = some("github.com/owner/name/apps/shop");
+        assert_eq!(said().await, (some("github.com/owner/name"), some("fix/cart"), None, None));
+        git(&root, &commit).await.unwrap();
+        let head = git(&root, &["rev-parse", "HEAD"]).await;
+        assert_eq!(said().await, (project.clone(), some("fix/cart"), some("First"), head.clone()));
+        git(&root, &["checkout", "-q", "--detach"]).await.unwrap();
+        assert_eq!(said().await, (project, None, some("First"), head));
+        std::fs::remove_dir_all(root).unwrap();
+    }
 
     #[test]
     fn knows_the_pull_request_of_a_service() {

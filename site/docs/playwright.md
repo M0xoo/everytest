@@ -11,7 +11,7 @@ Where you ran `npx playwright test`, run this, in the folder of your `playwright
 everytest check
 ```
 
-34 of the 40 options of `playwright test` 1.66.1 are there, with the same names. With them, a script or a CI job only changes its first words:
+38 of the 40 options of `playwright test` 1.66.1 are there, with the same names. With them, a script or a CI job only changes its first words:
 
 | Before | Now |
 |---|---|

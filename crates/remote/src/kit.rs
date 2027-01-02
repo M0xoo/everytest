@@ -3,6 +3,7 @@
 mod agent;
 mod browser;
 mod ci;
+mod door;
 mod fixture;
 mod format;
 mod machines;
@@ -24,8 +25,10 @@ use everytest_engine::{Error, Options, Output, Result, cache};
 use everytest_protocol::{
     ErrorCode, Hello, Manifest, Method, PROTOCOL_VERSION, SessionId,
     connection::{ENDED, Ended, KIND, SAID, SANDBOX, START, STAYS, Said, Start, Target},
+    files::FETCH,
     from_json,
     machines::{KIND as MACHINES, OFFER},
+    storage::READ,
 };
 use serde::Serialize;
 use serde_json::{Map, Value, json};
@@ -34,6 +37,7 @@ use tokio::{
     time::{Instant, sleep, timeout},
 };
 
+use self::door::Door;
 use crate::{
     agent::Act,
     client::{self, Ending},
@@ -223,6 +227,22 @@ pub fn create(kind: &str, file: &Path) -> Result<()> {
     Ok(())
 }
 
+/// The kinds that have checks, in their order, each with the first action of those a server asks for.
+const CHECKED: [(&str, &str); 12] = [
+    (report::KIND, ""),
+    (format::KIND, ""),
+    (secrets::KIND, ""),
+    (storage::KIND, READ),
+    (storage::FILES, FETCH),
+    (sign_in::KIND, ""),
+    (ci::KIND, ""),
+    (studio::KIND, ""),
+    (agent::KIND, ""),
+    (MACHINES, OFFER),
+    (browser::KIND, ""),
+    (KIND, ""),
+];
+
 type Checked = std::result::Result<String, String>;
 
 /// The checks of a plugin so far.
@@ -310,52 +330,121 @@ pub async fn examine(name: &str, options: &[(String, String)], files: &[PathBuf]
     let manifest = &plugin.manifest;
     println!("  {} {}, version {} of the messages", manifest.name, manifest.version, manifest.protocol);
     manifest.accepts(options.keys()).map_err(|error| Error::Setup(format!("the plugin {name}: {}", error.message)))?;
+    let target = Target { directory, options };
+    if manifest.kinds.is_empty() {
+        return fixture::examine(&program, name, &target.directory, &target.options).await;
+    }
     let is = |wanted: &str| manifest.kinds.iter().any(|kind| kind == wanted);
-    if is(report::KIND) {
-        let passed = report::examine(&program, name, Target { directory: directory.clone(), options: options.clone() }).await?;
-        if !passed || !is(KIND) {
-            return Ok(passed);
+    let mut kinds = Vec::new();
+    for (kind, question) in CHECKED {
+        // With other options a plugin of several kinds may be another one of them.
+        if is(kind) && (question.is_empty() || manifest.kinds.len() == 1 || knows(&plugin, &target, question).await) {
+            kinds.push(kind);
         }
-    } else if is(format::KIND) {
-        return format::examine(&program, name, &Target { directory, options }, files).await;
-    } else if is(secrets::KIND) {
-        return secrets::examine(&program, name, &Target { directory, options }, files).await;
-    } else if is(storage::KIND) || is(storage::FILES) {
-        return storage::examine(&program, name, &Target { directory, options }).await;
-    } else if is(sign_in::KIND) {
-        return sign_in::examine(&program, name, &Target { directory, options }).await;
-    } else if is(ci::KIND) {
-        return ci::examine(&program, name, &Target { directory, options }).await;
-    } else if is(studio::KIND) {
-        return studio::examine(&program, name, &Target { directory, options }, files).await;
-    } else if is(agent::KIND) {
-        return agent::examine(&program, name, &Target { directory, options }).await;
-    } else if is(MACHINES)
-        && !(is(KIND) && is_one_machine(&plugin, &Target { directory: directory.clone(), options: options.clone() }).await)
-    {
-        return machines::examine(&program, name, &Target { directory, options }).await;
-    } else if is(browser::KIND) {
-        return browser::examine(&program, name, &options).await;
-    } else if manifest.kinds.is_empty() {
-        return fixture::examine(&program, name, &directory, &options).await;
-    } else if !is(KIND) {
+    }
+    let has = |kinds: &[&str], wanted: &str| kinds.contains(&wanted);
+    // Their checks look at both.
+    if has(&kinds, storage::KIND) {
+        kinds.retain(|kind| *kind != storage::FILES);
+    }
+    if has(&kinds, MACHINES) {
+        kinds.retain(|kind| *kind != KIND);
+    }
+    if kinds.is_empty() {
         return Err(Error::Setup(format!(
-            "its `kinds` are {}, and there are checks only for {}. One that is to be tested has no `kinds`",
+            "its `kinds` are {}, and with these options there is nothing to check. There are checks for {}. One that is to be \
+             tested has no `kinds`",
             manifest.kinds.join(", "),
             KINDS[1..].join(", ")
         )));
     }
-    let mut checks = Checks { are_fine: true };
-    checks.tell("says which options it has", options_of(manifest));
-    Ok(ways(plugin, &program, name, Target { directory, options }).await? && checks.are_fine)
+    let mut are_fine = true;
+    for kind in &kinds {
+        if kinds.len() > 1 {
+            println!("  As `{kind}`:");
+        }
+        are_fine &= examine_as(kind, &program, name, &target, files).await?;
+    }
+    Ok(are_fine)
 }
 
-/// Whether these options are those of a connection to one machine, for a plugin that can also give machines to a server.
-async fn is_one_machine(plugin: &Plugin, target: &Target) -> bool {
-    let Ok((session, _events)) = plugin.open(target).await else { return false };
-    let offer = timeout(SOON, plugin.ask(Method::Call, Some(session), Some(OFFER), &json!({}))).await;
+async fn examine_as(kind: &str, program: &Path, name: &str, target: &Target, files: &[PathBuf]) -> Result<bool> {
+    match kind {
+        report::KIND => report::examine(program, name, target.clone()).await,
+        format::KIND => format::examine(program, name, target, files).await,
+        secrets::KIND => secrets::examine(program, name, target, files).await,
+        storage::KIND | storage::FILES => storage::examine(program, name, target).await,
+        sign_in::KIND => sign_in::examine(program, name, target).await,
+        ci::KIND => ci::examine(program, name, target).await,
+        studio::KIND => studio::examine(program, name, target, files).await,
+        agent::KIND => agent::examine(program, name, target).await,
+        MACHINES => machines::examine(program, name, target).await,
+        browser::KIND => browser::examine(program, name, &target.options).await,
+        _ => {
+            let plugin = Plugin::start(program, name).await?;
+            let mut checks = Checks { are_fine: true };
+            checks.tell("says which options it has", options_of(&plugin.manifest));
+            let options = plugin.manifest.options.iter().flatten().map(|option| option.name.as_str()).collect::<Vec<_>>();
+            let asks_a_server = door::ASKS.iter().all(|name| options.contains(name) && !target.options.contains_key(*name));
+            let are_fine = if asks_a_server {
+                from_server(plugin, program, name, target).await?
+            } else {
+                ways(plugin, program, name, target.clone()).await?
+            };
+            Ok(are_fine && checks.are_fine)
+        }
+    }
+}
+
+/// Whether the plugin has an answer to `action` with these options, be it that something is missing in the question.
+async fn knows(plugin: &Plugin, target: &Target, action: &str) -> bool {
+    let Ok((session, _events)) = plugin.open(target).await else { return true };
+    let answer = timeout(SOON, plugin.ask(Method::Call, Some(session), Some(action), &json!({}))).await;
     plugin.tell(Method::Close, session);
-    matches!(offer, Ok(Err(error)) if error.code == ErrorCode::Unsupported)
+    !matches!(answer, Ok(Err(error)) if error.code == ErrorCode::Unsupported)
+}
+
+/// The checks of a way to the machine that a server has for a run. This program stands in for both.
+async fn from_server(plugin: Plugin, program: &Path, name: &str, target: &Target) -> Result<bool> {
+    let door = Door::open().await.map_err(|source| Error::Io { context: "cannot stand in for a server".into(), source })?;
+    let to = |is_gone: bool| {
+        let mut options = target.options.clone();
+        options.extend(door.options(is_gone));
+        Target { directory: target.directory.clone(), options }
+    };
+    let checked = async {
+        let mut checks = Checks { are_fine: true };
+        checks.tell("gives up when the server refuses the run", refused(&plugin, &to(true)).await);
+        Ok(ways(plugin, program, name, to(false)).await? && checks.are_fine)
+    };
+    tokio::select! {
+        are_fine = checked => are_fine,
+        () = door.answer(async || Ok(Some(door.here()))) => Ok(false),
+    }
+}
+
+/// Whoever waits for a run that the server does not know would wait for nothing.
+async fn refused(plugin: &Plugin, target: &Target) -> Checked {
+    let opened = timeout(SOON, plugin.open(target)).await.map_err(|_| "`open` was not answered".to_owned())?;
+    let (what, error) = match opened {
+        Err(error) => ("open", error),
+        Ok((session, _events)) => {
+            let start = Start { command: "exit 0".into(), here: Vec::new() };
+            let started = timeout(SOON, plugin.ask(Method::Call, Some(session), Some(START), &start)).await;
+            plugin.tell(Method::Close, session);
+            match started.map_err(|_| "`start` was not answered".to_owned())? {
+                Err(error) => ("start", error),
+                Ok(_) => return Err("the server knows no such run, and `start` was answered before that was clear".into()),
+            }
+        }
+    };
+    if error.code == ErrorCode::Invalid {
+        return Ok(String::new());
+    }
+    Err(format!(
+        "the server knows no such run, and `{what}` was answered with the code {:?} and not `invalid`: {error}",
+        error.code
+    ))
 }
 
 /// The checks of a plugin that is a way to a machine.
@@ -459,7 +548,7 @@ async fn endings(way: &Way) -> Checked {
         return if is_windows {
             Ok("not on Windows".to_owned())
         } else {
-            Err(format!("a program ended with 7, and `ended` said {ended:?}"))
+            Err(format!("a program ended with 7, and `ended` said {}", json!(ended)))
         };
     }
     if !said.contains("not today") {
@@ -469,7 +558,8 @@ async fn endings(way: &Way) -> Checked {
     match ended {
         Ended { lost: Some(_), .. } | Ended { code: Some(137), .. } => Ok(String::new()),
         _ => {
-            Err(format!("a program was killed with signal 9, and `ended` has to have the code 137 or `lost`; it said {ended:?}"))
+            let said = json!(ended);
+            Err(format!("a program was killed with signal 9, and `ended` has to have the code 137 or `lost`; it said {said}"))
         }
     }
 }

@@ -1,0 +1,32 @@
+// !$*UTF8*$!
+{
+	archiveVersion = 1;
+	objectVersion = 56;
+	objects = {
+		500000000000000000000001 = {isa = PBXProject; buildConfigurationList = 500000000000000000000002; compatibilityVersion = "Xcode 14.0"; developmentRegion = en; knownRegions = (en, Base); mainGroup = 500000000000000000000004; productRefGroup = 500000000000000000000004; targets = (500000000000000000000007); };
+		500000000000000000000002 = {isa = XCConfigurationList; buildConfigurations = (500000000000000000000003); defaultConfigurationName = Debug; };
+		500000000000000000000003 = {isa = XCBuildConfiguration; name = Debug; buildSettings = {
+			CODE_SIGN_STYLE = Automatic;
+			COMPILER_INDEX_STORE_ENABLE = NO;
+			DEBUG_INFORMATION_FORMAT = dwarf;
+			INFOPLIST_FILE = Info.plist;
+			IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+			OTHER_SWIFT_FLAGS = "-parse-as-library";
+			PRODUCT_BUNDLE_IDENTIFIER = org.everytest.shopping;
+			PRODUCT_NAME = Shopping;
+			SDKROOT = iphoneos;
+			SUPPORTED_PLATFORMS = iphoneos;
+			SWIFT_VERSION = 5.0;
+			TARGETED_DEVICE_FAMILY = "1,2";
+		}; };
+		500000000000000000000004 = {isa = PBXGroup; children = (500000000000000000000005, 500000000000000000000006); sourceTree = "<group>"; };
+		500000000000000000000005 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Shopping.swift; sourceTree = "<group>"; };
+		500000000000000000000006 = {isa = PBXFileReference; explicitFileType = wrapper.application; path = Shopping.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		500000000000000000000007 = {isa = PBXNativeTarget; name = Shopping; productName = Shopping; productReference = 500000000000000000000006; productType = "com.apple.product-type.application"; buildConfigurationList = 500000000000000000000008; buildPhases = (50000000000000000000000A); buildRules = (); dependencies = (); };
+		500000000000000000000008 = {isa = XCConfigurationList; buildConfigurations = (500000000000000000000009); defaultConfigurationName = Debug; };
+		500000000000000000000009 = {isa = XCBuildConfiguration; name = Debug; buildSettings = {}; };
+		50000000000000000000000A = {isa = PBXSourcesBuildPhase; files = (50000000000000000000000B); };
+		50000000000000000000000B = {isa = PBXBuildFile; fileRef = 500000000000000000000005; };
+	};
+	rootObject = 500000000000000000000001;
+}

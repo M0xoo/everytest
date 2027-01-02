@@ -722,11 +722,9 @@ impl Session {
                         (true, true) => "left",
                         (true, false) => "right",
                     };
-                    let has_moved = self.scroll(&seen, list, way).await?;
+                    let (has_moved, now) = self.scroll(&seen, list, way).await?;
                     if !has_moved
-                        || (wants_more
-                            && *is_forward
-                            && !self.settled().await?.find("-android uiautomator", value, None, self)?.is_empty())
+                        || (wants_more && *is_forward && !now.find("-android uiautomator", value, None, self)?.is_empty())
                     {
                         break;
                     }
@@ -739,8 +737,8 @@ impl Session {
         Ok(())
     }
 
-    /// Moves what is in a list without flinging it. Answers whether it moved and can go on.
-    async fn scroll(&mut self, before: &Seen, list: usize, finger: &str) -> Result<bool> {
+    /// Moves what is in a list without flinging it. Answers whether it moved and can go on, and the screen after it.
+    async fn scroll(&mut self, before: &Seen, list: usize, finger: &str) -> Result<(bool, Seen)> {
         let area = before.visible(list);
         // More than half a second, as with Appium: an app may take a shorter touch for something else.
         self.play(&Gesture::slide(&[across(&inner(&area), finger, 1.0)?], 0.0, 310.0, 220.0), None).await?;
@@ -748,7 +746,7 @@ impl Session {
         if let Some(list) = after.whole.by_key(&before.whole.nodes[list].key) {
             let goes = after.whole.nodes[list].goes;
             if goes != (false, false) && !(if matches!(finger, "up" | "left") { goes.1 } else { goes.0 }) {
-                return Ok(false);
+                return Ok((false, after));
             }
         }
         // A list gives its rows other views while it stays where it is, so their keys say nothing.
@@ -761,7 +759,7 @@ impl Session {
                 .map(|node| (node.get("bounds").map(ToOwned::to_owned), node.get("text").map(ToOwned::to_owned)))
                 .collect()
         };
-        Ok(places(before) != places(&after))
+        Ok((places(before) != places(&after), after))
     }
 
     /// Whether what was scrolled can go on that way: the element, or what scrolls in the middle of the area.
@@ -1077,6 +1075,7 @@ impl Session {
                 let list = list.ok_or_else(|| Failure::new(Kind::NoSuchElement, "there is nothing that scrolls"))?;
                 let list = &seen.whole.nodes[list];
                 let is_wide = list.get("class").is_some_and(|class| class.ends_with(".HorizontalScrollView"));
+                let list = list.key.clone();
                 let direction = arguments["direction"].as_str().map(str::to_lowercase);
                 let (finger, back) = match direction.as_deref().unwrap_or(if is_wide { "right" } else { "down" }) {
                     "down" => ("up", "down"),
@@ -1092,17 +1091,20 @@ impl Session {
                 let ways = if is_old || arguments["fromStart"] == true { &[back, finger][..] } else { &[finger] };
                 for way in ways {
                     for _ in 0..at_most {
-                        let seen = self.settled().await?;
                         if *way == finger && !seen.find(using, value, None, self)?.is_empty() {
                             return Ok(Value::Null);
                         }
-                        let Some(list) = seen.whole.by_key(&list.key) else { break };
-                        if !self.scroll(&seen, list, way).await? {
+                        let Some(list) = seen.whole.by_key(&list) else { break };
+                        let (goes_on, now) = self.scroll(&seen, list, way).await?;
+                        seen = now;
+                        if !goes_on {
                             break;
                         }
                     }
                 }
-                if self.settled().await?.find(using, value, None, self)?.is_empty() {
+                if seen.find(using, value, None, self)?.is_empty()
+                    && self.settled().await?.find(using, value, None, self)?.is_empty()
+                {
                     return Err(Failure::new(Kind::NoSuchElement, format!("nothing like {using} `{value}` came up")));
                 }
             }

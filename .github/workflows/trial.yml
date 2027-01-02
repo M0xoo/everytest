@@ -40,14 +40,13 @@ jobs:
           rm -f "$TEMP"/trial*
           for load in idle busy; do
             if [ $load = busy ]; then for n in 1 2 3 4; do (while :; do :; done) & done; fi
-            for build in main quick fresh main quick fresh long; do
-              if [ $build = long ] && [ ${{ matrix.round }} != 1 ]; then continue; fi
+            for build in main raise always main raise always; do
               rm -f "$TEMP"/trial*; touch "$TEMP/trial-$build"; log="$TEMP/trial.txt"
               ../../../../bin/everytest.exe check --no-session --retries=0 --workers=2 --reporter=list count.spec.ts > said.txt 2>&1
               grep -qE '[0-9]+ (passed|failed)' said.txt || { tail -40 said.txt; exit 1; }
               middle() { grep -oE "$1 [0-9]+" "$log" | grep -oE '[0-9]+$' | sort -n | awk '{a[NR]=$1} END{print a[int((NR+1)/2)] "/" a[NR]}'; }
               echo "$load $build: $(tail -1 said.txt), busy $(grep -c 0x800700AA said.txt), starts $(grep -c ' start,' "$log"), held $(grep -c 'start, folder held true' "$log"), other folder $(grep -c 'another folder' "$log"), middle/longest: window $(middle 'window after') itself gone $(middle 'itself gone after') stop $(middle 'stop asked') gone $(middle 'after the kill')" | tee -a told.txt
-              echo "-- $load $build"; grep -oE 'left .*' "$log" | sort | uniq -c
+              echo "-- $load $build"; grep -oE 'left .*|priorities .*|raised to .*' "$log" | sort | uniq -c | sort -rn | head -12
               head -30 "$log"
               if grep -q 'passed' said.txt && grep -q failed said.txt; then grep -A12 '^ *What happened' said.txt | head -60; fi
             done

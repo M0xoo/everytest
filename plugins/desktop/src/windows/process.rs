@@ -26,14 +26,15 @@ use windows::{
         },
         System::{
             JobObjects::{
-                AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, JOBOBJECT_BASIC_PROCESS_ID_LIST,
-                JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectBasicProcessIdList, JobObjectExtendedLimitInformation,
-                QueryInformationJobObject, SetInformationJobObject, TerminateJobObject,
+                AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, JOB_OBJECT_LIMIT_PRIORITY_CLASS,
+                JOBOBJECT_BASIC_PROCESS_ID_LIST, JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectBasicProcessIdList,
+                JobObjectExtendedLimitInformation, QueryInformationJobObject, SetInformationJobObject, TerminateJobObject,
             },
             Threading::{
                 CREATE_NO_WINDOW, CREATE_SUSPENDED, CREATE_UNICODE_ENVIRONMENT, CreateProcessAsUserW, CreateProcessW,
-                GetExitCodeProcess, OpenProcess, PROCESS_INFORMATION, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
-                QueryFullProcessImageNameW, ResumeThread, STARTF_USESHOWWINDOW, STARTF_USESTDHANDLES, STARTUPINFOW,
+                GetExitCodeProcess, GetPriorityClass, NORMAL_PRIORITY_CLASS, OpenProcess, PROCESS_INFORMATION,
+                PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW, ResumeThread,
+                STARTF_USESHOWWINDOW, STARTF_USESTDHANDLES, STARTUPINFOW,
             },
         },
         UI::{Shell::IsUserAnAdmin, WindowsAndMessaging::SW_SHOWNOACTIVATE},
@@ -197,6 +198,28 @@ impl Process {
         // SAFETY: the handle is open, and only the code is written.
         unsafe { GetExitCodeProcess(handle(&self.process), &raw mut code) }.ok()?;
         (code != STILL_ACTIVE.0.cast_unsigned()).then_some(code)
+    }
+
+    /// All of it gets its turn from now on.
+    pub fn raise(&self) {
+        let mut limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
+        limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | JOB_OBJECT_LIMIT_PRIORITY_CLASS;
+        limits.BasicLimitInformation.PriorityClass = NORMAL_PRIORITY_CLASS.0;
+        // SAFETY: the job is open, and `limits` is what this kind of information is made of.
+        let _ = unsafe {
+            let limits_at = (&raw const limits).cast();
+            SetInformationJobObject(handle(&self.job), JobObjectExtendedLimitInformation, limits_at, size_of_it(&limits))
+        };
+    }
+
+    /// How urgent each of its processes is.
+    pub fn priorities(&self) -> Vec<u32> {
+        let of = |id| unsafe {
+            let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, id).ok()?;
+            let process = OwnedHandle::from_raw_handle(process.0);
+            Some(GetPriorityClass(handle(&process)))
+        };
+        self.ids().into_iter().filter_map(of).collect()
     }
 
     pub fn is_done(&self) -> bool {

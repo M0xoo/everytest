@@ -105,6 +105,9 @@ impl App {
             seen: Mutex::default(),
             used: Mutex::default(),
         };
+        if variant("always") {
+            app.process.raise();
+        }
         let end = Instant::now() + STARTS_WITHIN;
         while app.windows().await?.is_empty() && Instant::now() < end {
             sleep(PAUSE).await;
@@ -124,6 +127,11 @@ impl App {
     pub async fn stop(&self) {
         let began = Instant::now();
         let is_quick = variant("quick") || variant("fresh");
+        trial(&format!("priorities {:?}", self.process.priorities()));
+        if variant("raise") {
+            self.process.raise();
+            trial(&format!("raised to {:?}", self.process.priorities()));
+        }
         let windows = windows_of(&self.process);
         if windows.iter().all(|window| window.is_enabled()) {
             windows.iter().filter(|window| window.can_be_used()).for_each(|window| window.close());

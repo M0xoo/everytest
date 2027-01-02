@@ -137,10 +137,19 @@ test('calls listeners in the order of what they hear', async ({ page }) => {
   const entry = shelf.add('a');
   const heard: string[] = [];
   page.on('console', (message) => heard.push(message.text()));
-  const texts = Array.from({ length: 60 }, (_, at) => `${at}`);
-  await page.evaluate((texts) => texts.forEach((text) => console.log(text)), texts);
-  await expect.poll(() => heard.length).toBe(60);
-  expect(heard).toEqual(texts);
+  const texts = Array.from({ length: 1000 }, (_, at) => `${at}`);
+  await page.evaluate(async (texts) => {
+    const { port1, port2 } = new MessageChannel();
+    for (const text of texts) {
+      console.log(text);
+      await new Promise((resolve) => {
+        port1.onmessage = resolve;
+        port2.postMessage(null);
+      });
+    }
+  }, texts);
+  await expect.poll(() => heard.length).toBe(1000);
+  expect(heard.filter((text, at) => text !== texts[at])).toEqual([]);
   expect(entry.list).toEqual([]);
 });
 

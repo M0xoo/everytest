@@ -32,8 +32,8 @@ use url::form_urlencoded;
 use crate::{
     accounts::{Accounts, Going, LEFT, SESSION},
     api::{
-        self, ABOUT, About, CLOCK, HERE, JOBS, KeyFor, Leaving, Linked, Minutes, NewRole, OPENAPI, OWNER, Refusal,
-        SIGN_IN, SIGNED_IN, TOKENS, Way,
+        self, ABOUT, About, CLOCK, HERE, JOBS, KeyFor, Leaving, Linked, Minutes, NewRole, OPENAPI, OWNER, Refusal, SIGN_IN,
+        SIGNED_IN, TOKENS, Way,
     },
     backup,
     config::{self, Clock},

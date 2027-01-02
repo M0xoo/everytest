@@ -1,0 +1,218 @@
+// What stays open at a service as long as a branch fails, written by the plugin `pagerduty`. PagerDuty is a stand-in here.
+import { randomUUID } from 'node:crypto';
+import { type Server as Http, createServer } from 'node:http';
+import type { AddressInfo } from 'node:net';
+import { type Server, enter, expect, serve, test as base } from './team';
+
+/** What happens to the next message that changes something: it is heard and not answered, or it is not taken. */
+type Fault = 'lost' | 'refused';
+
+/** Each test has a service of its own there. */
+class Services {
+  private readonly events: any[] = [];
+  private readonly faults = new Map<string, Fault[]>();
+  private readonly asked: string[] = [];
+  private held: Promise<void> | undefined;
+  private letGo = () => {};
+  private readonly http: Http = createServer(async (request, response) => {
+    let text = '';
+    for await (const piece of request) text += piece;
+    const body = text ? JSON.parse(text) : {};
+    const { pathname } = new URL(request.url!, 'http://x');
+    const say = (status: number, said?: object) => void response.writeHead(status, { 'content-type': 'application/json' }).end(said && JSON.stringify(said));
+    /** Does it and says so, unless something is to go wrong. */
+    const change = async (place: string, does: () => void, status: number, said?: object) => {
+      this.asked.push(place);
+      await this.held;
+      const fault = this.faults.get(place)?.shift();
+      if (fault === 'refused') return say(400, { errors: { summary: 'not like this' } });
+      does();
+      if (fault === 'lost') return void response.destroy();
+      say(status, said);
+    };
+    if (pathname === '/v2/enqueue') return change(body.routing_key, () => this.events.push(body), 202, { status: 'success' });
+  });
+
+  async open() {
+    await new Promise<void>(resolve => this.http.listen(0, '127.0.0.1', resolve));
+    return this;
+  }
+
+  close() {
+    this.http.closeAllConnections();
+    this.http.close();
+  }
+
+  get address() {
+    return `http://127.0.0.1:${(this.http.address() as AddressInfo).port}`;
+  }
+
+  fail(place: string, ...faults: Fault[]) {
+    this.faults.set(place, faults);
+  }
+
+  hold() {
+    this.held = new Promise(resolve => (this.letGo = resolve));
+  }
+
+  release() {
+    this.letGo();
+  }
+
+  /** How often somebody wanted to change something. */
+  asks(place: string) {
+    return this.asked.filter(asked => asked === place).length;
+  }
+
+  heard(place: string): any[] {
+    return structuredClone(this.events.filter(event => event.routing_key === place));
+  }
+}
+
+const INCIDENTS = ['opens', 'loses', 'waits', 'others'];
+
+const test = base.extend<{}, { services: Services }>({
+  services: [
+    async ({}, use) => {
+      const services = await new Services().open();
+      await use(services);
+      services.close();
+    },
+    { scope: 'worker' },
+  ],
+  server: [
+    async ({ shape, services: { address } }, use) => {
+      const alerts = Object.fromEntries([
+        ...INCIDENTS.map(name => [`pagerduty-${name}`, { plugin: 'pagerduty', watch: [`rosa-${name}/shop`], key: name, url: address }]),
+      ]);
+      const server = await serve(shape, `alerts: ${JSON.stringify(alerts)}\n`);
+      await use(server);
+      await server.end();
+    },
+    { scope: 'worker' },
+  ],
+});
+
+const lines = (...events: object[]) => events.map(event => `${JSON.stringify(event)}\n`).join('');
+
+/** A project, and what sends its runs. */
+async function shop(server: Server, person: any, request: any, name: string) {
+  const owner = await enter(server, person, request, name);
+  expect((await owner.ask('POST', `/accounts/${owner.account}/projects`, { id: 'shop' })).status).toBe(200);
+  const { key } = (await owner.ask('POST', `/accounts/${owner.account}/keys`, { name: 'CI', project: 'shop' })).body;
+  const send = async (path: string, body: string) => {
+    const answer = await fetch(`${server.address}/v1${path}`, { method: 'POST', headers: { authorization: `Bearer ${key}` }, body });
+    expect(answer.status, await answer.clone().text()).toBe(200);
+    return answer.json() as any;
+  };
+  const begin = async (branch = 'main') => (await send('/runs', JSON.stringify({ id: randomUUID(), branch, commit: 'c'.repeat(40) }))).id as string;
+  const end = (run: string, error?: string, { pull }: { pull?: string } = {}) =>
+    send(`/runs/${run}/events?from=0`, lines(
+      { event: 'run', version: 1, id: 'one', started: 1, root: '', ...(pull ? { pull } : {}) },
+      { event: 'found', tests: [{ id: 'pays', project: '', file: 'a.spec.ts', line: 3, titles: ['shop', 'pays'], plugins: [] }] },
+      { event: 'began', test: 'pays', attempt: 0, carries_on: false, at: 0, worker: 0 },
+      { event: 'ended', test: 'pays', status: error ? 'failed' : 'passed', duration: 5, kept: false, errors: error ? [{ message: error }] : [], page_errors: [] },
+      { event: 'finished', passed: !error, duration: 9 },
+    ));
+  return {
+    begin,
+    end,
+    /** Sends a whole run of `main`, and answers its id. */
+    run: async (error?: string) => {
+      const run = await begin();
+      await end(run, error);
+      return run;
+    },
+  };
+}
+
+const acts = (events: any[]) => events.map(event => event.event_action);
+/** Longer than the server waits before it tries again. */
+const wait = () => new Promise(resolve => setTimeout(resolve, 17_000));
+
+test('an incident is open from the first failure of a branch until it passes', async ({ server, person, request, services }) => {
+  const its = await shop(server, person, request, 'rosa-opens');
+  await its.run();
+  const red = await its.run('no button');
+  await expect.poll(() => services.heard('opens').length).toBe(1);
+  await its.run('no button');
+  await its.run();
+  await expect.poll(() => services.heard('opens').length).toBe(2);
+  await its.run();
+  await its.run('no cart');
+  await expect.poll(() => acts(services.heard('opens'))).toEqual(['trigger', 'resolve', 'trigger']);
+  const [first, over, second] = services.heard('opens');
+  expect(first).toEqual({
+    routing_key: 'opens',
+    dedup_key: expect.stringMatching(/^[\da-f]{8}-[\da-f]{4}-4[\da-f]{3}-[89ab][\da-f]{3}-[\da-f]{12}$/),
+    event_action: 'trigger',
+    payload: {
+      summary: 'rosa-opens/shop on main failed: 1 of 1 test',
+      source: 'rosa-opens/shop',
+      severity: 'error',
+      custom_details: { commit: 'c'.repeat(40), failures: ['shop › pays (a.spec.ts:3): no button'] },
+    },
+    client: 'EveryTest',
+    client_url: `${server.address}/runs/${red}`,
+  });
+  expect(over).toEqual({ routing_key: 'opens', dedup_key: first.dedup_key, event_action: 'resolve' });
+  expect(second.dedup_key).not.toBe(first.dedup_key);
+});
+
+test('what got lost is told again with the same key, and what is refused with the next failure', async ({ server, person, request, services }) => {
+  test.setTimeout(90_000);
+  const its = await shop(server, person, request, 'rosa-loses');
+  services.fail('loses', 'refused');
+  await its.run('no button');
+  await expect.poll(() => services.asks('loses')).toBe(1);
+  await wait();
+  expect(services.asks('loses')).toBe(1);
+  services.fail('loses', 'lost');
+  await its.run('no button');
+  await expect.poll(() => services.heard('loses').length, { timeout: 30_000 }).toBe(2);
+  const [one, other] = services.heard('loses');
+  expect(other).toEqual(one);
+});
+
+test('a failure while the last incident is being closed opens a new one, and a late end of an old run does nothing', async ({ server, person, request, services }) => {
+  const its = await shop(server, person, request, 'rosa-waits');
+  const old = await its.begin();
+  await its.run('no button');
+  await expect.poll(() => services.heard('waits').length).toBe(1);
+  const [green, red] = [await its.begin(), await its.begin()];
+  services.hold();
+  // Where a server only goes on while it answers, this answer waits for the service.
+  const first = its.end(green);
+  try {
+    await expect.poll(() => services.asks('waits')).toBe(2);
+    await its.end(red, 'no cart');
+    expect(services.asks('waits')).toBe(2);
+  } finally {
+    services.release();
+  }
+  await first;
+  await expect.poll(() => acts(services.heard('waits')), { timeout: 20_000 }).toEqual(['trigger', 'resolve', 'trigger']);
+  const keys = services.heard('waits').map(event => event.dedup_key);
+  expect(keys[1]).toBe(keys[0]);
+  expect(keys[2]).not.toBe(keys[0]);
+  await its.run();
+  await expect.poll(() => services.heard('waits').length).toBe(4);
+  await its.end(old, 'no button');
+  await its.run();
+  const last = await its.run('no shop');
+  const opened = () => services.heard('waits').filter(event => event.client_url).map(event => event.client_url.split('/').pop());
+  await expect.poll(() => opened().pop()).toBe(last);
+  expect(opened().slice(1)).toEqual([red, last]);
+});
+
+test('only the branch itself raises an alert, not a pull request or another branch', async ({ server, person, request, services }) => {
+  const its = await shop(server, person, request, 'rosa-others');
+  await its.end(await its.begin('cart'), 'no button');
+  // The branch of a fork can be called main too.
+  await its.end(await its.begin(), 'no button', { pull: 'https://git.example/acme/shop/pull/7' });
+  const red = await its.run('no button');
+  await expect.poll(() => services.heard('others').map(event => event.client_url)).toEqual([`${server.address}/runs/${red}`]);
+  await its.end(await its.begin(), undefined, { pull: 'https://git.example/acme/shop/pull/8' });
+  await its.run();
+  await expect.poll(() => acts(services.heard('others'))).toEqual(['trigger', 'resolve']);
+});

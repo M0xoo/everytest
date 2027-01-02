@@ -308,6 +308,7 @@ sign-in:
 | `ci` | The CI services whose jobs need no key, each with a name of your choice and a plugin; can be left out |
 | `connections` | What [tells pull requests](#tell-the-pull-request) how their runs go; can be left out |
 | `chats` | The chats that [webhooks](/docs/webhooks/#tell-a-channel) can write to, each with a plugin; can be left out |
+| `alerts` | Where something [stays open as long as a branch fails](#an-incident-while-main-fails); can be left out |
 | `machines` | The plugin that has machines for runs, see [below](#machines-and-limits); can be left out |
 | `limits` | How much may run on them |
 | `private-webhooks` | `true` lets [webhooks](/docs/webhooks/) lead into the network of this server |
@@ -477,6 +478,21 @@ connections:
 The token is a project or group access token with the role *Reporter* and the scope `api`. For a GitLab of your own, add its address as `url`.
 
 Only runs of a job that proved its repository are told, and only to pull requests there. A run sent with a key tells none. A plugin of yours has `news` among its `kinds` and gets the action `tell`, with the same message as a [webhook](/docs/webhooks/), one at a time for each pull request and the newest only. What it answers as `kept` it gets again the next time, so that it can renew its comment. The same can come twice, if an answer got lost.
+
+### An incident while main fails
+
+A plugin can keep something open for as long as a branch fails: an incident in PagerDuty. Name it under `alerts`, with the projects that it is for:
+
+```yaml
+alerts:
+  on-call: { plugin: pagerduty, watch: [acme/shop], key: { secret: PAGERDUTY_KEY } }
+```
+
+The first run that fails opens it, with the failures and the address of the run. Further failures change nothing, and the first run that passes closes it. What somebody closed by hand stays closed until the tests passed and fail again. Only runs of CI on the branch itself count, which is `main` if you give no other `branch`: not those of pull requests, and none that somebody sent without a key.
+
+The key is the integration key of a service, for the Events API v2. In the EU, add `url: https://events.eu.pagerduty.com`.
+
+A plugin of yours has `alert` among its `kinds` and gets the action `tell` with `is_open`, the same message as a [webhook](/docs/webhooks/), and a `key` that stays the same until it is over. The same can come twice, if an answer got lost, so look for the key before you open something.
 
 ### Limits
 

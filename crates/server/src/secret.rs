@@ -21,6 +21,14 @@ pub fn random() -> Result<String> {
     Ok(BASE64_URL_SAFE_NO_PAD.encode(bytes()?))
 }
 
+/// A UUID of version 4.
+pub fn uuid() -> Result<String> {
+    let mut number = u128::from_be_bytes(bytes()?[..16].try_into().expect("16 bytes"));
+    number = number & !(0xf << 76) & !(0x3 << 62) | 0x4 << 76 | 0x2 << 62;
+    let digits = format!("{number:032x}");
+    Ok([&digits[..8], &digits[8..12], &digits[12..16], &digits[16..20], &digits[20..]].join("-"))
+}
+
 pub fn webhook_secret() -> Result<String> {
     Ok(format!("{WEBHOOK}{}", BASE64_STANDARD.encode(bytes()?)))
 }

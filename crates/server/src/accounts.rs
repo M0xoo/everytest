@@ -23,7 +23,7 @@ use url::Url;
 use crate::{
     api::{Claim, Leaving, SIGNED_IN, Token, Way},
     checkup,
-    config::Clock,
+    config::{Clock, Watched},
     http::{Refused, log},
     limits::Limits,
     machines::Machines,
@@ -55,6 +55,8 @@ pub struct Accounts {
     pub connections: BTreeMap<String, (String, Opened)>,
     /// What writes to channels of chats.
     pub chats: BTreeMap<String, Opened>,
+    /// What keeps something open as long as a branch fails, each with what it watches.
+    pub alerts: BTreeMap<String, (Watched, Opened)>,
     /// How others reach this server.
     pub address: Url,
     /// What `--on` calls it.

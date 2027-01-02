@@ -223,7 +223,9 @@ impl Accounts {
                 hooks.iter().filter(|(_, hook)| hook.value.wants(happened, run.branch.as_deref(), before)).collect();
             let is_told =
                 is_told(happened) && !(happened == Happened::Started && details.is_over) && self.connection(run).is_some();
-            if its.is_empty() && !is_told {
+            let is_result = matches!(happened, Happened::Passed | Happened::Failed);
+            let alerts = if is_result { self.alerts_for(account, run) } else { Vec::new() };
+            if its.is_empty() && !is_told && alerts.is_empty() {
                 continue;
             }
             let event = format!("e_{}", &random().map_err(PluginError::internal)?[..22]);
@@ -242,6 +244,9 @@ impl Accounts {
             changes.push(new(body_key(&run.id, &event), &body, Some(expires)));
             if is_told {
                 changes.extend(self.tell_pull(run, &event).await?);
+            }
+            for alert in alerts {
+                changes.extend(self.tell_alert(alert, account, run, &event, happened == Happened::Failed).await?);
             }
             // The newest come first when they are sorted.
             let delivery = format!("{:015}-{event}", 999_999_999_999_999_u64.saturating_sub(at));

@@ -36,6 +36,8 @@ struct File {
     connections: BTreeMap<String, Chosen>,
     #[serde(default)]
     chats: BTreeMap<String, Chosen>,
+    #[serde(default)]
+    alerts: BTreeMap<String, Chosen>,
     machines: Option<Chosen>,
     #[serde(default)]
     limits: Limits,
@@ -73,6 +75,26 @@ pub struct Chosen {
     pub options: Map<String, Value>,
 }
 
+/// The branch whose failures an alert is for.
+#[derive(Deserialize)]
+pub struct Watched {
+    /// Each with its account, such as `acme/shop`.
+    #[serde(rename = "watch")]
+    pub projects: Vec<String>,
+    #[serde(default = "main_branch")]
+    pub branch: String,
+}
+
+impl Watched {
+    pub fn is_for(&self, project: &str, branch: &str) -> bool {
+        self.branch == branch && self.projects.iter().any(|watched| watched == project)
+    }
+}
+
+fn main_branch() -> String {
+    "main".into()
+}
+
 pub struct Config {
     /// Where the file is.
     pub directory: PathBuf,
@@ -92,6 +114,8 @@ pub struct Config {
     pub connections: BTreeMap<String, (String, Chosen)>,
     /// What writes to channels of chats.
     pub chats: BTreeMap<String, Chosen>,
+    /// What keeps something open as long as a branch fails, each with what it watches.
+    pub alerts: BTreeMap<String, (Watched, Chosen)>,
     pub machines: Option<Chosen>,
     pub limits: Limits,
     /// Whether webhooks may lead into the network that this server is in.
@@ -136,6 +160,7 @@ fn parse(text: &str, directory: PathBuf) -> std::result::Result<Config, String> 
         ci,
         connections,
         chats,
+        alerts,
         machines,
         limits,
         private_webhooks,
@@ -146,6 +171,7 @@ fn parse(text: &str, directory: PathBuf) -> std::result::Result<Config, String> 
         .chain(ci.keys())
         .chain(connections.keys())
         .chain(chats.keys())
+        .chain(alerts.keys())
         .find(|name| !name.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-'))
     {
         return Err(format!(": the name {odd:?} can only have small letters, digits and -"));
@@ -163,6 +189,18 @@ fn parse(text: &str, directory: PathBuf) -> std::result::Result<Config, String> 
             ));
         }
         told.insert(name, (of, chosen));
+    }
+    let mut watching = BTreeMap::new();
+    for (name, mut chosen) in alerts {
+        let options = ["watch", "branch"].into_iter().filter_map(|option| chosen.options.remove_entry(option)).collect();
+        let watched = serde_json::from_value::<Watched>(Value::Object(options)).ok();
+        let watched = watched.filter(|watched| {
+            !watched.projects.is_empty() && watched.projects.iter().all(|project| project.split('/').count() == 2)
+        });
+        let watched = watched.ok_or_else(|| {
+            format!(": the alert {name} needs the projects that it is for, such as `watch: [acme/shop]`, and can have a `branch`")
+        })?;
+        watching.insert(name, (watched, chosen));
     }
     let wrong = || ": `address` has to begin with https://, as people send their tokens there".to_owned();
     let address = match address {
@@ -196,6 +234,7 @@ fn parse(text: &str, directory: PathBuf) -> std::result::Result<Config, String> 
         ci,
         connections: told,
         chats,
+        alerts: watching,
         machines,
         limits,
         private_webhooks,
@@ -253,5 +292,10 @@ sign-in:
         assert!(problem(format!("{TEXT}limits: {{ tell: \"http://acme.com/\" }}")).contains("tell"));
         assert!(problem(TEXT.replace("  github", "  Git/Hub")).contains("Git/Hub"));
         assert!(problem(format!("{TEXT}connections: {{ github: {{ plugin: github }} }}")).contains("needs github below `ci`"));
+        for wrong in ["", ", watch: []", ", watch: [shop]", ", watch: acme/shop", ", watch: [acme/shop], branch: 1"] {
+            assert!(
+                problem(format!("{TEXT}alerts: {{ jira: {{ plugin: jira{wrong} }} }}")).contains("such as `watch: [acme/shop]`")
+            );
+        }
     }
 }

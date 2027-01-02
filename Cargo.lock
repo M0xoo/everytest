@@ -992,6 +992,7 @@ dependencies = [
  "base64 0.23.1",
  "everytest-plugin-sdk",
  "png",
+ "serde",
  "serde_json",
  "tokio",
 ]

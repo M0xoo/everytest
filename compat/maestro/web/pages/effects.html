@@ -29,7 +29,7 @@
     <div id="rows"></div>
     <script>
       const dark = matchMedia("(prefers-color-scheme: dark)");
-      const state = { taps: 0, doubles: 0, clicks: [], apart: 0, holds: 0, text: "", scrolled: 0, side: "", link: location.search, "is dark": dark.matches };
+      const state = { taps: 0, doubles: 0, clicks: [], apart: 0, holds: 0, text: "", scrolled: 0, side: "", link: location.search, "is dark": dark.matches, "was dark": dark.matches };
       const said = () => JSON.stringify({ ...state, at: performance.timeOrigin + performance.now() });
       const tell = () => navigator.sendBeacon("/did", said());
       let began;
@@ -72,6 +72,7 @@
       // A tool may close the browser as soon as it reads this, so what it tells has to be there by then.
       const tellDark = async () => {
         state["is dark"] = dark.matches;
+        state["was dark"] ||= dark.matches;
         await fetch("/did", { method: "POST", body: said(), keepalive: true });
         darkness.textContent = dark.matches ? "It is dark" : "";
       };

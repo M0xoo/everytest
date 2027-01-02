@@ -1,5 +1,6 @@
 # What the commands that change something have to change. `reads` is the state that shows it, read from outside both tools.
 # `proves` names what is taken out of the flow once, after which that state has to be another one. `first` comes before the flow.
+# `left to itself` says why, without that option, the tools do not leave the same: then only EveryTest's own state has to be another.
 # `after` is how many seconds later the state is read, for what the system only tells apps now and then.
 - {name: start, platforms: [android, ios, web], reads: [starts], proves: [launchApp], commands: [launchApp]}
 - name: arguments
@@ -264,8 +265,8 @@
   proves: [inputRandomNumber, inputRandomNumber.length]
   like: "[0-9]{5}"
   commands: [launchApp, tapOn: Write here, inputRandomNumber: {length: 5}]
-- {name: scroll, platforms: [android, ios, web], reads: [scrolled], proves: [scroll], commands: [launchApp, assertVisible: Tap me, scroll]}
-- {name: swipe-direction, platforms: [android, ios, web], reads: [scrolled], proves: [swipe], commands: [launchApp, assertVisible: Tap me, swipe: {direction: UP}]}
+- {name: scroll, platforms: [android, ios, web], reads: [scrolled], proves: [scroll], commands: [launchApp, waitForAnimationToEnd, scroll]}
+- {name: swipe-direction, platforms: [android, ios, web], reads: [scrolled], proves: [swipe], commands: [launchApp, waitForAnimationToEnd, swipe: {direction: UP}]}
 - name: swipe-points
   platforms: [android, ios]
   reads: [scrolled]
@@ -325,6 +326,7 @@
     - launchApp: {arguments: {ticks: "yes"}}
     - swipe: {start: "50%,50%", end: "50%,60%", waitToSettleTimeoutMs: 29000}
     - tapOn: Tap me
+  left to itself: {swipe.waitToSettleTimeoutMs: "Maestro looks more than 24 seconds at an app that never stands still"}
 - name: waits-after-a-tap
   platforms: [android, ios]
   reads: [waited]
@@ -333,6 +335,7 @@
     - launchApp: {arguments: {ticks: "yes"}}
     - tapOn: {text: Tap me, waitToSettleTimeoutMs: 29000}
     - tapOn: Tap me
+  left to itself: {tapOn.waitToSettleTimeoutMs: "Maestro looks more than 24 seconds at an app that never stands still"}
 - name: waits-for-stillness
   platforms: [android, ios]
   reads: [waited]
@@ -342,6 +345,9 @@
     - tapOn: Tap me
     - waitForAnimationToEnd: {timeout: 40000}
     - tapOn: Tap me
+  left to itself:
+    waitForAnimationToEnd: "Maestro looks more than 24 seconds at an app that never stands still"
+    waitForAnimationToEnd.timeout: "Maestro looks more than 24 seconds at an app that never stands still"
 # The same where no element changes, only the picture.
 - name: waits-for-a-picture
   platforms: [android, ios]
@@ -403,16 +409,16 @@
 - {name: link, platforms: [web], reads: [link], proves: [openLink], commands: [launchApp, openLink: "http://127.0.0.1:8791/effects.html?of=1&more=2"]}
 # A page only gets to say that it is dark when the browser is not closed at once.
 - {name: dark, platforms: [android], reads: [is dark], proves: [setDarkMode], commands: [launchApp, setDarkMode: enabled]}
-# Maestro's iPhone is light again once Maestro is done, and only the app knows that it was dark.
+# What Maestro made dark on an iPhone or the web is light again once it is done, and only the app or the page knows that it was dark.
 - {name: dark, platforms: [ios], reads: [was dark], proves: [setDarkMode], commands: [launchApp, setDarkMode: enabled, assertVisible: It is dark]}
-- {name: dark, platforms: [web], reads: [is dark], proves: [setDarkMode], commands: [launchApp, setDarkMode: enabled, assertVisible: It is dark]}
+- {name: dark, platforms: [web], reads: [was dark], proves: [setDarkMode], commands: [launchApp, setDarkMode: enabled, assertVisible: It is dark]}
 - {name: dark-toggled, platforms: [android], reads: [is dark], proves: [toggleDarkMode], commands: [launchApp, toggleDarkMode]}
 - {name: dark-toggled, platforms: [ios], reads: [was dark], proves: [toggleDarkMode], commands: [launchApp, setDarkMode: disabled, toggleDarkMode, assertVisible: It is dark]}
-- {name: dark-toggled, platforms: [web], reads: [is dark], proves: [toggleDarkMode], commands: [launchApp, toggleDarkMode, assertVisible: It is dark]}
+- {name: dark-toggled, platforms: [web], reads: [was dark], proves: [toggleDarkMode], commands: [launchApp, toggleDarkMode, assertVisible: It is dark]}
 - {name: offline, platforms: [android], reads: [is offline], proves: [setAirplaneMode], commands: [setAirplaneMode: enabled]}
 - {name: offline-toggled, platforms: [android], reads: [is offline], proves: [toggleAirplaneMode], commands: [toggleAirplaneMode]}
-- {name: turned, platforms: [android], reads: [turned], proves: [setOrientation], commands: [launchApp, setOrientation: LANDSCAPE_LEFT]}
-- {name: upside-down, platforms: [android], reads: [turned], proves: [setOrientation], commands: [launchApp, setOrientation: UPSIDE_DOWN]}
+- {name: turned, platforms: [android], reads: [turned], proves: [setOrientation], commands: [launchApp, waitForAnimationToEnd, setOrientation: LANDSCAPE_LEFT]}
+- {name: upside-down, platforms: [android], reads: [turned], proves: [setOrientation], commands: [launchApp, waitForAnimationToEnd, setOrientation: UPSIDE_DOWN]}
 - name: turned
   platforms: [ios]
   reads: [held]
@@ -473,7 +479,7 @@
 - {name: back, platforms: [web], reads: [link, taps], proves: [back], commands: [launchApp, openLink: "http://127.0.0.1:8791/effects.html?of=1", back, tapOn: Tap me]}
 - {name: scroll-to-the-middle, platforms: [web], reads: [scrolled], proves: [scrollUntilVisible.centerElement], commands: [launchApp, scrollUntilVisible: {element: Row 15, centerElement: true, timeout: 60000}]}
 - {name: scroll-to-a-part, platforms: [web], reads: [scrolled], proves: [scrollUntilVisible.visibilityPercentage], commands: [launchApp, scrollUntilVisible: {element: Row 12, visibilityPercentage: 10, timeout: 60000}]}
-- {name: scroll-gives-up, platforms: [web], reads: [scrolled], proves: [scrollUntilVisible.timeout], commands: [launchApp, scrollUntilVisible: {element: Never there, timeout: 1, optional: true}]}
+- {name: scroll-gives-up, platforms: [web], reads: [scrolled], proves: [scrollUntilVisible.timeout], commands: [launchApp, scrollUntilVisible: {element: Never there, timeout: 1, optional: true}], left to itself: {scrollUntilVisible.timeout: "how far a tool gets in 20 seconds is a matter of its speed"}}
 - {name: swipe-slowly, platforms: [web], reads: [took long], proves: [swipe, swipe.duration], commands: [launchApp, assertVisible: Tap me, swipe: {start: "5%,32%", end: "15%,32%", duration: 1500}]}
 - {name: tap-again, platforms: [web], reads: [taps], proves: [tapOn.retryTapIfNoChange], commands: [launchApp, tapOn: {text: Tap me, retryTapIfNoChange: true}]}
 - {name: tap-at-leisure, platforms: [web], reads: [apart], proves: [tapOn.delay], like: "[12][0-9]{3}", commands: [launchApp, tapOn: {text: Double me, repeat: 2, delay: 1500}]}
@@ -503,6 +509,7 @@
     - launchApp: {url: "http://127.0.0.1:8791/effects.html?where"}
     - setLocation: {latitude: 52.3676, longitude: 4.9041}
     - extendedWaitUntil: {visible: Now at 52.36760 and 4.90410, timeout: 20000}
+  left to itself: {setLocation: "Maestro lets the page have the real place of the computer, EveryTest does not"}
 - name: journey
   platforms: [web]
   reads: [place, on the way, took long]
@@ -511,3 +518,4 @@
     - launchApp: {url: "http://127.0.0.1:8791/effects.html?where"}
     - travel: {points: ["52.3676,4.9041", "52.3696,4.9061"], speed: 0.1}
     - extendedWaitUntil: {visible: Now at 52.36960 and 4.90610, timeout: 60000}
+  left to itself: {travel: "Maestro lets the page have the real place of the computer, EveryTest does not"}

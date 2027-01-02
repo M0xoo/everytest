@@ -58,21 +58,6 @@ If your agent does not find `everytest`, give it the whole path: `~/.everytest/b
 | `profile_run` | Says what the time of the last run [went on](/docs/profile/) |
 | `read_docs` | Reads a page of these docs, or all that a plugin can do |
 
-## The runs on your team's server
-
-A [server of your team](/docs/server/) speaks the same protocol at `/v1/mcp`, so an agent can read what failed in CI without having the tests or EveryTest. It needs a [key](/docs/server/#projects-and-keys) of the project:
-
-```sh
-claude mcp add --transport http team-tests https://tests.acme.com/v1/mcp --header "Authorization: Bearer $EVERYTEST_KEY"
-```
-
-| Tool | What it does |
-|---|---|
-| `list_runs` | Lists the last runs of the project, newest first |
-| `look_at_run` | Says all that is needed to mend what failed: the test with its file and line, the step and what was there instead, the screen, errors of the page, requests that failed, whether it fails on `main` too, and the command that runs it again |
-
-Both only read.
-
 ## Try steps before writing a test
 
 `try_steps` takes the code of a test, a few lines at a time:
@@ -90,17 +75,6 @@ The answer has what the code printed, what went wrong, and the page as text. The
 - `test_from` names a file that exports a `test` with your own fixtures.
 - An action waits up to 5 seconds. Pass a `timeout` to one that needs longer.
 - Variables do not last from one call to the next.
-
-## A step that seems stuck
-
-A step that looks for a button with a new name waits its whole time, often 30 seconds. `run_tests` tells your agent of it after about 6. The answer has the step, the closest matches or what lies over the element, and the page as text.
-
-It is a hint, not a verdict. The run goes on, and the step may pass. Your agent can:
-
-- wait for the end, with `{ "go_on": true }`
-- mend the test or the app, and run it again. That stops the run, and so do `try_steps`, `failure` and `prove`
-
-There is no hint while the page changes, while a request is open, or while another test in the run gets on. Tests that run in Node have none, and neither do steps in a terminal or an app. Reports never mention it.
 
 ## Plugins that others wrote
 

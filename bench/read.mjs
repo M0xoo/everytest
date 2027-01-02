@@ -5,7 +5,7 @@
 //          [--rounds 2,3,5] (for a rival that needed second tries in the others) [--tried-again] (it did so with the pauses, too)
 //
 // maestro: compat/maestro/measure.py; project: compat/real/run.mjs; cypress: compat/cypress/real/run.mjs; desktop: bench/desktop/rounds.py, with the rival's name first;
-// services: bench/services/compare.mjs, bench/services/others/compare.mjs
+// services: bench/services/compare.mjs
 import { readFileSync } from 'node:fs';
 import { parseArgs } from 'node:util';
 import { median, range, rowId } from './board.mjs';

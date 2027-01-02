@@ -16,7 +16,7 @@ use super::{
     request::ApiResponse,
     snapshots,
     steps::{Pauses, record, spend},
-    value::{ClassValue, Fields, Flow, Host, Local, Stop, Value},
+    value::{Fields, Flow, Host, Local, Stop, Value},
 };
 
 /// Every method below, for telling whether a file can run before it does.
@@ -178,19 +178,13 @@ fn fits(name: &str, not: bool, arguments: Vec<Value>) -> Option<Value> {
 
 // --- comparing ---
 
-fn is_instance(value: &Value, class: &Rc<ClassValue>) -> bool {
+fn is_instance(value: &Value, class: &Rc<super::value::ClassValue>) -> bool {
     let object = match value {
         Value::Object(object) => object,
         Value::Error(error) if let Some(object) = &error.object => object,
-        Value::Host(_) if let Some(remote) = value.as_host::<Remote>() => {
-            return remote.own.get().is_some_and(|own| descends(Some(&own.class), class));
-        }
         _ => return false,
     };
-    descends(object.class.as_ref(), class)
-}
-
-fn descends(mut own: Option<&Rc<ClassValue>>, class: &Rc<ClassValue>) -> bool {
+    let mut own = object.class.as_ref();
     while let Some(here) = own {
         if Rc::ptr_eq(here, class) {
             return true;
@@ -224,10 +218,11 @@ pub fn equals(received: &Value, expected: &Value, strict: bool) -> bool {
                     .all(|(name, value)| b.get(name).is_some_and(|other| equals(value, other, strict)))
             };
             // The expected side goes last, as it may hold values that stand for others.
-            let has_all = |a: &Fields, b: &Fields| {
-                a.iter().filter(|(name, value)| counts(name, value)).all(|(name, _)| b.contains_key(name))
-            };
-            (same_class || !strict) && has_all(&b, &a) && covers(&a, &b)
+            let has_all = b.iter().filter(|(name, value)| counts(name, value)).all(|(name, expected)| {
+                // What is undefined there is not looked at below.
+                a.get(name).is_some_and(|value| counts(name, value) || equals(value, expected, strict))
+            });
+            (same_class || !strict) && has_all && covers(&a, &b)
         }
         (Value::Regex(a), Value::Regex(b)) => a.source == b.source && a.flags == b.flags,
         (Value::Error(a), Value::Error(b)) => a.message == b.message,
@@ -672,8 +667,7 @@ impl Expectation {
             };
             return record(world, title, "call", work).await;
         }
-        let is_kind = &**method == "toBeInstanceOf" && matches!(arguments.first(), Some(Value::Class(_)));
-        if !is_kind && !matches!(&**method, "toBe" | "toBeDefined" | "toBeUndefined" | "toBeNull" | "toBeTruthy" | "toBeFalsy") {
+        if !matches!(&**method, "toBe" | "toBeDefined" | "toBeUndefined" | "toBeNull" | "toBeTruthy" | "toBeFalsy") {
             for value in [&received].into_iter().chain(arguments) {
                 only_local(value, "checking the content")?;
             }

@@ -3,7 +3,7 @@
 //! Data travels as a copy. Everything else stays with the helper, and a [`Remote`] stands for it here.
 
 use std::{
-    cell::{self, Cell, RefCell},
+    cell::{Cell, RefCell},
     collections::{BTreeSet, HashMap},
     env,
     future::poll_fn,
@@ -13,7 +13,7 @@ use std::{
     task::Poll,
 };
 
-use everytest_language::{Function, Method, MethodKind, Name, SYMBOL};
+use everytest_language::{Function, Name};
 use serde_json::{Map, Value as Json, json};
 use tokio::{
     io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
@@ -28,7 +28,7 @@ use super::{
     interpret::{call_on_and_wait, start},
     journal::perform,
     steps::record,
-    value::{ClassValue, Fields, Flow, Host, Local, Stop, Thrown, Value},
+    value::{Fields, Flow, Host, Local, Stop, Thrown, Value},
     web::{self, Address, Bytes, Memory},
 };
 use crate::{
@@ -96,8 +96,6 @@ struct Helper {
     /// Lists and objects that modules export, with what the helper knows of them.
     shared: RefCell<HashMap<u64, Shared>>,
     environment: RefCell<Fields>,
-    /// Objects that are partly the test's. Nobody else keeps that part when only Node holds them for a while.
-    extended: RefCell<Vec<Rc<Remote>>>,
 }
 
 struct Shared {
@@ -173,15 +171,6 @@ pub struct Remote {
     length: RefCell<Option<(u64, Value)>>,
     /// What `Number(…)` makes of it, if that never changes.
     number: Cell<Option<f64>>,
-    /// What it has here, if a class of the test made it.
-    pub own: cell::OnceCell<Own>,
-}
-
-/// The part of an object in Node that is the test's.
-pub struct Own {
-    pub class: Rc<ClassValue>,
-    /// What cannot go to Node, such as its lists, which would be copies there.
-    pub fields: RefCell<Fields>,
 }
 
 /// Some numbers of an array, as they are in one turn of the helper.
@@ -370,7 +359,6 @@ impl Helper {
             callbacks: RefCell::default(),
             shared: RefCell::default(),
             environment: RefCell::new(environment),
-            extended: RefCell::default(),
         });
         tokio::task::spawn_local(write(writer, messages));
         tokio::task::spawn_local(listen(Rc::downgrade(&helper), Rc::downgrade(world), BufReader::new(reader)));
@@ -558,7 +546,6 @@ impl Helper {
             | Value::Error(_) => super::values::pack(value),
             // One of ours, such as what settles a promise.
             Value::Native(_) => json!({ "$": "callback", "id": self.callback(value), "is_async": false }),
-            Value::Class(class) if let Some(class) = class.in_node.get() => json!({ "$": "ref", "id": class.id }),
             Value::Class(_) | Value::InPage(_) => {
                 return Err(Stop::gap("giving Node a function that is not one of the test"));
             }
@@ -594,7 +581,6 @@ impl Helper {
             part: RefCell::default(),
             length: RefCell::default(),
             number: Cell::default(),
-            own: cell::OnceCell::new(),
         }));
         self.buffers.borrow_mut().insert(id, Rc::downgrade(buffer));
     }
@@ -646,7 +632,6 @@ impl Helper {
             part: RefCell::default(),
             length: RefCell::default(),
             number: Cell::new(packed.get("number").and_then(Json::as_f64)),
-            own: cell::OnceCell::new(),
         });
         self.remotes.borrow_mut().insert(id, Rc::downgrade(&remote));
         Ok(Value::Host(remote))
@@ -864,7 +849,6 @@ impl Remote {
         let maker = match (maker, maker.as_host::<Self>()) {
             (Value::Native(maker), _) => json!({ "name": maker.name }),
             (_, Some(remote)) => json!({ "id": remote.id }),
-            (Value::Class(class), _) if let Some(class) = class.in_node.get() => json!({ "id": class.id }),
             _ => return Ok(None),
         };
         self.helper()?.ask(world, "made", json!({ "id": self.id, "by": maker })).await.map(Some)
@@ -876,81 +860,6 @@ impl Remote {
 
     pub async fn construct(&self, world: &Rc<World>, arguments: &[Value]) -> Flow<Value> {
         self.ask_call(world, None, arguments, true, false).await
-    }
-
-    /// Makes the class in Node that `class` is, which extends this one.
-    pub async fn extend(&self, world: &Rc<World>, class: &Rc<ClassValue>, members: &[(&Method, Value)]) -> Flow<()> {
-        let helper = self.helper()?;
-        let members = members.iter().map(|(method, value)| {
-            if method.name.starts_with(SYMBOL) {
-                return Err(Stop::gap("a symbol as the name of a method in a class that extends one in Node"));
-            }
-            let kind = match method.kind {
-                MethodKind::Plain => "value",
-                MethodKind::Getter => "get",
-                MethodKind::Setter => "set",
-            };
-            Ok(json!([&*method.name, kind, helper.pack(value)?]))
-        });
-        let message = json!({ "id": self.id, "name": &*class.class.name, "members": members.collect::<Flow<Vec<_>>>()? });
-        if let Some(made) = helper.ask(world, "extend", message).await?.as_host::<Self>() {
-            let _ = class.in_node.set(made);
-        }
-        Ok(())
-    }
-
-    /// Makes an object of this class, which is `class` in the test.
-    pub async fn make(&self, world: &Rc<World>, class: &Rc<ClassValue>, arguments: &[Value]) -> Flow<Value> {
-        let helper = self.helper()?;
-        let arguments = arguments.iter().map(|argument| helper.pack(argument)).collect::<Flow<Vec<_>>>()?;
-        let made = helper.ask(world, "make", json!({ "id": self.id, "args": arguments })).await?;
-        if let Some(remote) = made.as_host::<Self>() {
-            let _ = remote.own.set(Own { class: Rc::clone(class), fields: RefCell::default() });
-            helper.extended.borrow_mut().push(remote);
-        }
-        Ok(made)
-    }
-
-    /// Changes a member, or gives the object a field of its own.
-    pub async fn set_own(&self, world: &Rc<World>, name: &str, value: Value, is_new: bool) -> Flow<()> {
-        let Some(own) = self.own.get() else {
-            return if name.starts_with('#') {
-                Err(Stop::gap("a private member before its object is made"))
-            } else {
-                self.set(world, name, &value).await
-            };
-        };
-        if name.starts_with('#') {
-            own.fields.borrow_mut().insert(name.into(), value);
-            return Ok(());
-        }
-        let is_plain = matches!(value, Value::Undefined | Value::Null | Value::Bool(_) | Value::Number(_) | Value::Text(_));
-        let helper = self.helper()?;
-        let mut message = json!({ "id": self.id, "name": name, "is_new": is_new, "is_kept": false });
-        if is_plain || value.as_host::<Self>().is_some() {
-            let was_kept = own.fields.borrow_mut().shift_remove(name).is_some();
-            if !is_new && !was_kept {
-                return self.set(world, name, &value).await;
-            }
-            message["is_new"] = true.into();
-            message["value"] = helper.pack(&value)?;
-            return helper.ask(world, "field", message).await.map(drop);
-        }
-        message["is_kept"] = true.into();
-        if matches!(value, Value::Function(_) | Value::Native(_)) {
-            message["value"] = helper.pack(&value)?;
-        }
-        helper.ask(world, "field", message).await?;
-        own.fields.borrow_mut().insert(name.into(), value);
-        Ok(())
-    }
-
-    /// Calls a method as the class that `class` extends has it.
-    pub async fn invoke_super(&self, world: &Rc<World>, class: &Self, name: &str, arguments: &[Value]) -> Flow<Value> {
-        let helper = self.helper()?;
-        let arguments = arguments.iter().map(|argument| helper.pack(argument)).collect::<Flow<Vec<_>>>()?;
-        let message = json!({ "id": self.id, "above": class.id, "name": name, "args": arguments });
-        helper.ask(world, "call", message).await
     }
 
     async fn ask_call(

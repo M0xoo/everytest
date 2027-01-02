@@ -16,9 +16,6 @@ jobs:
       matrix:
         include:
           - { os: macos-15, version: 16.7.0 }
-          - { os: ubuntu-24.04, version: 16.7.0 }
-          - { os: ubuntu-24.04, version: 15.21.2 }
-          - { os: ubuntu-24.04, version: 13.17.0, browser: 131.0.6778.264 }
     timeout-minutes: 50
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

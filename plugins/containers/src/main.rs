@@ -4,14 +4,17 @@
 
 mod way;
 
-use std::sync::{Arc, Mutex};
+use std::{
+    process::Stdio,
+    sync::{Arc, Mutex},
+};
 
 use everytest_plugin_sdk::{
     Action, Events, Json, Plugin, PluginError, Result, Setting,
     connection::{self, Data, Target, WRITE},
     from_json,
     machines::{self, LIST, List, OFFER, Offer, START, STOP, Start, Started, Stop, Stopped, Wants},
-    program, serve, to_json,
+    serve, to_json,
 };
 use serde::Deserialize;
 use serde_json::{Value, value::RawValue};
@@ -69,7 +72,7 @@ enum Session {
 
 /// Has Docker do something, and answers what it printed.
 async fn docker(words: &[&str]) -> Result<String> {
-    let output = program::output(Command::new("docker").args(words).kill_on_drop(true)).await;
+    let output = Command::new("docker").args(words).stdin(Stdio::null()).kill_on_drop(true).output().await;
     let output = output.map_err(|error| PluginError::internal(format!("cannot run `docker`: {error}")))?;
     if output.status.success() {
         return Ok(String::from_utf8_lossy(&output.stdout).trim().to_owned());

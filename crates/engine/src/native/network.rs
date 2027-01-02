@@ -11,7 +11,7 @@ use std::{
 use everytest_language::Name;
 use serde::Deserialize;
 use serde_json::{Value as Json, json};
-use tokio::sync::{oneshot, watch};
+use tokio::sync::oneshot;
 use url::Url;
 
 use super::{
@@ -866,19 +866,6 @@ struct Rule {
     handler: Value,
     left: Cell<Option<usize>>,
     blame: Blame,
-    /// How many requests its handler still thinks about.
-    working: watch::Sender<usize>,
-    /// Whether `unrouteAll` asked to ignore what goes wrong in it.
-    is_forgiven: Cell<bool>,
-}
-
-impl Rule {
-    async fn offer(&self, world: &Rc<World>, route: &Rc<Route>) -> Flow<bool> {
-        self.working.send_modify(|working| *working += 1);
-        let decided = route.offer(world, &self.handler).await;
-        self.working.send_modify(|working| *working -= 1);
-        if self.is_forgiven.get() { Ok(decided.unwrap_or(false)) } else { decided }
-    }
 }
 
 /// The routes of a page or a context, the latest first.
@@ -887,15 +874,7 @@ pub struct Routes(RefCell<Vec<Rc<Rule>>>);
 
 impl Routes {
     pub fn add(&self, world: &World, url: Value, wanted: Value, handler: Value, times: Option<usize>) {
-        let rule = Rule {
-            url,
-            wanted,
-            handler,
-            left: Cell::new(times),
-            blame: Blame::now(world),
-            working: watch::Sender::default(),
-            is_forgiven: Cell::default(),
-        };
+        let rule = Rule { url, wanted, handler, left: Cell::new(times), blame: Blame::now(world) };
         self.0.borrow_mut().insert(0, Rc::new(rule));
     }
 
@@ -910,20 +889,6 @@ impl Routes {
 
     pub fn clear(&self) {
         self.0.borrow_mut().clear();
-    }
-
-    /// `unrouteAll`: what becomes of the handlers that still think about a request.
-    pub async fn clear_as(&self, behavior: &Value) {
-        let rules = self.0.take();
-        match behavior.as_text().map(|text| &**text) {
-            None | Some("default") => {}
-            Some("ignoreErrors") => rules.iter().for_each(|rule| rule.is_forgiven.set(true)),
-            Some(_) => {
-                for rule in rules {
-                    let _ = rule.working.subscribe().wait_for(|working| *working == 0).await;
-                }
-            }
-        }
     }
 
     pub fn patterns(&self) -> Vec<String> {
@@ -975,14 +940,11 @@ pub fn handle(world: &Rc<World>, page: &Rc<Page>, data: &Json) {
         let rules: Vec<_> = page.routes().into_iter().flat_map(|routes| routes.0.borrow().clone()).collect();
         for rule in rules {
             let outcome = async {
-                if rule.left.get() == Some(0)
-                    || rule.is_forgiven.get()
-                    || !is_meant(&world, &rule.wanted, &route.request.url()).await?
-                {
+                if rule.left.get() == Some(0) || !is_meant(&world, &rule.wanted, &route.request.url()).await? {
                     return Ok(false);
                 }
                 rule.left.set(rule.left.get().map(|left| left.saturating_sub(1)));
-                rule.offer(&world, &route).await
+                route.offer(&world, &rule.handler).await
             };
             match outcome.await {
                 Ok(false) => {}

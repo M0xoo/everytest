@@ -1,6 +1,6 @@
 // What a run on another machine gives, next to the same run here.
 import { spawn } from 'node:child_process';
-import { mkdirSync, readdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
+import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { counting, expect, test, type Office } from './office';
@@ -250,12 +250,6 @@ test('takes steps', async ({ terminal }) => {
   const { stdout, exitCode } = await office.run(AFAR);
   expect(stdout).toContain('Carried on from where the test stopped');
   expect(exitCode).toBe(0);
-  const all = `${office.project}/.everytest/runs`;
-  const [name, ...others] = readdirSync(all).filter((name) => name !== '.gitignore');
-  expect(others).toEqual([]);
-  const run = JSON.parse(readFileSync(`${all}/${name}/events.jsonl`, 'utf8').split('\n')[0]);
-  expect(run).toMatchObject({ event: 'run', root: realpathSync(office.project), on: 'office' });
-  expect(run.place).toBeUndefined();
 });
 
 test('knows what failed last and what changed, without Git over there', async ({ office }) => {

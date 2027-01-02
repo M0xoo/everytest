@@ -1,7 +1,6 @@
 //! A program on another machine as a stream of bytes, whichever connection carries it.
 
 use std::{
-    collections::HashMap,
     env,
     path::Path,
     process::Stdio,
@@ -12,7 +11,7 @@ use std::{
 use everytest_engine::{Error, Result, Tied};
 use everytest_protocol::{
     ErrorCode, Method, PluginError, SessionId,
-    connection::{DATA, Data, ENDED, Ended, Ports, REACH, Reached, SAID, SANDBOX, START, STAYS, Said, Start, Target, WRITE},
+    connection::{DATA, Data, ENDED, Ended, SAID, SANDBOX, START, STAYS, Said, Start, Target, WRITE},
     from_json,
 };
 use serde_json::json;
@@ -124,15 +123,6 @@ impl Ends {
             Err(error) if error.code == ErrorCode::Unsupported => Ok(false),
             Err(error) => Err(Error::Setup(error.message)),
         }
-    }
-
-    /// Where the sandbox reaches these ports of this computer itself. Its plugin need not know.
-    pub async fn reach(&self, ports: &[u16]) -> HashMap<u16, String> {
-        let Self::Session { plugin, session } = self else { return HashMap::new() };
-        let asked = Ports { ports: ports.to_vec() };
-        let answer = timeout(LAST_WORDS, plugin.ask(Method::Call, Some(*session), Some(REACH), &asked)).await;
-        let reached = answer.ok().and_then(|answer| answer.ok()).and_then(|answer| from_json::<Reached>(answer.as_deref()).ok());
-        reached.unwrap_or_default().places
     }
 
     /// Ends the sandbox and waits until nothing of it is left, which a plugin that is killed could not see to.

@@ -174,13 +174,6 @@ impl Recipe {
         )))
     }
 
-    /// Where the address of a service may be named.
-    fn texts(&self) -> Vec<&str> {
-        let servers = self.services.iter().filter_map(Service::command).chain(&self.app).map(|app| &app.run);
-        let texts = servers.chain(self.setup.iter().map(|setup| &setup.run)).chain(self.env.iter().map(|(_, value)| value));
-        texts.map(String::as_str).collect()
-    }
-
     /// What the engine does before the tests.
     pub fn ground(&self) -> Ground {
         let step = |setup: &Setup| Step {
@@ -198,7 +191,6 @@ impl Recipe {
             port: None,
         };
         let (mut servers, mut services) = (Vec::new(), Vec::new());
-        let texts = self.texts();
         for service in &self.services {
             match service {
                 Service::Command { name, app } => servers.push(server(name, app)),
@@ -207,7 +199,6 @@ impl Recipe {
                         name: name.clone(),
                         plugin: plugin.clone(),
                         options: options.clone(),
-                        asks: asks(&texts, name),
                     });
                 }
             }
@@ -217,7 +208,6 @@ impl Recipe {
             folder: self.folder.clone(),
             root: None,
             services,
-            known: Vec::new(),
             steps: self.setup.iter().map(step).collect(),
             servers,
             env: self.env.clone(),
@@ -377,7 +367,9 @@ impl Reader<'_> {
             self.wrong(node, "a service cannot be called `app`, as the app is");
         }
         names.extend(recipe.app.as_ref().map(|_| "app"));
-        let texts: Vec<_> = recipe.texts().into_iter().map(ToOwned::to_owned).collect();
+        let servers = recipe.services.iter().filter_map(Service::command).chain(&recipe.app);
+        let texts = servers.map(|app| &app.run).chain(recipe.setup.iter().map(|setup| &setup.run));
+        let texts: Vec<_> = texts.chain(recipe.env.iter().map(|(_, value)| value)).cloned().collect();
         for text in &texts {
             for name in places(text).filter(|name| !names.contains(name)) {
                 let known =
@@ -387,16 +379,17 @@ impl Reader<'_> {
         }
         let commands = recipe.services.iter().filter(|service| service.command().is_some()).map(Service::name);
         for name in commands.chain(recipe.app.as_ref().map(|_| "app")) {
-            let parts = PARTS[2..].iter().map(|part| (*part).to_owned()).chain(asks(&texts, name));
-            for text in parts.map(|part| format!("{{{name}.{part}}}")).filter(|part| texts.iter().any(|text| text.contains(part)))
+            for text in PARTS[2..]
+                .iter()
+                .map(|part| format!("{{{name}.{part}}}"))
+                .filter(|part| texts.iter().any(|text| text.contains(part)))
             {
                 self.wrong(node, format!("there is no `{text}`; of `{name}` there is `{{{name}.port}}` and `{{{name}.url}}`"));
             }
         }
         for setup in recipe.setup.iter().filter(|setup| setup.when != When::Always) {
             let served = recipe.services.iter().filter(|service| service.command().is_none()).map(Service::name);
-            let run = [&setup.run];
-            for name in served.filter(|name| places(&setup.run).any(|place| place == *name) || !asks(&run, name).is_empty()) {
+            for name in served.filter(|name| places(&setup.run).any(|place| place == *name)) {
                 self.wrong(
                     node,
                     format!("`{}` works on `{name}`, which is new and empty in every run, so it needs `when: always`", setup.run),
@@ -600,16 +593,6 @@ fn places(text: &str) -> impl Iterator<Item = &str> {
         let (name, part) = inside.rsplit_once('.')?;
         PARTS.contains(&part).then_some(name)
     })
-}
-
-/// What the plugin of this service has to be asked for, as `{name.management}` in a text.
-fn asks(texts: &[impl AsRef<str>], name: &str) -> Vec<String> {
-    let start = format!("{{{name}.");
-    let all = texts.iter().flat_map(|text| text.as_ref().split(&start).skip(1)).filter_map(|rest| Some(rest.split_once('}')?.0));
-    let mut asks: Vec<_> = all.filter(|part| is_variable(part) && !PARTS.contains(part)).map(ToOwned::to_owned).collect();
-    asks.sort();
-    asks.dedup();
-    asks
 }
 
 /// The milliseconds of a time such as `90s` or `5m`.
@@ -820,21 +803,6 @@ needs:
         assert_eq!(found.len(), 2, "{found:?}");
         assert!(found[0].contains("there is no `{app.password}`"));
         assert!(found[1].contains("so it needs `when: always`"));
-    }
-
-    #[test]
-    fn asks_a_plugin_for_what_is_not_in_its_address() {
-        let recipe = "sandbox:\n  services: { q: { rabbitmq: 4 }, log: { kafka: 3 } }\n  app: { run: \"x {q.management}\", ready: \"http://a\" }\n  \
-                      env: { A: \"{q.url} {q.stats} {q.management} {other.thing} {q.a b}\" }";
-        let folder = project("asks");
-        let services = read(recipe, &folder).unwrap().ground().services;
-        assert_eq!(
-            services.iter().map(|service| service.asks.clone()).collect::<Vec<_>>(),
-            [vec!["management", "stats"], vec![]]
-        );
-        fs::remove_dir_all(&folder).unwrap();
-        let found = problems("asks-app", "sandbox:\n  app: { run: \"x {app.management}\", ready: \"http://a\" }");
-        assert!(found[0].contains("there is no `{app.management}`"), "{found:?}");
     }
 
     #[test]

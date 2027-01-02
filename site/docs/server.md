@@ -383,7 +383,6 @@ everytest cloud runs acme/shop
 everytest cloud run r_…
 everytest cloud wait r_…
 everytest cloud stop r_…
-everytest cloud again r_… --failed
 ```
 
 | | |
@@ -392,9 +391,8 @@ everytest cloud again r_… --failed
 | `run` | The same as `everytest show`. It takes the id of a run or the address of its page |
 | `wait` | Waits until the run is over, and shows it |
 | `stop` | Stops the run |
-| `again` | Runs the tests of that run again, or with `--failed` only those that failed or did not get their turn. It takes them from the project you are in, as they are now; `--on` says [where to run them](/docs/remote/) |
 
-With `--json` the first four print what the server has. `wait` ends with 0 if the run passed, 1 if it failed, 3 if it was stopped or did not begin, and 4 if nobody can tell, such as when there is no such run. So a script can go on from there:
+With `--json` each prints what the server has. `wait` ends with 0 if the run passed, 1 if it failed, 3 if it was stopped or did not begin, and 4 if nobody can tell, such as when there is no such run. So a script can go on from there:
 
 ```sh
 everytest cloud wait r_… && ./deploy.sh

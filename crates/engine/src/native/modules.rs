@@ -570,7 +570,7 @@ impl Modules {
         };
         let none = HashSet::new();
         for (path, file) in read {
-            if file.obstacles.is_empty() && !file.uses_node(&none) && !self.in_node.borrow().contains(path) {
+            if (file.obstacles.is_empty() && !file.uses_node(&none)) || self.in_node.borrow().contains(path) {
                 continue;
             }
             // Whatever imports it may as well be there, as long as that is no test.
@@ -584,11 +584,8 @@ impl Modules {
                                 .iter()
                                 .any(|from| PLAYWRIGHT.contains(&&**from) || LIBRARY.contains(&&**from) || &**from == OURS))
                 };
-                // What already ran here stays here.
-                let ran = |path: &PathBuf| self.evaluated.borrow().contains_key(path);
                 if let Some(reached) = reach(importer, &uses_playwright)
                     && reached.contains(path)
-                    && (importer == path || !reached.iter().any(ran))
                 {
                     self.in_node.borrow_mut().extend(reached);
                 }

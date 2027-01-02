@@ -603,9 +603,6 @@ pub struct PageView {
     pub unloaded: Option<Unloaded>,
     /// Nothing matched what the test was looking for.
     pub missing: bool,
-    /// What lies over it, if something does.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub covered: Option<String>,
     /// Elements that come close to it, best first.
     pub similar: Vec<String>,
     /// The visible elements, indented by how they are nested.

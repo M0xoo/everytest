@@ -26,7 +26,7 @@ use core_foundation::{
     propertylist::{create_with_data, kCFPropertyListImmutable},
     string::CFString,
 };
-use everytest_plugin_sdk::{PluginError, Result, program};
+use everytest_plugin_sdk::{PluginError, Result};
 use tokio::{
     process::{Child, Command},
     time::{Instant, sleep},
@@ -118,7 +118,7 @@ impl Process {
         File::create(start.log).map_err(told)?;
         let log = start.log.canonicalize().map_err(told)?;
         let mut command = opening(start, &log)?;
-        let answer = program::output(&mut command).await.map_err(told)?;
+        let answer = command.stdin(Stdio::null()).output().await.map_err(told)?;
         if !answer.status.success() {
             return Err(told(io::Error::other(String::from_utf8_lossy(&answer.stderr).trim().to_owned())));
         }

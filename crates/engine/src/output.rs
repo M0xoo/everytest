@@ -89,8 +89,6 @@ struct Shared {
     is_watched: AtomicBool,
     /// Whether anyone wants events.
     is_followed: AtomicBool,
-    /// Whether the reader wants to hear of steps that seem stuck.
-    wants_hints: AtomicBool,
     /// Whether they are to have a picture of the screen after every step.
     is_pictured: AtomicBool,
     /// Keeps the run.
@@ -168,7 +166,7 @@ impl Console {
         {
             self.printed(text, matches!(output, Output::Err(_)));
         }
-        if !self.is_watched() || self.wants_hints() {
+        if !self.is_watched() {
             self.tell(output);
         }
     }
@@ -221,7 +219,7 @@ impl Console {
 
     /// Tells nothing more of the run before. What its kept test still does belongs to no other.
     pub fn leave(&self, options: &Options) {
-        self.shared.is_watched.store(options.watch || options.hints, Ordering::Relaxed);
+        self.shared.is_watched.store(options.watch, Ordering::Relaxed);
         self.shared.is_followed.store(false, Ordering::Relaxed);
         *self.shared.record.lock().unwrap() = None;
     }
@@ -230,9 +228,8 @@ impl Console {
     /// on with a kept test belongs to the run before.
     pub async fn begin(&self, root: &Path, options: &Options, goes_on: bool) {
         let is_kept = options.record && !options.list && options.live.is_none();
-        self.shared.is_watched.store(options.watch || options.hints, Ordering::Relaxed);
-        self.shared.is_followed.store(options.watch || options.hints || is_kept, Ordering::Relaxed);
-        self.shared.wants_hints.store(options.hints, Ordering::Relaxed);
+        self.shared.is_watched.store(options.watch, Ordering::Relaxed);
+        self.shared.is_followed.store(options.watch || is_kept, Ordering::Relaxed);
         self.shared.is_pictured.store(options.watch || is_kept && options.pictures, Ordering::Relaxed);
         self.shared.is_debugged.store(options.debug, Ordering::Relaxed);
         *self.shared.run.lock().unwrap() = Some((Instant::now(), root.to_owned()));
@@ -369,10 +366,6 @@ impl Console {
         self.shared.is_followed.load(Ordering::Relaxed)
     }
 
-    pub fn wants_hints(&self) -> bool {
-        self.shared.wants_hints.load(Ordering::Relaxed)
-    }
-
     pub fn is_pictured(&self) -> bool {
         self.shared.is_pictured.load(Ordering::Relaxed)
     }
@@ -417,11 +410,6 @@ impl Console {
 
     fn share(&self, event: Event) {
         let event = *self.shared.secrets.lock().unwrap().hide_all(Box::new(event));
-        // It is a guess for whoever is there now, and nothing to keep.
-        if matches!(event, Event::Stuck { .. }) {
-            self.tell(Output::Event(Box::new(event)));
-            return;
-        }
         let reports = self.shared.reports.lock().unwrap();
         // Pictures are large, and nobody can blank what they show.
         if !reports.is_empty() && !matches!(event, Event::Screen { .. }) {

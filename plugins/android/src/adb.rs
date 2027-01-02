@@ -6,7 +6,7 @@ use std::{
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
-use everytest_plugin_sdk::{PluginError, Result, program};
+use everytest_plugin_sdk::{PluginError, Result};
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     net::TcpStream,
@@ -30,7 +30,7 @@ async fn connect() -> Result<TcpStream> {
         return Ok(stream);
     }
     let adb = tool("platform-tools", "adb");
-    let started = program::output(Command::new(&adb).arg("start-server")).await;
+    let started = Command::new(&adb).arg("start-server").output().await;
     started
         .map_err(|error| PluginError::invalid(format!("cannot run {}: {error}; is the Android SDK installed?", adb.display())))?;
     for _ in 0..50 {
@@ -188,9 +188,8 @@ impl Adb {
     /// Tells an emulator something about the world around it.
     pub async fn emulator(&self, command: &[&str]) -> Result<()> {
         let adb = tool("platform-tools", "adb");
-        let said = program::output(Command::new(adb).args(["-s", &self.serial, "emu"]).args(command))
-            .await
-            .map_err(PluginError::internal)?;
+        let said =
+            Command::new(adb).args(["-s", &self.serial, "emu"]).args(command).output().await.map_err(PluginError::internal)?;
         let answer = String::from_utf8_lossy(&said.stdout);
         if said.status.success() && !answer.contains("KO:") {
             return Ok(());

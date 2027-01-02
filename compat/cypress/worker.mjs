@@ -481,13 +481,13 @@ const carryOn = async (follow) => {
   const other = [...settings].find(([path, text]) => contentOf(path) !== text);
   if (other) return { problem: `${relative(project.root, other[0])} changed` };
   if (components) {
-    if (!components.again) return { problem: 'component tests with a `devServer` of their own are not carried on yet' };
+    if (!components.again) return { problem: 'component tests are carried on with Vite alone so far' };
     const isLive = file === project.live;
     const made = await components.again(file);
     if (made.error) return isLive ? notRead(made.error) : { problem: `the test file no longer loads: ${made.error.message}` };
     if (made.problem) return made;
     if (made.isSame && !isLive) return { problem: 'nothing in the test changed' };
-    const read = JSON.parse(await tab.evaluate(`__everytest_read_again(${index}, ${JSON.stringify(made.address)})`));
+    const read = JSON.parse(await tab.evaluate(`__everytest_read_again(${index}, ${JSON.stringify([made.address])})`));
     if (isLive) return read.error ? notRead(new Error(read.error)) : stopped.goOn(true, follow);
     if (read.error) return { problem: `the test file no longer loads: ${read.error}` };
     if (read.now === null || !made.isElsewhereSame(read)) return { problem: `${relative(project.root, file)} changed outside of this test` };

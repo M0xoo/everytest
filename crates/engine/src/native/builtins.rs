@@ -23,7 +23,7 @@ use super::{
     journal::{Kind, draw},
     promises,
     proxies::Proxy,
-    value::{Fields, Flow, Host, List, Local, Native, Place, Promise, Regex, Stop, Thrown, Value, is_space, miss},
+    value::{Fields, Flow, Host, List, Local, Native, Promise, Regex, Stop, Thrown, Value, is_space, miss},
     web::{Address, Bytes, Query},
 };
 
@@ -357,12 +357,7 @@ pub fn member(object: &Value, name: &str) -> Flow<Value> {
         (Value::Error(error), "message") => error.message.as_str().into(),
         (Value::Error(error), "name") => Value::Text(Arc::clone(&error.name)),
         (Value::Error(error), name) if error.members.borrow().contains_key(name) => error.members.borrow()[name].clone(),
-        (Value::Error(error), "stack") => {
-            let place = error.at.as_ref();
-            let place = place
-                .map(|Place { file, position }| format!("\n    at {}:{}:{}", file.display(), position.line, position.column));
-            format!("{}{}", object.to_text(), place.unwrap_or_default()).into()
-        }
+        (Value::Error(_), "stack") => object.to_text().into(),
         // JavaScript names it after the variable or the field it is given to.
         (Value::Class(class), "name") if class.class.name.is_empty() => {
             return Err(Stop::gap("the name of a class without one"));

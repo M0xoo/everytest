@@ -253,14 +253,9 @@ const run = async (runnable, context) => {
   context.test = runnable;
   let timer;
   let interrupted;
-  /** What went wrong in the page behind the first error. */
-  const later = [];
   const interrupt = new Promise((_, reject) => {
-    interrupted = (error) => {
-      interrupted = (other) => later.push(other);
-      reject(error);
-    };
-    state.interrupt = (error) => void interrupted(error);
+    interrupted = reject;
+    state.interrupt = reject;
   });
   interrupt.catch(() => {});
   try {
@@ -299,10 +294,7 @@ const run = async (runnable, context) => {
     return null;
   } catch (thrown) {
     if (thrown instanceof Skipped) throw thrown;
-    let error = heard(withPlace(toError(thrown)), runnable);
-    // A listener that lets an error pass is told of the next one too.
-    while (!error && later.length) error = heard(withPlace(toError(later.shift())), runnable);
-    return error;
+    return heard(withPlace(toError(thrown)), runnable);
   } finally {
     pristine.clearTimeout(timer);
     state.relimit = null;

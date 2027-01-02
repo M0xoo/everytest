@@ -338,7 +338,7 @@ class Route {
 export class Routes {
   #routes = [];
   add(url, matches, handler, { times = Infinity } = {}) {
-    this.#routes.unshift({ url, matches, handler, left: times, working: new Set(), isForgiven: false });
+    this.#routes.unshift({ url, matches, handler, left: times });
   }
   remove(url, handler) {
     const same = (route) => String(route.url) === String(url) && (!handler || route.handler === handler);
@@ -347,22 +347,14 @@ export class Routes {
   clear() {
     this.#routes = [];
   }
-  /** `unrouteAll`: what becomes of the handlers that still think about a request. */
-  async clearAs(behavior = 'default') {
-    const routes = this.#routes;
-    this.clear();
-    if (behavior === 'default') return;
-    if (behavior === 'ignoreErrors') for (const route of routes) route.isForgiven = true;
-    else await Promise.all(routes.flatMap(({ working }) => [...working]));
-  }
   get patterns() {
     return this.#routes.map(({ url }) => holdPattern(url));
   }
   *matching(request) {
     for (const route of [...this.#routes]) {
-      if (route.left <= 0 || route.isForgiven || !route.matches(request.url())) continue;
+      if (route.left <= 0 || !route.matches(request.url())) continue;
       if (--route.left <= 0) this.#routes = this.#routes.filter((other) => other !== route);
-      yield route;
+      yield route.handler;
     }
   }
 }
@@ -374,25 +366,10 @@ function holdPattern(url) {
   return `${/^https?:/.test(url) || url.startsWith('*') ? '' : '*'}${simple.replace(/^(\.{0,2}\/)+/, '')}*`;
 }
 
-async function offer(route, rule) {
-  const work = Promise.withResolvers();
-  rule.working.add(work.promise);
-  try {
-    return await route._offer(rule.handler);
-  } catch (error) {
-    if (!rule.isForgiven) throw error;
-    return false;
-  } finally {
-    rule.working.delete(work.promise);
-    work.resolve();
-  }
-}
-
 export async function handleRoute(page, data, decide, groups) {
   const request = new Request(page, data);
   const route = new Route(data.id, request, decide);
   if (route._allowPreflight()) return;
-  for (const routes of groups) for (const rule of routes.matching(request)) if (await offer(route, rule)) return;
-  // When this fails the request is gone already.
-  await route._offer(() => route._continue()).catch(() => {});
+  for (const routes of groups) for (const handler of routes.matching(request)) if (await route._offer(handler)) return;
+  await route._offer(() => route._continue());
 }

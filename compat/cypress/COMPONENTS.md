@@ -30,8 +30,7 @@ Our bundler in `crates/cypress` reads scripts, and should not learn these.
 | webpack, Create React App | 2 more | the same |
 | a server of the project's own | 2 more | the same |
 
-Angular and Svelte appear in none of them. They stop with their name until somebody needs them. Next.js appears in none either,
-but it is the project's own webpack once more: `next.mjs` takes the one that Next.js brings, with the config it makes for the browser.
+Angular, Svelte and Next.js appear in none of them. They stop with their name until somebody needs them.
 
 ## What could go wrong
 

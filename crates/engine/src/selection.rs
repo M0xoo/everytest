@@ -7,7 +7,6 @@ use std::{
     process::Command,
 };
 
-use everytest_protocol::program;
 use serde::{Deserialize, Serialize};
 use serde_json::Value as Json;
 use sha1::{Digest, Sha1};
@@ -124,8 +123,7 @@ pub fn keep_failed(tests: &mut Vec<Test>, failed: &HashSet<String>, projects: &[
 /// The files under `root` that changed since `reference`.
 pub fn changed_since(reference: &str, root: &Path) -> Result<Vec<PathBuf>> {
     let git = |arguments: &[&str]| {
-        let output = program::output_blocking(Command::new("git").arg("-C").arg(root).args(arguments))
-            .map_err(Error::io("cannot run git"))?;
+        let output = Command::new("git").arg("-C").arg(root).args(arguments).output().map_err(Error::io("cannot run git"))?;
         if !output.status.success() {
             let problem = String::from_utf8_lossy(&output.stderr);
             return Err(Error::Setup(format!("cannot tell what changed: {}", problem.trim())));

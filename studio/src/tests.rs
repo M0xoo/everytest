@@ -15,7 +15,7 @@ use std::{
 mod looks;
 
 use base64::{Engine, prelude::BASE64_STANDARD};
-use everytest_protocol::event::{EVENTS, LOCK, PICTURES, RUNS, SOURCES};
+use everytest_protocol::event::{EVENTS, PICTURES, RUNS, SOURCES};
 use rune::{Env, Key, KeyEvent, Mods, Runtime, TextEdit};
 use serde_json::{Value, json};
 
@@ -324,7 +324,7 @@ fn says_what_is_wrong_with_a_run_that_cannot_be_opened() {
     let first = fails.lines().next().unwrap();
     keep(&root, 5, &format!("{first}\n{problem}"), &json!({}));
     let running = keep(&root, 6, first, &json!({}));
-    let lock = fs::File::create(running.join(LOCK)).unwrap();
+    let lock = fs::File::open(running.join(EVENTS)).unwrap();
     lock.lock().unwrap();
     let gone = keep(&root, 7, first, &json!({}));
     fs::remove_file(gone.join(EVENTS)).unwrap();
@@ -608,15 +608,15 @@ fn the_list_of_runs_keeps_up_with_them() {
     let root = folder();
     let fails = fails(&root);
     let first = fails.lines().next().unwrap();
-    let running = keep(&root, 1, first, &json!({}));
-    let lock = fs::File::create(running.join(LOCK)).unwrap();
+    let running = keep(&root, 1, first, &json!({})).join(EVENTS);
+    let lock = fs::File::open(&running).unwrap();
     lock.lock().unwrap();
     let runs = Folder::of(&root);
     let says = || runs.list().iter().map(|past| past.says().0).collect::<Vec<_>>();
     assert_eq!(says(), ["Running"]);
     drop(lock);
     assert_eq!(says(), ["Stopped after 0 of 0"]);
-    fs::write(running.join(EVENTS), &fails).unwrap();
+    fs::write(&running, &fails).unwrap();
     keep(&root, 0, &fails, &json!({}));
     assert_eq!(says(), ["saves for later failed", "saves for later failed"]);
     fs::remove_dir_all(root).unwrap();

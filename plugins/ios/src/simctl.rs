@@ -7,10 +7,7 @@ use std::{
     time::Duration,
 };
 
-use everytest_plugin_sdk::{
-    PluginError, Result,
-    program::{output, wait_with_output},
-};
+use everytest_plugin_sdk::{PluginError, Result};
 use serde::Deserialize;
 use tokio::{io::AsyncWriteExt, process::Command, sync::OnceCell, time::timeout};
 
@@ -23,7 +20,7 @@ const USUAL: &str = "/Applications/Xcode.app/Contents/Developer";
 pub async fn xcode() -> Result<&'static Path> {
     static FOUND: OnceCell<PathBuf> = OnceCell::const_new();
     let find = async || {
-        let selected = output(Command::new("xcode-select").arg("-p")).await;
+        let selected = Command::new("xcode-select").arg("-p").output().await;
         let selected = selected.map(|said| PathBuf::from(String::from_utf8_lossy(&said.stdout).trim())).ok();
         let places = [env::var_os("DEVELOPER_DIR").map(PathBuf::from), selected, Some(USUAL.into())];
         let found = places.into_iter().flatten().find(|place| place.join("Platforms/iPhoneSimulator.platform").is_dir());
@@ -45,8 +42,8 @@ pub async fn run(arguments: &[&str]) -> Result<Vec<u8>> {
 
 /// Stops the command when it takes longer.
 pub async fn run_within(limit: Duration, arguments: &[&str]) -> Result<Vec<u8>> {
-    let mut command = command(arguments).await?;
-    said(arguments, within(limit, arguments, output(&mut command)).await?)
+    let output = command(arguments).await?.output();
+    said(arguments, within(limit, arguments, output).await?)
 }
 
 async fn within<T>(limit: Duration, arguments: &[&str], work: impl Future<Output = io::Result<T>>) -> Result<T> {
@@ -62,7 +59,7 @@ pub async fn run_with(arguments: &[&str], input: &[u8]) -> Result<Vec<u8>> {
     if let Some(mut stdin) = process.stdin.take() {
         stdin.write_all(input).await.map_err(PluginError::internal)?;
     }
-    said(arguments, within(LONGEST, arguments, wait_with_output(process)).await?)
+    said(arguments, within(LONGEST, arguments, process.wait_with_output()).await?)
 }
 
 /// Ends an app without `simctl`, as the apps of a simulator are processes of the Mac.

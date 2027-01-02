@@ -45,8 +45,8 @@ const PAUSE: Duration = Duration::from_millis(20);
 /// How far input that the test did not wait for is ahead of what comes after it.
 const HEAD_START: Duration = Duration::from_millis(100);
 
-/// Takes out what is selected in the element that has the focus.
-const DELETE: &str = "() => { document.execCommand('delete'); }";
+/// Puts a text where the caret is, in the place of what is selected.
+const INSERT: &str = "(text) => { document.execCommand(text ? 'insertText' : 'delete', false, text); }";
 
 /// What happens next.
 enum Step {
@@ -340,11 +340,9 @@ impl Page {
     pub async fn insert_text(&self, text: &str, deadline: Instant) -> Result<()> {
         self.catch_up().await;
         self.held().has_typed = !text.is_empty();
-        if text.is_empty() {
-            return self.start(World::Injected, ROOT, DELETE, Vec::new(), false, deadline).await.map(drop);
-        }
-        self.ask(Ask::Type { page: self.number, text: text.to_owned() }).await?;
-        self.catch_up_with_page().await
+        let frame = self.focused_frame().await?;
+        let arguments = vec![json!({ "value": text })];
+        self.start(World::Injected, &frame, INSERT, arguments, false, deadline).await.map(drop)
     }
 
     pub async fn press(&self, chord: &str, deadline: Instant) -> Result<()> {

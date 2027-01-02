@@ -5,6 +5,7 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
+use base64::{Engine, prelude::BASE64_STANDARD};
 use everytest_plugin_sdk::{Json, PluginError, Result, from_json, to_json};
 use everytest_web::params::{Credentials, Decision, Topic};
 use serde::Deserialize;
@@ -16,6 +17,12 @@ use crate::{
     page::Page,
     tab::{ROOT, Tab},
 };
+
+/// What is no text comes with a character for each byte.
+fn bytes_of(body: &str) -> Option<Vec<u8>> {
+    let bytes: Vec<u8> = body.chars().map(|character| u8::try_from(character).ok()).collect::<Option<_>>()?;
+    std::str::from_utf8(&bytes).is_err().then_some(bytes)
+}
 
 /// A request that is on its way.
 struct Request {
@@ -92,12 +99,14 @@ impl Tab {
         let behind = wall - params["timestamp"].as_f64().unwrap_or_default();
         let redirected = params.get("redirectResponse").map(|response| describe_response(response, behind));
         let body = request["postData"].as_str();
+        let bytes = body.and_then(bytes_of);
         let told = json!({
             "id": id, "kind": kind_of(params["type"].as_str().unwrap_or_default()), "navigation": brings.is_some(),
             "redirected": redirected, "frame": Self::frame_id(&frame), "at": wall, "wall": wall,
             "request": {
                 "url": url, "method": request["method"], "headers": headers(&request["headers"]), "has_body": body.is_some(),
-                "body": [], "text": body,
+                "body": bytes.iter().map(|bytes| BASE64_STANDARD.encode(bytes)).collect::<Vec<_>>(),
+                "text": body.filter(|_| bytes.is_none()),
             },
         });
         if self.wants(Topic::Network) {

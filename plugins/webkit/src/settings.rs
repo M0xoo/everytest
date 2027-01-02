@@ -81,8 +81,7 @@ impl Page {
             }
         }
         if settings.java_script_disabled {
-            let off = json!({ "setting": "ScriptEnabled", "value": false });
-            sent.push(inspector.keep("Page.overrideSetting", off, |_| true));
+            self.ask(Ask::StopScripts { page: self.number }).await?;
         }
         for reply in sent {
             reply.await?;

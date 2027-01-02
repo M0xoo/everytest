@@ -14,6 +14,7 @@ mod settings;
 mod tab;
 
 use std::{
+    borrow::Cow,
     collections::{HashMap, VecDeque},
     fs,
     path::PathBuf,
@@ -330,6 +331,7 @@ const ACTIONS: &[(&str, &str)] = &[
     ("wait_for", "Wait until `target` is attached, detached, visible or hidden"),
     ("expect", "Wait until `matcher` holds for `target`, or for the page"),
     ("read", "Read a `property` of `target`"),
+    ("forget_history", "Make the current document the only one in the history"),
     ("look", "The page as an outline, and what is similar when nothing matches `target`"),
     ("set_files", "Choose the files at `paths` in the file input `target`"),
     ("set_headers", "Send `headers` with every request of the page"),
@@ -478,6 +480,7 @@ async fn act(page: &Page, action: &str, params: Option<&RawValue>, deadline: Ins
             }
             to_json(&page.apply(&from_json::<Changed>(params)?.settings).await?)
         }
+        "forget_history" => to_json(&page.ask(Ask::ForgetHistory { page: page.number }).await?),
         "goto" => {
             #[derive(Deserialize)]
             struct Goto {
@@ -487,11 +490,8 @@ async fn act(page: &Page, action: &str, params: Option<&RawValue>, deadline: Ins
                 until: LoadState,
             }
             let Goto { url, referrer, until } = from_json(params)?;
-            if referrer.is_some() {
-                return Err(PluginError::unsupported("goto with a referrer"));
-            }
             let frame = page.frame(within()?, deadline).await?;
-            to_json(&page.goto(&frame, &url, until, deadline).await?)
+            to_json(&page.goto(&frame, &url, referrer.as_deref(), until, deadline).await?)
         }
         "reload" | "wait_for_load" => {
             #[derive(Deserialize)]
@@ -665,14 +665,15 @@ async fn act(page: &Page, action: &str, params: Option<&RawValue>, deadline: Ins
         "release" | "content_frame" => {
             #[derive(Deserialize)]
             struct Held<'a> {
-                object: &'a str,
+                #[serde(borrow)]
+                object: Cow<'a, str>,
                 frame: Option<&'a str>,
             }
             let Held { object, frame } = from_borrowed(params)?;
             if action == "content_frame" {
-                return to_json(&page.content_frame(frame, object).await?);
+                return to_json(&page.content_frame(frame, &object).await?);
             }
-            page.release(object);
+            page.release(&object);
             to_json(&())
         }
         "add_init_script" | "expose" => {

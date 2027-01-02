@@ -88,7 +88,7 @@ pub struct Focus {
 #[repr(C)]
 pub struct Failure {
     domain: u32,
-    code: c_int,
+    pub code: c_int,
     pub message: *const c_char,
 }
 

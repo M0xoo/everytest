@@ -7,7 +7,7 @@ mod library;
 use std::{
     cell::{Cell, RefCell},
     collections::HashMap,
-    ffi::{CStr, CString, c_char, c_int, c_void},
+    ffi::{CStr, CString, c_char, c_int, c_uint, c_void},
     io::{self, BufRead, Write},
     path::PathBuf,
     ptr::{null, null_mut},
@@ -53,6 +53,18 @@ pub enum Ask {
     Load {
         page: Number,
         url: String,
+        referrer: Option<String>,
+    },
+    /// Remembers the history of a page as it is now, for [`Ask::ForgetHistory`] to go back to.
+    KeepHistory {
+        page: Number,
+    },
+    ForgetHistory {
+        page: Number,
+    },
+    /// Runs no scripts of the documents any more, but those of the inspector.
+    StopScripts {
+        page: Number,
     },
     Close {
         page: Number,
@@ -90,11 +102,6 @@ pub enum Ask {
         value: KeyValue,
         code: u16,
         state: u32,
-    },
-    /// Text that no key has.
-    Type {
-        page: Number,
-        text: String,
     },
     AnswerDialog {
         page: Number,
@@ -227,6 +234,8 @@ struct Page {
     decision: Object,
     dialog: Object,
     chooser: Object,
+    /// The state of its history that [`Ask::ForgetHistory`] goes back to.
+    history: Object,
 }
 
 struct Host {
@@ -308,7 +317,9 @@ pub fn run(early: &str) -> Result<(), String> {
             // SAFETY: `asked` is taken back once, by the function that gets it. This one may be called from any thread.
             unsafe { add(answer as Callback, asked.cast()) };
         }
-        std::process::exit(0);
+        // What WebKit does at an ordinary end waits for the thread of GTK.
+        // SAFETY: nothing is left to be written.
+        unsafe { libc::_exit(0) };
     });
     say(&Say::Ready);
     // SAFETY: GTK is ready, and this is the thread that made it so.
@@ -436,7 +447,33 @@ impl Host {
                     let host = std::ptr::from_ref(self).cast_mut().cast();
                     (library.webkit_cookie_manager_get_all_cookies)(jar, null_mut(), cookies_told as Callback, host);
                 }
-                Ask::Load { page, url } => (library.webkit_web_view_load_uri)(self.view(page)?, c(&url).as_ptr()),
+                Ask::Load { page, url, referrer } => {
+                    let view = self.view(page)?;
+                    let request = (library.webkit_uri_request_new)(c(&url).as_ptr());
+                    if let Some(referrer) = referrer {
+                        let headers = (library.webkit_uri_request_get_http_headers)(request);
+                        (library.soup_message_headers_replace)(headers, c"Referer".as_ptr(), c(&referrer).as_ptr());
+                    }
+                    (library.webkit_web_view_load_request)(view, request);
+                    (library.g_object_unref)(request);
+                }
+                Ask::KeepHistory { page } => {
+                    let state = (library.webkit_web_view_get_session_state)(self.view(page)?);
+                    if let Some(page) = self.pages.borrow_mut().get_mut(&page) {
+                        page.history = state;
+                    }
+                }
+                Ask::ForgetHistory { page } => {
+                    let view = self.view(page)?;
+                    let state = self.pages.borrow().get(&page).map_or(null_mut(), |page| page.history);
+                    if !state.is_null() {
+                        (library.webkit_web_view_restore_session_state)(view, state);
+                    }
+                }
+                Ask::StopScripts { page } => {
+                    let settings = (library.webkit_web_view_get_settings)(self.view(page)?);
+                    (library.webkit_settings_set_enable_javascript_markup)(settings, 0);
+                }
                 Ask::Close { page } => self.close(page),
                 Ask::Resize { page, width, height } => {
                     let window = (library.gtk_widget_get_toplevel)(self.view(page)?);
@@ -492,10 +529,6 @@ impl Host {
                         let event = &mut *event.cast::<events::Key>();
                         (event.value, event.code, event.state) = (value, code, state);
                     });
-                }
-                Ask::Type { page, text } => {
-                    let input = (library.webkit_web_view_get_input_method_context)(self.view(page)?);
-                    (library.g_signal_emit_by_name)(input, c"committed".as_ptr(), c(&text).as_ptr());
                 }
                 Ask::AnswerDialog { page, accept, text } => {
                     let dialog = self
@@ -632,7 +665,15 @@ impl Host {
             let number = self.number();
             self.pages.borrow_mut().insert(
                 number,
-                Page { view, scripts, is_held: !opener.is_null(), decision: null_mut(), dialog: null_mut(), chooser: null_mut() },
+                Page {
+                    view,
+                    scripts,
+                    is_held: !opener.is_null(),
+                    decision: null_mut(),
+                    dialog: null_mut(),
+                    chooser: null_mut(),
+                    history: null_mut(),
+                },
             );
             number
         }
@@ -651,7 +692,7 @@ impl Host {
     }
 
     fn close(&self, page: Number) {
-        let Some(Page { view, decision, dialog, chooser, .. }) = self.pages.borrow_mut().remove(&page) else { return };
+        let Some(Page { view, decision, dialog, chooser, history, .. }) = self.pages.borrow_mut().remove(&page) else { return };
         // SAFETY: the view was in `pages`, so it is not destroyed yet.
         unsafe {
             if !dialog.is_null() {
@@ -659,6 +700,9 @@ impl Host {
             }
             for left in [decision, chooser].into_iter().filter(|left| !left.is_null()) {
                 (self.library.g_object_unref)(left);
+            }
+            if !history.is_null() {
+                (self.library.webkit_web_view_session_state_unref)(history);
             }
             (self.library.gtk_widget_destroy)((self.library.gtk_widget_get_toplevel)(view));
         }
@@ -745,6 +789,9 @@ unsafe extern "C" fn decides(view: Object, decision: Object, kind: c_int, host: 
             return 0;
         }
         let Some(number) = host.page_of(view) else { return 0 };
+        if kind == 0 && host.opens_another(decision) {
+            return 1;
+        }
         if let Some(page) = host.pages.borrow_mut().get_mut(&number)
             && page.is_held
             && page.decision.is_null()
@@ -757,10 +804,44 @@ unsafe extern "C" fn decides(view: Object, decision: Object, kind: c_int, host: 
     }
 }
 
+impl Host {
+    /// Opens what a person asks for in a tab or a window of its own, which a view leaves to the program around it.
+    unsafe fn opens_another(&self, decision: Object) -> bool {
+        const MIDDLE: c_uint = 2;
+        const SHIFT_OR_CONTROL: c_uint = 1 | 4;
+        let library = &self.library;
+        // SAFETY: on the thread of GTK, with the decision about a navigation.
+        unsafe {
+            let action = (library.webkit_navigation_policy_decision_get_navigation_action)(decision);
+            let is_link = (library.webkit_navigation_action_get_navigation_type)(action) == 0;
+            let is_apart = (library.webkit_navigation_action_get_mouse_button)(action) == MIDDLE
+                || (library.webkit_navigation_action_get_modifiers)(action) & SHIFT_OR_CONTROL != 0;
+            if !is_link || !is_apart {
+                return false;
+            }
+            let number = self.open(null_mut());
+            let view = self.pages.borrow_mut().get_mut(&number).map(|page| {
+                page.is_held = true;
+                page.view
+            });
+            (library.webkit_policy_decision_ignore)(decision);
+            if let Some(view) = view {
+                (library.webkit_web_view_load_request)(view, (library.webkit_navigation_action_get_request)(action));
+            }
+            say(&Say::Opened { page: number, opener: 0 });
+            true
+        }
+    }
+}
+
 unsafe extern "C" fn load_failed(view: Object, _: c_int, _: Text, error: *const events::Failure, host: Object) -> c_int {
     // SAFETY: see above.
     unsafe {
-        if let Some(page) = known(host).page_of(view) {
+        // Another one took its place.
+        const CANCELLED: c_int = 302;
+        if (*error).code != CANCELLED
+            && let Some(page) = known(host).page_of(view)
+        {
             say(&Say::LoadFailed { page, why: read((*error).message) });
         }
         1

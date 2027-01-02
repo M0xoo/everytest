@@ -1,6 +1,6 @@
 //! Runs scripts in the documents of a page, and finds the frame that a target names.
 
-use std::{sync::atomic::Ordering, time::Duration};
+use std::{borrow::Cow, sync::atomic::Ordering, time::Duration};
 
 use everytest_plugin_sdk::{ErrorCode, Json, PluginError, Result, from_json, phases, to_json};
 use everytest_web::params::{Call, Elements, LoadState, Outcome, Point};
@@ -209,7 +209,9 @@ impl Page {
         struct Part<'a> {
             kind: &'a str,
             id: Option<&'a str>,
-            object: Option<&'a str>,
+            // It has quotes in it.
+            #[serde(borrow)]
+            object: Option<Cow<'a, str>>,
             frame: Option<&'a str>,
         }
         let mut frame = self.root();
@@ -225,7 +227,7 @@ impl Page {
             match serde_json::from_str(part.get()) {
                 Ok(Part { kind: "node", object: Some(object), frame: inside, .. }) => {
                     inside.unwrap_or(ROOT).clone_into(&mut frame);
-                    rest = vec![self.introduce(&frame, object).await?];
+                    rest = vec![self.introduce(&frame, &object).await?];
                 }
                 Ok(Part { kind: "frame", id: Some(id), .. }) => {
                     id.clone_into(&mut frame);
@@ -304,12 +306,27 @@ impl Page {
 
     /// The frame that an element of `parent` shows, which our own script there is given.
     async fn shown_by(&self, parent: &str, element: Value) -> Result<Option<String>> {
+        self.shown(parent, SHOWS, vec![element]).await
+    }
+
+    /// The frame that has the focus, which an element of the one around it has there.
+    pub async fn focused_frame(&self) -> Result<String> {
+        let focused = format!("() => ({SHOWS})(document.activeElement ?? {{}})");
+        let mut frame = self.root();
+        while let Some(inner) = self.shown(&frame, &focused, Vec::new()).await? {
+            frame = inner;
+        }
+        Ok(frame)
+    }
+
+    /// The frame that `function` answers in `parent`, as [`SHOWS`] does.
+    async fn shown(&self, parent: &str, function: &str, arguments: Vec<Value>) -> Result<Option<String>> {
         #[derive(Deserialize)]
         struct Shown {
             id: Option<String>,
             at: Option<usize>,
         }
-        let shown = self.run(World::Injected, parent, SHOWS, vec![element], Instant::now() + GRACE).await?;
+        let shown = self.run(World::Injected, parent, function, arguments, Instant::now() + GRACE).await?;
         match from_json(shown.as_deref())? {
             None => Ok(None),
             Some(Shown { id: Some(id), .. }) => Ok(Some(id)),

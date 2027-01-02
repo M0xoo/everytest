@@ -55,7 +55,8 @@ impl Page {
     pub async fn open(browser: &Arc<Browser>) -> Result<Self> {
         let number = browser.ask(&Ask::Open).await?.ok_or_else(|| PluginError::internal("the host opened no page"))?;
         let page = Self::join(browser, number, false).await?;
-        page.goto(ROOT, "about:blank", LoadState::Load, Instant::now() + Duration::from_secs(30)).await?;
+        page.goto(ROOT, "about:blank", None, LoadState::Load, Instant::now() + Duration::from_secs(30)).await?;
+        page.ask(Ask::KeepHistory { page: number }).await?;
         Ok(page)
     }
 
@@ -119,7 +120,7 @@ impl Page {
 
     // --- navigation ---
 
-    pub async fn goto(&self, frame: &str, url: &str, until: LoadState, deadline: Instant) -> Result<()> {
+    pub async fn goto(&self, frame: &str, url: &str, referrer: Option<&str>, until: LoadState, deadline: Instant) -> Result<()> {
         let is_near = url.starts_with("localhost") || url.starts_with("127.0.0.1");
         let url = &*if is_near { Cow::from(format!("http://{url}")) } else { Cow::from(url) };
         let (moves, gone) = {
@@ -128,7 +129,7 @@ impl Page {
         };
         let mut failures = self.tab.failures.subscribe();
         if frame == ROOT {
-            self.ask(Ask::Load { page: self.number, url: url.to_owned() }).await?;
+            self.ask(Ask::Load { page: self.number, url: url.to_owned(), referrer: referrer.map(str::to_owned) }).await?;
         } else {
             let function = "(url) => { location.href = url; }";
             self.start(World::Injected, frame, function, vec![json!({ "value": url })], false, deadline).await?;
@@ -201,8 +202,11 @@ impl Page {
     }
 
     pub async fn wait_for_load(&self, frame: &str, until: LoadState, deadline: Instant) -> Result<()> {
-        let is_there =
-            |state: &State| state.frames.get(frame).is_none_or(|frame| frame.navigating.is_none() && frame.reached(until));
+        // Only the main frame tells how far it is. The others are asked.
+        let is_there = |state: &State| {
+            let is_asked = frame != ROOT;
+            state.frames.get(frame).is_none_or(|frame| frame.navigating.is_none() && (is_asked || frame.reached(until)))
+        };
         let late = || format!("the page did not reach {until:?}");
         loop {
             self.wait(deadline, late, is_there).await?;

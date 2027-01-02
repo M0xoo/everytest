@@ -58,7 +58,6 @@ library! {
     fn g_object_ref(Object) -> Object;
     fn g_object_unref(Object);
     fn g_signal_connect_data(Object, Text, Callback, Object, Callback, c_uint) -> c_ulong;
-    fn g_signal_emit_by_name(Object, Text, Text);
     fn g_type_name_from_instance(Object) -> Text;
 
     fn gtk_offscreen_window_new() -> Object;
@@ -108,6 +107,20 @@ library! {
     fn webkit_web_view_go_to_back_forward_list_item(Object, Object);
     fn webkit_back_forward_list_get_nth_item(Object, c_int) -> Object;
     fn webkit_policy_decision_use(Object);
+    fn webkit_policy_decision_ignore(Object);
+    fn webkit_navigation_policy_decision_get_navigation_action(Object) -> Object;
+    fn webkit_navigation_action_get_navigation_type(Object) -> c_int;
+    fn webkit_navigation_action_get_mouse_button(Object) -> c_uint;
+    fn webkit_navigation_action_get_modifiers(Object) -> c_uint;
+    fn webkit_navigation_action_get_request(Object) -> Object;
+    fn webkit_uri_request_new(Text) -> Object;
+    fn webkit_uri_request_get_http_headers(Object) -> Object;
+    fn soup_message_headers_replace(Object, Text, Text);
+    fn webkit_web_view_load_request(Object, Object);
+    fn webkit_web_view_get_session_state(Object) -> Object;
+    fn webkit_web_view_restore_session_state(Object, Object);
+    fn webkit_web_view_session_state_unref(Object);
+    fn webkit_settings_set_enable_javascript_markup(Object, c_int);
     fn webkit_policy_decision_download(Object);
     fn webkit_response_policy_decision_is_mime_type_supported(Object) -> c_int;
     fn webkit_web_context_get_geolocation_manager(Object) -> Object;
@@ -139,9 +152,7 @@ library! {
     fn g_date_time_to_unix(Object) -> i64;
     fn g_date_time_unref(Object);
     fn g_list_free(*mut List);
-    fn webkit_web_view_load_uri(Object, Text);
     fn webkit_web_view_evaluate_javascript(Object, Text, isize, Text, Text, Object, *const c_void, Object);
-    fn webkit_web_view_get_input_method_context(Object) -> Object;
 
     fn webkit_script_dialog_ref(Object) -> Object;
     fn webkit_script_dialog_unref(Object);

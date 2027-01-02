@@ -62,6 +62,8 @@ test('aws passes the checks of a plugin for machines', async ({ at, terminal }) 
   expect(stdout + stderr).not.toContain('✗');
   expect(stdout).toContain('On the machine, at the address of `reach`:');
   expect(exitCode).toBe(0);
+  // The one that nobody stopped.
+  expect(at.log().join('\n')).toMatch(/^over check/m);
 });
 
 test('one of which nobody heard whether it started is ended all the same', async ({ at }) => {

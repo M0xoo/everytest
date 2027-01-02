@@ -35,7 +35,7 @@ use crate::{
 /// How much one run may take, events and pictures together.
 const MOST: u64 = 256 << 20;
 /// What stays free on the disk, in bytes: deleting takes room too, before it gives some back.
-const SPARE: u64 = 64 << 20;
+pub const SPARE: u64 = 64 << 20;
 /// How often one run may end or find its tests again, as all of it is read each time.
 const ROUNDS: usize = 100;
 /// How many fixes are told at once. More come once some of them are fixed.
@@ -115,11 +115,11 @@ impl Kept {
     }
 
     /// Whether events and pictures of it still count. One without machines of the server may be carried on with until somebody stops it.
-    fn takes_more(&self) -> bool {
+    pub fn takes_more(&self) -> bool {
         if self.wanted == 0 { !self.is_let_go } else { self.state == State::Running && !self.machines.is_empty() }
     }
 
-    fn takes_nothing(&self) -> Refused {
+    pub fn takes_nothing(&self) -> Refused {
         let problem = if self.state == State::Waiting { "has not begun" } else { "is over" };
         Refused::conflict(format!("this run {problem}"))
     }
@@ -365,7 +365,7 @@ impl Accounts {
         Ok(known)
     }
 
-    async fn has_room(&self, needed: u64) -> Result<(), Refused> {
+    pub async fn has_room(&self, needed: u64) -> Result<(), Refused> {
         if self.store.room().await?.is_none_or(|room| room >= needed) {
             return Ok(());
         }
@@ -1017,7 +1017,7 @@ impl Accounts {
         for id in meant {
             self.forget(&id).await?;
         }
-        Ok(())
+        self.forget_packs(account, project).await
     }
 
     /// What lets an account count its runs from 1 again.

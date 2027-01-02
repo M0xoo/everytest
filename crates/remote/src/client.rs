@@ -798,6 +798,9 @@ impl<'s> Run<'s> {
     }
 
     async fn send_files(&mut self) -> Attempt<()> {
+        if let Some(tells) = self.tells.clone() {
+            self.link()?.send(&Order::Pack(tells), &[]).await?;
+        }
         let show = self.show;
         let root = self.root.clone();
         let listing = tokio::task::spawn_blocking(move || Ok::<_, Error>((list(&root)?, scripts_that_stay(&root))));

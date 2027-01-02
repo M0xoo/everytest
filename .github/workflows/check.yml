@@ -288,7 +288,7 @@ jobs:
           merge-multiple: true
       - run: tar -xzf programs.tar.gz && tar -xzf judge.tar.gz
       - run: docker run -d -p 8000:8000 amazon/dynamodb-local:3.3.2@sha256:6ada631ec7aa5fc83446855eb17233e3dad184fec47477e8140c6c569cfe0c86 -jar DynamoDBLocal.jar -inMemory -sharedDb -disableTelemetry
-      - run: docker run -d -p 7070:7070 --entrypoint sh versity/versitygw:v1.12.0@sha256:6c597c8e9f7aa4ea25ebc1c414349949d1b385a08eac84705e1ec2a876bb8158 -c 'mkdir /about /files && exec versitygw --access owner --secret not-to-be-seen --port :7070 posix --sidecar /about /files'
+      - run: docker run -d -p 7070:7070 --entrypoint sh versity/versitygw:v1.12.0@sha256:6c597c8e9f7aa4ea25ebc1c414349949d1b385a08eac84705e1ec2a876bb8158 -c 'mkdir /about /files /versions && exec versitygw --access owner --secret not-to-be-seen --port :7070 posix --sidecar /about --versioning-dir /versions /files'
       - run: timeout 60 sh -c 'for port in 8000 7070; do until curl -s "http://127.0.0.1:$port"; do sleep 1; done; done'
       - run: node selftest/run.mjs server -- --project aws
   # The rule for main asks for this one: green only if all of them are. GitHub takes a job that was

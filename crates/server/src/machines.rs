@@ -179,6 +179,7 @@ impl Accounts {
         let Some(machines) = &self.machines else { return Ok(()) };
         if is_whole {
             self.end_lost(machines).await?;
+            self.forget_old_packs().await?;
         }
         let this = Month::at(now());
         for month in [this.before(), this] {

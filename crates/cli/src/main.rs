@@ -147,6 +147,9 @@ enum Command {
     /// Tells a server about a run for another computer; what it needs comes over stdin
     #[command(hide = true)]
     Tell,
+    /// Carries the files of a project between its server and this machine; what it needs comes over stdin
+    #[command(hide = true)]
+    Pack,
     /// For the JavaScript runtime: writes a file and what it imports so that Node can read them
     #[command(hide = true)]
     ForNode { file: PathBuf, output: PathBuf },
@@ -699,6 +702,7 @@ async fn act(command: Command, again: Again) -> ExitCode {
         Command::Session { afar } => session::serve(directory, afar).await.map(|()| true),
         Command::Agent { act } => remote::act(&act).await.map(|()| true),
         Command::Tell => server::tell().await.map(|()| true),
+        Command::Pack => server::carry().await.map(|()| true),
         Command::ForNode { file, output } => for_node::write(&file, &output).map(|()| true),
         Command::Untyped { file } => untyped(&file).map(|()| true),
         Command::ForCypress { output, files } => {

@@ -7,7 +7,7 @@ use std::{
 
 use everytest_engine::{Error, Result};
 use everytest_protocol::{
-    ErrorCode, PluginError,
+    ErrorCode, PluginError, alert, chat,
     ci::{self, READY},
     news,
     sign_in::{self, BEGIN, Begin, FINISH, Finish, Page, Person},
@@ -49,7 +49,7 @@ pub async fn check(config: &std::path::Path) -> Result<bool> {
     let read = config::read(config)?;
     let file = config.display();
     let address = read.reached_at(read.listen)?;
-    let Config { listen, directory, storage, files, sign_in, ci, connections, machines, .. } = read;
+    let Config { listen, directory, storage, files, sign_in, ci, connections, chats, alerts, machines, .. } = read;
     let mut is_well = true;
     let mut say = |what: &str, found: Found| {
         is_well &= found.is_ok();
@@ -124,6 +124,17 @@ pub async fn check(config: &std::path::Path) -> Result<bool> {
             &format!("connection {name}"),
             found.map_err(|error| format!("{error}. It is `{name}` below `connections` in {file}")),
         );
+    }
+    for (name, chosen) in chats {
+        let found = Opened::open(chosen, chat::KIND, &directory).await;
+        let found = found.map(|_| "the plugin starts, and webhooks can be for it".to_owned());
+        say(&format!("chat {name}"), found.map_err(|error| format!("{error}. It is `{name}` below `chats` in {file}")));
+    }
+    for (name, (watched, chosen)) in alerts {
+        let found = Opened::open(chosen, alert::KIND, &directory).await;
+        let found =
+            found.map(|_| format!("the plugin starts, and hears of {} on {}", watched.projects.join(", "), watched.branch));
+        say(&format!("alert {name}"), found.map_err(|error| format!("{error}. It is `{name}` below `alerts` in {file}")));
     }
     match (machines, store) {
         (None, _) => say("machines", Ok("none, so tests run where they are started".into())),

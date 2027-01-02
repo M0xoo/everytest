@@ -11,6 +11,7 @@ allow = [
 ]
 # Allowed for these crates only. Their texts are in THIRD-PARTY-LICENSES, as those of all others.
 exceptions = [
+  { crate = "quoted_printable", allow = ["0BSD"] },
   { crate = "tiny-keccak", allow = ["CC0-1.0"] },
   { crate = "xxhash-rust", allow = ["BSL-1.0"] },
   { crate = "zstd-sys", allow = ["BSD-2-Clause", "BSD-3-Clause"] },

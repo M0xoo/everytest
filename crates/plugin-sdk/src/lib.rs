@@ -20,8 +20,8 @@ use std::{
 
 pub use everytest_protocol::{
     Action, ActionKind, Destination, END_FILM, ErrorCode, FILM, Forecast, Json, Manifest, PluginError, SCREENSHOT, Selected,
-    SessionId, Setting, Setup, Shot, Typed, Usage, VIEW, View, agent, ci, connection, event, files, from_json, is_here, machines,
-    report, sign_in, storage, to_json,
+    SessionId, Setting, Setup, Shot, Typed, Usage, VIEW, View, agent, alert, chat, ci, connection, event, files, from_json,
+    is_here, machines, news, report, sign_in, storage, to_json,
 };
 use everytest_protocol::{Message, Method, PROTOCOL_VERSION, Request, TYPING_INTO, read_frame, write_frame};
 pub use pattern::Pattern;

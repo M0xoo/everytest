@@ -70,7 +70,11 @@ What users notice, newest first, in the form of [Keep a Changelog](https://keepa
 - In GitHub Actions, `--reporter=github` shows the results and what failed on the page of the job, for pull requests from forks too.
 - Webhooks: a server tells other programs when a run fails, passes again or is stopped. Messages are signed, and sent again until
   somebody takes them.
+- A channel of Slack, Microsoft Teams or Discord can hear when the tests of `main` fail, and when they pass again. Plugins can do so for other chats.
 - A plugin can tell a pull request how its runs go, once its CI job has proved its repository. A plugin for GitHub comes later.
+- A merge request on GitLab shows how its runs go, in one comment that each run renews.
+- An issue in Jira or Linear, or an incident in PagerDuty, can be open for as long as `main` fails. Or somebody gets a mail. Plugins can do so elsewhere.
+  These connections, the chats and GitLab were tested with stand-ins only so far.
 - `everytest cloud runs`, `run`, `wait` and `stop` list, show, wait for and stop the runs on a server, with `--json` for scripts.
 - `everytest cloud again` runs the tests of such a run again in your project, all or with `--failed` those that failed.
 - `everytest check --on everytest` runs tests on a team's own computers: each run gets a container on the computer of the server, or

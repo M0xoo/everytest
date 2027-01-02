@@ -148,6 +148,14 @@ pub async fn serve(file: &Path) -> Result<()> {
     for (name, (of, chosen)) in config.connections {
         connections.insert(name, (of, Opened::open(chosen, everytest_protocol::news::KIND, &config.directory).await?));
     }
+    let mut chats = BTreeMap::new();
+    for (name, chosen) in config.chats {
+        chats.insert(name, Opened::open(chosen, everytest_protocol::chat::KIND, &config.directory).await?);
+    }
+    let mut alerts = BTreeMap::new();
+    for (name, (watched, chosen)) in config.alerts {
+        alerts.insert(name, (watched, Opened::open(chosen, everytest_protocol::alert::KIND, &config.directory).await?));
+    }
     let machines = match config.machines {
         Some(chosen) => {
             let machines = Machines::open(chosen, &config.directory, &store).await?;
@@ -158,8 +166,21 @@ pub async fn serve(file: &Path) -> Result<()> {
     };
     let news = News::new(config.private_webhooks)?;
     let (on, keep_runs, limits) = (config.on, config.keep_runs, config.limits);
-    let accounts =
-        Arc::new(Accounts { store, ways, ci, connections, address, on, keep_runs, limits, machines, news, clock: config.clock });
+    let accounts = Arc::new(Accounts {
+        store,
+        ways,
+        ci,
+        connections,
+        chats,
+        alerts,
+        address,
+        on,
+        keep_runs,
+        limits,
+        machines,
+        news,
+        clock: config.clock,
+    });
     if config.clock == Clock::Own {
         let clearing = Arc::clone(&accounts);
         tokio::spawn(async move {

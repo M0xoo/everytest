@@ -356,6 +356,8 @@ const ACTIONS: &[(&str, &str)] = &[
     ("expose", "Run `source` in every document, where `__everytest_call(text)` sends a `call` event"),
     ("answer_call", "Run a JavaScript `function` with `argument` in the `context` a `call` event came from"),
     ("emulate", "Change the `settings` a session can be opened with"),
+    ("tap", "Touch `target`"),
+    ("tap_at", "Touch the page at `x`, `y`"),
     ("set_viewport", "Resize the page to `width` by `height`"),
     ("bring_to_front", "Give the page the focus"),
     ("screenshot", "A picture of the page or of `target`, base64 encoded"),
@@ -480,6 +482,8 @@ async fn act(page: &Page, action: &str, params: Option<&RawValue>, deadline: Ins
             }
             to_json(&page.apply(&from_json::<Changed>(params)?.settings).await?)
         }
+        "tap" => to_json(&page.tap(target()?, &from_json(params)?, deadline).await?),
+        "tap_at" => to_json(&page.tap_at(from_json(params)?, deadline).await?),
         "forget_history" => to_json(&page.ask(Ask::ForgetHistory { page: page.number }).await?),
         "goto" => {
             #[derive(Deserialize)]

@@ -11,6 +11,8 @@ pub const KEY_DOWN: c_int = 8;
 pub const KEY_UP: c_int = 9;
 pub const FOCUS: c_int = 12;
 pub const WHEEL: c_int = 31;
+pub const TOUCH_BEGIN: c_int = 37;
+pub const TOUCH_END: c_int = 39;
 /// A turn of the wheel by as many pixels as its fields say.
 pub const SMOOTH: c_int = 4;
 
@@ -62,6 +64,21 @@ pub struct Wheel {
     pub delta_x: c_double,
     pub delta_y: c_double,
     is_stop: c_uint,
+}
+
+#[repr(C)]
+pub struct Touch {
+    pub any: Any,
+    pub x: c_double,
+    pub y: c_double,
+    axes: *mut c_double,
+    pub state: c_uint,
+    /// Tells one finger from another.
+    pub finger: Object,
+    emulates_pointer: c_int,
+    device: Object,
+    pub x_root: c_double,
+    pub y_root: c_double,
 }
 
 #[repr(C)]

@@ -54,6 +54,10 @@ const LISTEN: &str = "{
         const [pressed] = event.composedPath();
         if (pressed instanceof HTMLInputElement && pressed.type === 'file') globalThis.__everytest_asks = pressed;
     }, true);
+    // A page that handles a touch itself gets no click.
+    for (const kind of ['touchstart', 'touchend']) addEventListener(kind, (event) => {
+        globalThis.__everytest_handled = event.defaultPrevented || kind === 'touchend' && globalThis.__everytest_handled;
+    });
     document.addEventListener('__everytest_call', ({ detail }) => tell({ call: detail }));
     const moved = () => tell({ url: location.href });
     for (const event of ['popstate', 'hashchange']) addEventListener(event, moved);
@@ -64,9 +68,61 @@ const LISTEN: &str = "{
 /// WebKit has no word for having nothing to do.
 const IDLE: &str = "globalThis.requestIdleCallback ??= (ring) => requestAnimationFrame(() => setTimeout(ring));";
 
+/// Carries on what a page lets be dragged. GTK would take it from the pointer of a screen, which there is none of.
+const DRAG: &str = "{
+    let carried = null;
+    const tell = (to, kind, { clientX, clientY, screenX, screenY, ctrlKey, shiftKey, altKey, metaKey }) => {
+        const about = { clientX, clientY, screenX, screenY, ctrlKey, shiftKey, altKey, metaKey };
+        const event = new DragEvent(kind, {
+            ...about, bubbles: true, composed: true, cancelable: !['dragleave', 'dragend'].includes(kind), dataTransfer: carried.data,
+        });
+        return !to.dispatchEvent(event);
+    };
+    const move = (event) => {
+        const [over] = event.composedPath();
+        tell(carried.source, 'drag', event);
+        if (over !== carried.over) {
+            const left = carried.over;
+            carried.over = over;
+            tell(over, 'dragenter', event);
+            if (left?.isConnected) tell(left, 'dragleave', event);
+        }
+        carried.isWanted = tell(over, 'dragover', event);
+    };
+    const end = (event) => {
+        if (carried.over) tell(carried.over, carried.isWanted ? 'drop' : 'dragleave', event);
+        tell(carried.source, 'dragend', event);
+        carried = null;
+        const hush = (event) => event.stopImmediatePropagation();
+        addEventListener('click', hush, true);
+        setTimeout(() => removeEventListener('click', hush, true));
+    };
+    const does = { mousemove: move, mouseup: end };
+    for (const kind of ['mousemove', 'mouseup', 'mouseover', 'mouseout', 'mouseenter', 'mouseleave', 'pointermove', 'pointerup',
+        'pointerover', 'pointerout', 'pointerenter', 'pointerleave']) {
+        addEventListener(kind, (event) => {
+            if (!carried || !event.isTrusted) return;
+            event.stopImmediatePropagation();
+            does[kind]?.(event);
+        }, true);
+    }
+    addEventListener('dragstart', (event) => {
+        if (!event.isTrusted) return;
+        const start = (event) => {
+            if (event.defaultPrevented) return;
+            event.preventDefault();
+            const data = new DataTransfer();
+            for (const type of event.dataTransfer.types) data.setData(type, event.dataTransfer.getData(type));
+            carried = { source: event.composedPath()[0], data, over: null, isWanted: false };
+        };
+        // After those of the page, which may forbid it.
+        addEventListener('dragstart', start, { once: true });
+    }, true);
+}";
+
 /// What every document runs in our world before its own scripts.
 pub fn early() -> String {
-    format!("{IDLE}\n{INJECTED}\n{LISTEN}")
+    format!("{IDLE}\n{INJECTED}\n{LISTEN}\n{DRAG}")
 }
 
 /// Who hears of what.

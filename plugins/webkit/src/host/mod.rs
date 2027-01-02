@@ -62,6 +62,12 @@ pub enum Ask {
     ForgetHistory {
         page: Number,
     },
+    /// Puts a finger on the page and takes it off again.
+    Touch {
+        page: Number,
+        x: f64,
+        y: f64,
+    },
     /// Runs no scripts of the documents any more, but those of the inspector.
     StopScripts {
         page: Number,
@@ -309,6 +315,15 @@ pub fn run(early: &str) -> Result<(), String> {
         downloads: RefCell::default(),
     }));
     EARLY.with(|known| known.replace(c(early)));
+    // SAFETY: GTK is ready, and the host is never freed.
+    unsafe {
+        let library = &host.library;
+        let kind = (library.soup_websocket_connection_get_type)();
+        (library.g_type_class_ref)(kind);
+        let message = (library.g_signal_lookup)(c"message".as_ptr(), kind);
+        let host: *const Host = host;
+        (library.g_signal_add_emission_hook)(message, 0, hears_message as Callback, host.cast_mut().cast(), null());
+    }
     let (add, asks) = (host.library.g_idle_add, Asked { host, line: String::new() });
     thread::spawn(move || {
         let asks = asks;
@@ -330,6 +345,20 @@ pub fn run(early: &str) -> Result<(), String> {
 thread_local! {
     /// What runs in our world before the scripts of a page do.
     static EARLY: RefCell<CString> = RefCell::default();
+}
+
+/// Lets the plugin send the inspector as much as it likes at once. Its server hangs up at more than 128 KB otherwise.
+unsafe extern "C" fn hears_message(_: Object, _: c_uint, values: Object, host: Object) -> c_int {
+    // SAFETY: the first value is the connection that the signal is of, and the optional function has this type where it exists.
+    unsafe {
+        let connection = (known(host).library.g_value_get_object)(values);
+        (known(host).library.soup_websocket_connection_set_max_incoming_payload_size)(connection, 0);
+        let whole = libc::dlsym(libc::RTLD_DEFAULT, c"soup_websocket_connection_set_max_total_message_size".as_ptr());
+        if !whole.is_null() {
+            std::mem::transmute::<Object, unsafe extern "C" fn(Object, u64)>(whole)(connection, 0);
+        }
+    }
+    1
 }
 
 unsafe extern "C" fn answer(asked: Object) -> c_int {
@@ -477,6 +506,8 @@ impl Host {
                 Ask::Close { page } => self.close(page),
                 Ask::Resize { page, width, height } => {
                     let window = (library.gtk_widget_get_toplevel)(self.view(page)?);
+                    // It never gets smaller than that.
+                    (library.gtk_window_set_default_size)(window, width, height);
                     (library.gtk_window_resize)(window, width, height);
                 }
                 Ask::Focus { page, is_in } => {
@@ -509,6 +540,15 @@ impl Host {
                             event.button = button;
                         }
                     });
+                }
+                Ask::Touch { page, x, y } => {
+                    for kind in [events::TOUCH_BEGIN, events::TOUCH_END] {
+                        self.send(self.view(page)?, kind, |event| {
+                            let event = &mut *event.cast::<events::Touch>();
+                            (event.x, event.y, event.x_root, event.y_root) = (x, y, x, y);
+                            event.finger = std::ptr::without_provenance_mut(1);
+                        });
+                    }
                 }
                 Ask::Wheel { page, x, y, delta_x, delta_y, state } => {
                     let view = self.view(page)?;

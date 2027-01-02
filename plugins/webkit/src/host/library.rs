@@ -57,6 +57,12 @@ library! {
     fn g_free(Object);
     fn g_object_ref(Object) -> Object;
     fn g_object_unref(Object);
+    fn g_type_class_ref(c_ulong) -> Object;
+    fn g_signal_lookup(Text, c_ulong) -> c_uint;
+    fn g_signal_add_emission_hook(c_uint, c_uint, Callback, Object, Callback) -> c_ulong;
+    fn g_value_get_object(Object) -> Object;
+    fn soup_websocket_connection_get_type() -> c_ulong;
+    fn soup_websocket_connection_set_max_incoming_payload_size(Object, u64);
     fn g_signal_connect_data(Object, Text, Callback, Object, Callback, c_uint) -> c_ulong;
     fn g_type_name_from_instance(Object) -> Text;
 

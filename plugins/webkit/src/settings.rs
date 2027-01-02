@@ -22,6 +22,26 @@ const FEATURES: &[(&str, &str, &[Word])] = &[
     ("prefers-contrast", "PrefersContrast", &[("more", "More"), ("no-preference", "NoPreference")]),
     ("prefers-reduced-motion", "PrefersReducedMotion", &[("reduce", "Reduce"), ("no-preference", "NoPreference")]),
 ];
+/// WebKitGTK tells pages of fingers, but says that there are none where the screen takes none.
+const TOUCH: &str = "{
+    Object.defineProperty(Navigator.prototype, 'maxTouchPoints', { configurable: true, get: () => 1 });
+    for (const of of [Window.prototype, Document.prototype, HTMLElement.prototype]) {
+        for (const kind of ['touchstart', 'touchmove', 'touchend', 'touchcancel']) {
+            const set = new WeakMap();
+            Object.defineProperty(of, `on${kind}`, {
+                configurable: true, enumerable: true,
+                get() { return set.get(this ?? window) ?? null; },
+                set(does) {
+                    const to = this ?? window;
+                    if (!set.has(to)) to.addEventListener(kind, (event) => {
+                        if (set.get(to)?.call(to, event) === false) event.preventDefault();
+                    }, { passive: false });
+                    set.set(to, typeof does === 'function' ? does : null);
+                },
+            });
+        }
+    }
+}";
 /// The connection is cut where the page does not see it.
 const OFFLINE: &str = "(isOffline) => {
     Object.defineProperty(Navigator.prototype, 'onLine', { configurable: true, get: () => !isOffline });
@@ -54,8 +74,8 @@ impl Surroundings {
 impl Page {
     /// Applies `settings`, but for what [`Surroundings`] has.
     pub async fn apply(&self, settings: &Settings) -> Result<()> {
-        if settings.has_touch || settings.is_mobile {
-            return Err(PluginError::unsupported("hasTouch and isMobile"));
+        if settings.is_mobile {
+            return Err(PluginError::unsupported("isMobile"));
         }
         if settings.bypass_csp {
             return Err(PluginError::unsupported("bypassCSP"));
@@ -79,6 +99,10 @@ impl Page {
             for (name, asked) in preferences(&media.features)? {
                 sent.push(inspector.keep("Page.overrideUserPreference", asked, move |known| known["name"] == name));
             }
+        }
+        if settings.has_touch {
+            self.add_script(TOUCH.to_owned()).await?;
+            self.run_now(TOUCH).await?;
         }
         if settings.java_script_disabled {
             self.ask(Ask::StopScripts { page: self.number }).await?;

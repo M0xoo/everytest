@@ -48,6 +48,9 @@ const HEAD_START: Duration = Duration::from_millis(100);
 /// Puts a text where the caret is, in the place of what is selected.
 const INSERT: &str = "(text) => { document.execCommand(text ? 'insertText' : 'delete', false, text); }";
 
+/// Whether the page handled the last touch itself.
+const HANDLED: &str = "() => globalThis.__everytest_handled === true";
+
 /// What happens next.
 enum Step {
     Move(Point),
@@ -101,10 +104,12 @@ impl Page {
                 }
                 Step::Key(key, is_down) => {
                     let bit = keys::modifier_bit(&key.key).unwrap_or(0);
-                    {
+                    let state = {
                         let mut held = self.held();
                         held.modifiers = if is_down { held.modifiers | bit } else { held.modifiers & !bit };
-                    }
+                        // WebKit adds the key that goes down, and takes the one that comes up as still held.
+                        if is_down { state } else { held.buttons | state_of(held.modifiers) }
+                    };
                     Ask::Key { page, is_down, value: value_of(&key), code: place_of(&key.code), state }
                 }
                 Step::Wheel(delta_x, delta_y) => Ask::Wheel { page, x, y, delta_x, delta_y, state },
@@ -217,6 +222,30 @@ impl Page {
         self.held().is_ahead = true;
         self.perform(vec![Step::Button(button, false, false)]).await?;
         self.settle(ROOT, deadline).await
+    }
+
+    pub async fn tap(&self, target: &RawValue, aim: &Aim, deadline: Instant) -> Result<()> {
+        let aimed = Aimed { target, position: aim.position, force: aim.force, enabled: true, press: false, after_script: false };
+        let (point, frame) = self.aim(&aimed, deadline).await?;
+        if aim.trial { Ok(()) } else { self.tap_in(&frame, point, deadline).await }
+    }
+
+    pub async fn tap_at(&self, point: Point, deadline: Instant) -> Result<()> {
+        self.tap_in(ROOT, point, deadline).await
+    }
+
+    async fn tap_in(&self, frame: &str, point: Point, deadline: Instant) -> Result<()> {
+        let done = async {
+            self.ask(Ask::Touch { page: self.number, x: point.x, y: point.y }).await?;
+            self.catch_up_with_page().await?;
+            let is_handled = self.start(World::Injected, frame, HANDLED, Vec::new(), false, deadline).await?;
+            // GTK makes a click only of what comes from a real screen.
+            if is_handled.is_some_and(|answer| answer["value"] == false) {
+                self.click_at(point, &ClickOptions::default(), None).await?;
+            }
+            self.settle(frame, deadline).await
+        };
+        self.unless_closed(done.await).map(drop)
     }
 
     pub async fn wheel(&self, x: f64, y: f64) -> Result<()> {

@@ -1226,6 +1226,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "everytest-github"
+version = "0.0.1"
+dependencies = [
+ "everytest-plugin-sdk",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "tokio",
+ "url",
+]
+
+[[package]]
 name = "everytest-gitlab"
 version = "0.0.1"
 dependencies = [
@@ -1406,11 +1418,13 @@ dependencies = [
 name = "everytest-proof"
 version = "0.0.1"
 dependencies = [
+ "base64 0.23.1",
  "everytest-engine",
  "everytest-playwright",
  "everytest-protocol",
  "serde",
  "serde_json",
+ "sha2 0.11.3",
  "tokio",
 ]
 

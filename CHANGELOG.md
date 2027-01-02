@@ -118,6 +118,7 @@ What users notice, newest first, in the form of [Keep a Changelog](https://keepa
 - Test files that `.gitignore` names are left out if no `testDir` is given, and `respectGitIgnore` changes that, as in Playwright.
 - `everytest fix` has an agent of your choice repair a failed test in a copy of the project, and proves the repair. A plugin starts the
   agent: `command` runs any command, and `acp` talks with agents that speak the Agent Client Protocol.
+- `everytest fix --propose github` opens a draft pull request with a repair that is proven. Plugins can show it in other places.
 - `everytest prove` says whether a repaired test still checks what it did before, whoever repaired it: it compares the code, and
   runs the tests before and after. `everytest case` says all that is known about a failure, and with `--why` which commit it is from.
 - Coding agents have both as the tools `failure` and `prove` of `everytest mcp`, and the skill says when to repair a test and when to

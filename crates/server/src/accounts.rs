@@ -22,10 +22,12 @@ use url::Url;
 
 use crate::{
     api::{Claim, Leaving, SIGNED_IN, Token, Way},
+    checkup,
     config::Clock,
-    http::Refused,
+    http::{Refused, log},
     limits::Limits,
     machines::Machines,
+    news::News,
     secret::{hash, random},
     store::{Found, Opened, Store, changed, new, removed},
 };
@@ -49,6 +51,8 @@ pub struct Accounts {
     pub ways: BTreeMap<String, (Way, Opened)>,
     /// The services that prove which repository a job belongs to.
     pub ci: BTreeMap<String, Opened>,
+    /// What tells pull requests of their runs, each with the one of `ci` whose jobs it is for.
+    pub connections: BTreeMap<String, (String, Opened)>,
     /// How others reach this server.
     pub address: Url,
     /// What `--on` calls it.
@@ -57,6 +61,7 @@ pub struct Accounts {
     pub keep_runs: u32,
     pub limits: Limits,
     pub machines: Option<Machines>,
+    pub news: News,
     pub clock: Clock,
 }
 
@@ -118,6 +123,13 @@ struct Login {
 
 pub fn now() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs()
+}
+
+/// What somebody is called who signed in this way before.
+pub async fn name_of(store: &Store, way: &str, id: &str) -> Result<Option<String>, PluginError> {
+    let Some(login) = store.read::<Login>(format!("login/{way}/{id}")).await? else { return Ok(None) };
+    let somebody = store.read::<Somebody>(format!("person/{}", login.value.person)).await?;
+    Ok(somebody.map(|found| found.value.name))
 }
 
 /// What is kept of a token.
@@ -189,8 +201,18 @@ impl Accounts {
         let finish = Finish { back: self.back(way), kept: pending.kept, query };
         let person = match plugin.ask::<Person>(FINISH, &finish).await {
             Ok(person) => Ok(self.person(way, person).await?),
-            Err(error) if error.code == ErrorCode::Invalid => Err(error.message),
-            Err(error) => return Err(error.into()),
+            Err(error) => {
+                if checkup::is_of_server(&error) {
+                    log(format!("sign-in with {way}: {}", checkup::wrong_client(&error)));
+                    let what = match error.code {
+                        ErrorCode::Invalid => error.message,
+                        _ => "signing in does not work right now".into(),
+                    };
+                    Err(format!("{what}. Whoever runs this server has to mend that, and its log says how"))
+                } else {
+                    Err(error.message)
+                }
+            }
         };
         match (pending.then, person) {
             (Then::Command(leaving), person) => {

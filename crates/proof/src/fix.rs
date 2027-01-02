@@ -78,6 +78,8 @@ pub async fn fix(directory: &Path, wanted: Option<&str>, by: &Repairer, show: &d
     let refused = |error| Error::Setup(format!("the plugin {}: {error}", by.agent));
     plugin.manifest.accepts(by.options.keys()).map_err(refused)?;
 
+    // Nobody is to take an earlier repair for that of this run.
+    let _ = fs::remove_file(directory.join(PATCH));
     show("Runs the test again, to see why it fails");
     let case = case(directory, wanted, Some(Wait::Whole))?;
     let mut fix = Fix {
@@ -322,6 +324,8 @@ impl fmt::Display for Fix {
             self.said.lines().try_for_each(|line| writeln!(f, "    {line}"))?;
         }
         match (&self.proof, &self.why) {
+            // The proof is right about the tests it is about, and would say so.
+            (Some(proof), Some(why)) if proof.answer != Answer::Refused => writeln!(f, "\n  Refused: {why}")?,
             (Some(proof), _) => write!(f, "{proof}")?,
             (None, Some(why)) => writeln!(f, "\n  {}", why.replace('\n', "\n  "))?,
             (None, None) => {}

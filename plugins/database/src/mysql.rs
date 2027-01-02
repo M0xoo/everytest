@@ -11,7 +11,7 @@ use std::{
 };
 
 use everytest_plugin_sdk::{PluginError, Result};
-use everytest_service_sdk::{ANSWERS_WITHIN, CONNECTS_WITHIN, Changes, STARTS, Server, folders, path, random};
+use everytest_service_sdk::{ANSWERS_WITHIN, CONNECTS_WITHIN, Changes, STARTS, Server, folders, path, random, trusted};
 use mysql_async::{
     BinlogStreamRequest, Column, Conn, Error, Opts, OptsBuilder, SslOpts, Value as Stored, binlog::events::EventData,
     consts::ColumnType, prelude::Queryable,
@@ -41,6 +41,27 @@ const SETTINGS: [&str; 9] = [
     "--skip-name-resolve",
     "--loose-mysqlx=0",
 ];
+
+/// The entry points of the images start a server only to set the password, and stop it again, which takes seconds. They are left to
+/// images that bring more to set up.
+const IN_CONTAINER: &str = r#"
+if [ -n "$MYSQL_DATABASE$MYSQL_USER$MARIADB_DATABASE$MARIADB_USER$MARIADB_REPLICATION_USER$(ls /docker-entrypoint-initdb.d)" ]; then
+  # Percona has it in the root folder.
+  PATH=$PATH:/ exec docker-entrypoint.sh "$@"
+fi
+cat >/tmp/first.sql <<END
+ALTER USER 'root'@'localhost' IDENTIFIED BY '$MYSQL_ROOT_PASSWORD';
+CREATE USER 'root'@'%' IDENTIFIED BY '$MYSQL_ROOT_PASSWORD';
+GRANT ALL ON *.* TO 'root'@'%' WITH GRANT OPTION;
+END
+if command -v mariadbd; then
+  server=mariadbd
+  mariadb-install-db --user=mysql --auth-root-authentication-method=normal --skip-test-db
+else
+  server=mysqld
+  mysqld --user=mysql --initialize-insecure
+fi && exec $server --user=mysql --init-file=/tmp/first.sql "$@"
+"#;
 
 /// Gets a port, the server, what sets up its data (which MySQL does itself) and a folder that is removed at the end.
 const INSTALLED: &str = r#"
@@ -132,10 +153,14 @@ fn options(address: &Url) -> Opts {
     let database = Some(decoded(address.path().trim_start_matches('/'))).filter(|name| !name.is_empty());
     let mode = address.query_pairs().find(|(name, _)| matches!(&**name, "ssl-mode" | "sslmode"));
     let mode = mode.map(|(_, mode)| mode.to_ascii_uppercase().replace('-', "_"));
+    let checked = || {
+        // Without a file, those of the public authorities are left.
+        SslOpts::default().with_root_certs(trusted().ok().flatten().into_iter().map(Into::into).collect())
+    };
     let tls = match mode.as_deref() {
         Some("REQUIRED" | "REQUIRE") => Some(SslOpts::default().with_danger_accept_invalid_certs(true)),
-        Some("VERIFY_CA") => Some(SslOpts::default().with_danger_skip_domain_validation(true)),
-        Some("VERIFY_IDENTITY" | "VERIFY_FULL") => Some(SslOpts::default()),
+        Some("VERIFY_CA") => Some(checked().with_danger_skip_domain_validation(true)),
+        Some("VERIFY_IDENTITY" | "VERIFY_FULL") => Some(checked()),
         _ => None,
     };
     let options = OptsBuilder::default()
@@ -255,7 +280,9 @@ impl Host for Mysql {
         } else if matches!(wanted, "mysql" | "mariadb") {
             Some(start_installed(wanted, &environment)?)
         } else {
-            Some(Server::in_container(wanted, &[3306], "/var/lib/mysql", &environment, &SETTINGS)?)
+            let server = [&["/bin/sh", "-c", IN_CONTAINER, "sh"], &SETTINGS[..]].concat();
+            // The user of Percona's images is not root, and has to write there.
+            Some(Server::in_container(wanted, &[3306], "/var/lib/mysql:mode=1777", &environment, &server)?)
         };
         let address = match &server {
             Some(server) => read_address(&format!("mysql://root:{password}@127.0.0.1:{}/", server.port))?,

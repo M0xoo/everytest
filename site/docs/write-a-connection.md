@@ -145,23 +145,7 @@ A cable that was pulled out says nothing. You need not notice that: the program 
 
 ## A machine for each run
 
-A connection whose `kinds` also has `sandbox` can start the machine for [`everytest.yml`](/docs/everytest-yml/):
-
-```yaml everytest.yml
-sandbox:
-  machine: { plugin: ./tools/our-machines.mjs, memory: 4096 }
-```
-
-- Every session is a new machine, of which nothing is left once `close` is answered.
-- Refuse an option that you do not know, and a limit that you cannot hold, with the code `invalid`. EveryTest shows your message and runs nothing.
-- Two more actions, both optional. Answer `unsupported` to those you do not have:
-
-| | |
-|---|---|
-| `check` | Whether this computer can start your machines. If not, fail with the reason. `everytest sandbox` asks this |
-| `keep` | Gets `{ "name": "a-1" }`, after the setup. Save the machine under that name, and end it. A later session with the option `from: a-1` begins as that machine was, however many there are at once. If you no longer have it, fail with `invalid`, and EveryTest does the setup again |
-
-- When a limit ends the machine, send `ended` with `lost` and say which one. The run then ends without a result.
+A connection whose `kinds` also has `sandbox` can start the machine for [`everytest.yml`](/docs/everytest-yml/). [Write a sandbox](/docs/write-a-sandbox/) says what that takes.
 
 ## Check it
 
@@ -183,6 +167,8 @@ What comes after the plugin are its options, as in `machines.yml`. Numbers, `tru
 - ends the program when its session is closed
 - carries on a run after your plugin was killed three times
 
+The last two are not for [a sandbox](/docs/write-a-sandbox/#check-it), which has checks of its own.
+
 ## Use it
 
 ```yaml machines.yml
@@ -199,3 +185,51 @@ EveryTest asks once in a terminal whether it may run your plugin, also if it is 
 All that EveryTest hears from the machine comes through your connection, also whether the tests passed. One that changes the bytes can change the result, so use those you trust.
 
 The checksum is that of the file you name. For a plugin of several files, name its folder, `./tools/our-tunnel`, and call the program in it `plugin.mjs`, or `plugin` if it is no script. The checksum then covers every file in the folder, so one that was copied only in part does not run. Have the plugin write its own files somewhere else.
+
+## The machine of a server
+
+With [`--on everytest`](/docs/server/) a server gives each run a machine. Our plugin `cloud` reaches it, and yours can take its place:
+
+```yaml machines.yml
+everytest:
+  machines: server
+  connection: { plugin: ./tools/our-way.mjs }
+```
+
+It is a connection like any other. Besides what you write there, its `options` have:
+
+| | |
+|---|---|
+| `server` | The address of the server, such as `https://tests.acme.com` |
+| `run` | The id of the run |
+| `key` | What lets this run in. Keep it out of files, errors and what you print |
+
+List them in `hello` as well. The least work is to start `everytest-cloud`, which is next to `everytest`, and to pass on each line. To do it all yourself, ask the server where the machine is, for each program that is to run there:
+
+```http
+POST /v1/runs/<run>/reach
+Authorization: Bearer <key>
+```
+
+The answer is `{ "is_on": false }` until the machine is on, so ask again half a second later. Then it has `reach`:
+
+```json
+{ "is_on": true, "reach": { "url": "https://…", "headers": { "…": "…" } } }
+```
+
+An error has a status and `{ "error": "…" }`. With a status from 400 to 499, asking again is no use: answer `start` with `invalid` and that text. So do not answer `start` before you have `reach`.
+
+Open a WebSocket to `url` with those `headers`. First send a text, `{ "command": "…" }`. From then on, messages in bytes are the stdin of the program, and its stdout on the way back. The machine also sends texts:
+
+- `{ "said": "…" }` is what the program wrote to its stderr.
+- `{ "ended": { "code": 0 } }` is the last one. Pass on what is in it.
+
+A text comes at least every 5 seconds, also an empty `{}`. If nothing comes for 15 seconds, the machine is gone: send `ended` with `lost`. Close the WebSocket when the session is closed, and the program there ends.
+
+If there is no `reach` although the machine is on, only the server can reach it. Leave those machines to `everytest-cloud`.
+
+To check yours you need no server and no key. Without these three options, `plugin check` stands in for the server, and your own computer for the machine:
+
+```sh
+everytest plugin check ./tools/our-way.mjs
+```

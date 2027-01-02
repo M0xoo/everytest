@@ -49,6 +49,7 @@ Cypress itself is not started. That covers:
 - **Network:** `cy.intercept` with its matchers and answers, `cy.request`, fixtures and `cy.wait`.
 - **Pages:** the clock, stubs and spies, cookies and storage, `cy.session` and `cy.origin`.
 - **Node:** `setupNodeEvents`, `cy.task`, `cy.exec`, files, `cypress.env.json` and `CYPRESS_` variables.
+- **Plugins that print the log:** `log:added` and `log:changed` tell of commands, assertions, page loads, requests and sessions, with their details.
 - **Files of the project:** without a `baseUrl`, `cy.visit('page.html')` opens a file.
 
 More comes with it:
@@ -77,13 +78,12 @@ Each pair ran on one machine, with Ubuntu 24.04 where nothing else is said, in D
 
 ## What does not run yet
 
-- **Component tests:** `everytest check --component` runs those of React 18 and newer and of Vue 3 with the Vite or the webpack 5 that your project has installed, or with a `devServer` function of your own. With Cypress 13 they may also use React 17 or Create React App. Those with Next.js, with an older React or Vue, with Angular or with Svelte are an error. With Vite a test that failed is [carried on](/docs/carry-on/) next to the component that is there; when the component itself changed, or with webpack or a server of your own, it starts over.
+- **Component tests:** `everytest check --component` runs those of React 18 and newer and of Vue 3 with the Vite or the webpack 5 that your project has installed, or with a `devServer` function of your own, and those of Next.js 14 to 16. With Cypress 13 they may also use React 17 or Create React App. Those with an older React, Vue or Next.js, with Angular or with Svelte are an error. With Vite or webpack a test that failed is [carried on](/docs/carry-on/) next to the component that is there; when the component itself changed, or with a server of your own, it starts over.
 - **Browsers:** only Chrome and Chromium. Edge, Firefox and WebKit are an error.
 - **`cy.prompt`:** an error with its line. In Cypress it needs a [Cypress Cloud account](https://docs.cypress.io/cloud/features/cypress-ai-features).
 - **Reporters that come with Cypress:** of `dot`, `json`, `junit` and the like in the config nothing is used. EveryTest prints its own list, and `--reporter junit` writes its own file. See [what there is](/docs/reports/). A reporter of your project or from npm runs as it is.
 - **Cypress Cloud:** nothing is recorded there. A run with `--record`, `--key`, `--parallel`, `--group`, `--tag`, `--ci-build-id` or `--auto-cancel-after-failures` goes on and says so. `--shard 1/4` gives each machine a part.
 - **Other options:** `--port` and `--runner-ui` do nothing, and the run says so. `--no-exit` is an error.
-- **Plugins that print the log:** `log:added` and `log:changed` tell of commands and assertions, but not of page loads, of the page's own requests or of what is inside `cy.session`.
 - **Carrying on:** a test starts over when one of its callbacks changes the page itself, or when it is inside `cy.origin`.
 
 ## Go further

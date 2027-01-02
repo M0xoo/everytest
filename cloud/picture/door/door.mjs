@@ -5,6 +5,7 @@
 // The hooks of the machine are on a port of their own, for which nobody gets a token.
 import { execFileSync, spawn } from 'node:child_process';
 import { createServer } from 'node:http';
+import { constants } from 'node:os';
 import { WebSocketServer } from 'ws';
 
 const DOOR = 8080;
@@ -36,7 +37,7 @@ function closeNetwork() {
 /** A real test on a machine that AWS starts to try the picture: what it reads is loaded early from then on. */
 let tried;
 function tryPicture() {
-  const env = { PATH: `/opt/everytest:${process.env.PATH}`, HOME: TESTER.cwd };
+  const env = { PATH: process.env.PATH, HOME: TESTER.cwd };
   const test = spawn('everytest', ['check', '--no-session', '--timeout', '120000'], { ...TESTER, cwd: '/home/tester/first', env });
   test.on('close', (code) => (tried = code === 0 ? 200 : 500));
   return 503;
@@ -72,7 +73,7 @@ sockets.on('connection', (socket) => {
   socket.on('close', () => clearInterval(pulse));
   socket.once('message', (first) => {
     const { command } = JSON.parse(first);
-    const env = { PATH: `/opt/everytest:${process.env.PATH}`, HOME: TESTER.cwd, LANG: 'C.UTF-8', SHELL: '/bin/bash' };
+    const env = { PATH: process.env.PATH, HOME: TESTER.cwd, LANG: 'C.UTF-8', SHELL: '/bin/bash' };
     const program = spawn('/bin/sh', ['-c', command], { ...TESTER, env, detached: true });
     const tell = (message) => socket.send(JSON.stringify(message));
     program.on('error', (error) => tell({ ended: { lost: error.message } }));
@@ -82,8 +83,8 @@ sockets.on('connection', (socket) => {
       socket.send(data, () => socket.bufferedAmount < ROOM && program.stdout.resume());
       if (socket.bufferedAmount >= ROOM) program.stdout.pause();
     });
-    program.on('close', (code) => {
-      tell({ ended: { code } });
+    program.on('close', (code, signal) => {
+      tell({ ended: { code: code ?? 128 + constants.signals[signal] } });
       socket.close();
     });
     socket.on('message', (data) => {

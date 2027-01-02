@@ -2,7 +2,7 @@
 import { type ChildProcess, execFileSync, spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync } from 'node:fs';
-import { dirname, join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import { expect, freePort, Project, test as base } from '../project';
 
 const sha256 = (bytes: Buffer) => createHash('sha256').update(bytes).digest('hex');
@@ -17,8 +17,8 @@ class Shop extends Project {
     const programs: Record<string, { sha256: string }> = {};
     for (const given of names) {
       const program = join(__dirname, 'programs', given);
-      const name = given.replace(/\.go$/, '');
-      if (name === given) cpSync(program, this.at(`tools/${name}`));
+      const name = basename(given).replace(/\.go$/, '');
+      if (!given.endsWith('.go')) cpSync(program, this.at(`tools/${name}`));
       else execFileSync('go', ['build', '-o', this.at(`tools/${name}`), program], { env: { ...process.env, GOTOOLCHAIN: 'local', GO111MODULE: 'off' } });
       programs[`./tools/${name}`] = { sha256: sha256(readFileSync(this.at(`tools/${name}`))) };
     }
@@ -206,6 +206,48 @@ sign-in:
   }
 });
 
+test('another way leads to the machine of a server', async ({ shop, request }) => {
+  test.setTimeout(120_000);
+  shop.take('sign-in.rb', 'way.py', '../../server/machines.mjs');
+  cpSync(join(dirname(process.env.EVERYTEST_UNDER_TEST!), 'everytest-storage'), shop.at('bin/everytest-storage'));
+  const keys = { SIGN_IN_KEY: 'key-of-the-page' };
+  const [port, page] = [await freePort(), await freePort()];
+  const address = `http://127.0.0.1:${port}`;
+  const machines = mkdtempSync('/tmp/em-');
+  shop.write({
+    'server.yml': `listen: 127.0.0.1:${port}
+storage: { plugin: storage, file: everytest.db }
+machines: { plugin: ./tools/machines.mjs, place: ${machines} }
+sign-in:
+  acme: { plugin: ./tools/sign-in.rb, title: Acme, page: "http://127.0.0.1:${page}/?as=ada", key: { secret: SIGN_IN_KEY } }
+`,
+    'project/a.spec.ts': "import { expect, test } from 'everytest';\ntest('is there', () => { console.log(`home ${process.env.HOME}`); });\ntest('fails', () => { expect(1 + 1).toBe(3); });\n",
+    'project/everytest.config.ts': 'export default {};\n',
+    'project/machines.yml': 'everytest:\n  machines: server\n  connection: { plugin: ./tools/way.py }\n',
+    'project/everytest.lock': shop.read('everytest.lock'),
+  });
+  cpSync(shop.at('tools/way.py'), shop.at('project/tools/way.py'));
+  try {
+    await shop.start(['node', join(__dirname, '../server/door.mjs'), machines], /(listening)/);
+    shop.running.push(spawn('ruby', [join(__dirname, 'programs/sign-in-page.rb'), `${page}`], { env: { ...process.env, ...keys }, stdio: 'ignore' }));
+    await shop.start([shop.everytest, 'server'], /listening on (http:\S+)/, keys);
+    const { ask, account } = await enter(shop, request, address);
+    const { key } = await ask('POST', `/accounts/${account}/keys`, { project: 'shop', name: 'here' });
+    const env = { EVERYTEST_SERVER: address, EVERYTEST_KEY: key, STRAIGHT_TRACE: '1' };
+    const { said, exitCode } = await shop.run(['sh', '-c', 'cd project && exec "$0" check --on everytest --no-session', shop.everytest], env);
+    expect(exitCode, said).toBe(1);
+    expect(said).toContain('1 failed, 1 passed');
+    expect(said).toMatch(/home (\/private)?\/tmp\/em-/);
+    // What it says itself: nothing else could have gone there.
+    expect(said).toMatch(/straight: session 1 of run \S+ connected to 127\.0\.0\.1:/);
+    expect(said).not.toContain(key);
+  } finally {
+    while (shop.running.length) await shop.end();
+    for (const name of readdirSync(machines)) if (name.endsWith('.home')) rmSync(readFileSync(join(machines, name), 'utf8'), { recursive: true, force: true });
+    rmSync(machines, { recursive: true, force: true });
+  }
+});
+
 test('tests run on another machine, and what they leave comes back', async ({ shop }) => {
   shop.take('connection.py');
   const port = await freePort();
@@ -275,6 +317,72 @@ test('holds', () => {});
   expect(page).toMatch(/data:image\/(png|jpeg);base64,/);
   for (const title of ['pays', 'comes later', 'is left out', 'is known to fail', 'holds']) expect(page).toContain(title);
   for (const outcome of ['1 failed', '1 passed at a later try', '1 skipped', '1 failed as expected', '1 passed']) expect(page).toContain(outcome);
+});
+
+test('a sandbox of macOS keeps its setup, and lets no test look outside', async ({ shop }) => {
+  test.skip(process.platform !== 'darwin', 'sandbox-exec is a program of macOS');
+  shop.take('seatbelt.py');
+  // Not in the project, whose files are copied into each machine.
+  const machines = `${shop.directory}-machines`;
+  shop.write({
+    'everytest.yml': `sandbox:
+  machine: { plugin: ./tools/seatbelt.py, folder: ${machines} }
+  setup:
+    run: echo done >> "$HOME/setups"
+    when: [everytest.yml]
+`,
+    'a.spec.ts': `import { expect, test } from 'everytest';
+test('inside', async ({ terminal }) => {
+  await terminal.run('wc -l < "$HOME/setups"');
+  await expect(terminal.getByText('1')).toBeVisible();
+});
+test('outside', async ({ terminal }) => {
+  await terminal.run('cat ${shop.at('everytest.lock')}');
+  await expect(terminal).toHaveExitCode(0, { timeout: 300 });
+});
+`,
+  });
+  for (const setups of [1, 0]) {
+    const { said, exitCode } = await shop.tests();
+    expect(said.match(/Set up in /g) ?? []).toHaveLength(setups);
+    expect(said).toContain('1 failed, 1 passed');
+    expect(said).toContain('everytest.lock: Operation not permitted');
+    expect(exitCode).toBe(1);
+  }
+  rmSync(machines, { recursive: true });
+});
+
+test('another browser takes the place of chromium', async ({ shop }) => {
+  rmSync(shop.at('bin/everytest-chromium'));
+  cpSync(join(__dirname, 'programs/browser'), shop.at('tools/browser'), { recursive: true });
+  const files = readdirSync(shop.at('tools/browser')).map((name) => JSON.stringify([name, sha256(readFileSync(shop.at(`tools/browser/${name}`)))]));
+  shop.write({
+    'everytest.lock': JSON.stringify({ programs: { './tools/browser': { sha256: sha256(Buffer.from(files.sort().join('\n'))) } } }),
+    'everytest.config.ts': "export default { plugins: { chromium: './tools/browser' } };\n",
+    'shop.spec.ts': `import { expect, test } from 'everytest';
+test.beforeEach(async ({ page }) => {
+  await page.goto('data:text/html,<title>Shop</title><label>Name <input></label><button onclick="o.textContent = \\'Hello \\' + document.querySelector(\\'input\\').value">Greet</button><output id=o></output>');
+  await page.getByLabel('Name').fill('Ada');
+  await page.getByRole('button', { name: 'Greet' }).click();
+});
+test('greets Ada', async ({ page }) => {
+  await expect(page.getByRole('status')).toHaveText('Hello Ada');
+  await expect(page).toHaveTitle('Shop');
+  expect(await page.evaluate(() => 1 + 1)).toBe(2);
+});
+test('greets Bob', async ({ page }) => {
+  await expect(page.getByRole('status')).toHaveText('Hello Bob', { timeout: 300 });
+});
+test('mocks', async ({ page }) => {
+  await page.route('**/*', (route) => route.abort());
+});
+`,
+  });
+  const { said, exitCode } = await shop.tests();
+  expect(said).toContain('2 failed, 1 passed');
+  expect(said).toMatch(/Received: +'Hello Ada'/);
+  expect(said).toContain('page.route(): the browser answered `hold_requests`, which the test needs, with: ');
+  expect(exitCode).toBe(1);
 });
 
 test('letters arrive at a mail server that takes the place of mail', async ({ shop }) => {
@@ -425,4 +533,42 @@ test('prints the total', async ({ terminal }) => {
   expect(refused.exitCode, refused.stdout + refused.stderr).toBe(1);
   expect(refused.stdout).toContain('Only files of tests may change');
   expect(shop.read('receipt.py')).toContain('Totl');
+});
+
+test('Studio has a page of a stranger, and a button next to a failed test', async ({ shop }) => {
+  shop.take('quarantine.rb');
+  shop.write({ 'everytest.config.ts': "export default { studio: [{ plugin: './tools/quarantine.rb', file: 'aside.txt' }] };\n" });
+  const env = Object.fromEntries(Object.entries({ ...process.env, ...shop.env, USER: 'ada' }).filter(([, value]) => value !== null)) as NodeJS.ProcessEnv;
+  // As Studio talks to its plugins.
+  const pages = spawn(shop.everytest, ['pages'], { cwd: shop.directory, env, stdio: ['pipe', 'pipe', 'inherit'] });
+  shop.running.push(pages);
+  let said = '';
+  pages.stdout.on('data', (data) => (said += data));
+  const next = async () => {
+    await expect.poll(() => said, { timeout: 20_000 }).toContain('\n');
+    const [line] = said.split('\n', 1);
+    said = said.slice(line.length + 1);
+    return JSON.parse(line);
+  };
+  expect(await next()).toEqual({ plugins: ['./tools/quarantine.rb'] });
+  let id = 0;
+  const ask = async (action: string, params?: object) => {
+    pages.stdin.write(`${JSON.stringify({ id: ++id, plugin: 0, action, params })}\n`);
+    const { id: of, result, error } = await next();
+    expect(of).toBe(id);
+    return error ?? result;
+  };
+  const about = { test: { file: 'checkout.spec.ts', line: 4, titles: ['places an order'], status: 'failed', error: 'no element matches' } };
+  const name = 'checkout.spec.ts › places an order';
+  expect(await ask('start')).toEqual({ pages: { pages: [{ id: 'quarantine', name: 'Quarantine' }] } });
+  expect((await ask('about', about)).blocks).toContainEqual({ block: 'action', id: 'aside', name: 'Put it aside' });
+  const press = { action: 'aside', press: 'p1', about };
+  expect(await ask('act', press)).toEqual({ said: `${name} is put aside` });
+  expect(await ask('act', press)).toEqual({ said: `${name} is put aside` });
+  expect(shop.read('aside.txt').split('\n').slice(1)).toEqual([`${name}\tfailed: no element matches\tada`, '']);
+  const { blocks } = await ask('page', { page: 'quarantine' });
+  expect(blocks).toContainEqual(expect.objectContaining({ block: 'list', rows: [expect.objectContaining({ text: name, more: 'by ada: failed: no element matches' })] }));
+  expect((await ask('about', about)).blocks).toContainEqual({ block: 'action', id: 'back', name: 'Take it back' });
+  expect(await ask('act', { action: 'back', press: 'p2', about })).toEqual({ said: `${name} is taken back` });
+  expect(shop.read('aside.txt')).not.toContain(name);
 });

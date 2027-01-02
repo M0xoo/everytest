@@ -10,7 +10,7 @@ use std::{
 };
 
 use everytest_engine::{Error, Result, trust::settings};
-use reqwest::{Client, Method, RequestBuilder};
+use reqwest::{Client, Method, RequestBuilder, StatusCode};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use tokio::{
     io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
@@ -22,7 +22,9 @@ use url::Url;
 
 use crate::{
     api::{ABOUT, About, Allow, Claim, Linked, OWNER, Refusal, Repository, SIGN_IN, TOKENS, Token},
-    config::is_safe,
+    checkup::reason,
+    config::{client, is_safe},
+    jobs::is_repository,
     secret::{hash, random},
     versions::{AGENT, Versions},
 };
@@ -41,6 +43,13 @@ struct Entry {
     token: String,
 }
 
+impl Known {
+    /// The token for the server at this address.
+    pub fn take(mut self, address: &str) -> Option<String> {
+        self.0.remove(address).map(|entry| entry.token)
+    }
+}
+
 pub struct Server {
     pub http: Client,
     pub address: String,
@@ -55,7 +64,7 @@ impl Server {
             return Err(wrong("has to begin with https://, as your token is sent there"));
         }
         // A token does not follow to another address.
-        let http = Client::builder().user_agent(AGENT).timeout(PATIENCE).redirect(reqwest::redirect::Policy::none()).build();
+        let http = client(&url).user_agent(AGENT).timeout(PATIENCE).build();
         let http = http.map_err(|error| Error::Setup(error.to_string()))?;
         Ok(Self { http, address: url.as_str().trim_end_matches('/').to_owned(), versions: Versions::default() })
     }
@@ -65,12 +74,14 @@ impl Server {
     }
 
     async fn ask<T: DeserializeOwned>(&self, request: RequestBuilder) -> Result<T> {
+        let answer = self.bytes(request).await;
+        answer.and_then(|body| self.read(&body)).map_err(|refused| Error::Setup(refused.said))
+    }
+
+    pub async fn bytes(&self, request: RequestBuilder) -> std::result::Result<Vec<u8>, Refused> {
         let failed = |error: reqwest::Error| {
-            let mut reason: &dyn std::error::Error = &error;
-            while let Some(source) = reason.source() {
-                reason = source;
-            }
-            Error::Setup(format!("cannot reach {}: {reason}", self.address))
+            let said = format!("cannot reach {}: {}", self.address, reason(&error.without_url()));
+            Refused { status: None, said }
         };
         let answer = request.send().await.map_err(failed)?;
         let status = answer.status();
@@ -79,10 +90,31 @@ impl Server {
         if !status.is_success() {
             let refusal =
                 serde_json::from_slice(&body).map_or_else(|_| format!("it answered {status}"), |refusal: Refusal| refusal.error);
-            return Err(Error::Setup(format!("{}: {refusal}{hint}", self.address)));
+            return Err(Refused { status: Some(status), said: format!("{}: {refusal}{hint}", self.address) });
         }
-        let odd = |error| Error::Setup(format!("{} does not answer like a server of EveryTest: {error}", self.address));
-        serde_json::from_slice(&body).map_err(odd)
+        Ok(body.to_vec())
+    }
+
+    pub fn read<T: DeserializeOwned>(&self, body: &[u8]) -> std::result::Result<T, Refused> {
+        serde_json::from_slice(body).map_err(|error| {
+            let said = format!("{} does not answer like a server of EveryTest: {error}", self.address);
+            Refused { status: Some(StatusCode::OK), said }
+        })
+    }
+}
+
+/// Why there is no good answer.
+pub struct Refused {
+    /// Missing if nobody answered.
+    pub status: Option<StatusCode>,
+    /// For people to read.
+    pub said: String,
+}
+
+impl Refused {
+    /// Whether it may go well when it is asked again.
+    pub fn may_pass(&self) -> bool {
+        self.status.is_none_or(|status| status.is_server_error() || status == StatusCode::TOO_MANY_REQUESTS)
     }
 }
 
@@ -169,48 +201,8 @@ pub async fn logout(server: Option<&str>) -> Result<()> {
     Ok(())
 }
 
-/// Prints what became of the run whose page has this address.
-pub async fn show(address: &str) -> Result<()> {
-    let no_page = || Error::Setup(format!("{address} is not the address of a run, such as https://tests.acme.com/runs/r_…"));
-    // The link to one of its tests has more behind it.
-    let page = address.split(['?', '#']).next().unwrap_or_default();
-    let (place, id) = page.trim_end_matches('/').rsplit_once("/runs/").ok_or_else(no_page)?;
-    if id.is_empty() || !id.bytes().all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-')) {
-        return Err(no_page());
-    }
-    let server = Server::at(place)?;
-    // A key only goes to the server that it is for, whoever wrote the address.
-    let variable = |name| std::env::var(name).ok().filter(|value: &String| !value.is_empty());
-    let named = variable("EVERYTEST_SERVER").and_then(|named| Server::at(&named).ok());
-    let key = variable("EVERYTEST_KEY").filter(|_| named.is_some_and(|named| named.address == server.address));
-    let token = || read(&file().ok()?).ok()?.0.remove(&server.address).map(|entry| entry.token);
-    let is_key = key.is_some();
-    let proof = key.or_else(token).ok_or_else(|| {
-        let how = "`everytest login --server`, or EVERYTEST_SERVER and EVERYTEST_KEY with a key of its project";
-        Error::Setup(format!("nothing here opens {}: use {how}", server.address))
-    })?;
-    let request = server.request(Method::GET, &format!("/v1/runs/{id}/text")).bearer_auth(proof);
-    let failed = |error: reqwest::Error| Error::Setup(format!("{} cannot be reached: {error}", server.address));
-    let answer = request.send().await.map_err(failed)?;
-    let hint = server.versions.hear(&server.address, &answer);
-    if !answer.status().is_success() {
-        let status = answer.status();
-        let said = answer.bytes().await.unwrap_or_default();
-        let refusal = serde_json::from_slice(&said).map_or_else(|_| format!("it answered {status}"), |Refusal { error }| error);
-        // The server does not say that there is one, to whoever may not see it.
-        let whose = if is_key && status == reqwest::StatusCode::NOT_FOUND {
-            ". A key only opens the runs of its own project"
-        } else {
-            ""
-        };
-        return Err(Error::Setup(format!("{}: {refusal}{whose}{hint}", server.address)));
-    }
-    print!("{}", answer.text().await.map_err(failed)?);
-    Ok(())
-}
-
-/// Lets the CI jobs of a repository send runs to the account `to`, or to the only one that this user has.
-pub async fn allow(server: Option<&str>, repository: String, to: Option<String>, way: Option<String>) -> Result<()> {
+/// The server, what this user shows there, and the account `to`, or the only one that this user has.
+async fn account(server: Option<&str>, to: Option<String>) -> Result<(Server, String, String)> {
     #[derive(Deserialize)]
     struct Me {
         accounts: Vec<One>,
@@ -222,12 +214,13 @@ pub async fn allow(server: Option<&str>, repository: String, to: Option<String>,
     let known = read(&file()?)?;
     let server = Server::at(&chosen(server, &known)?)?;
     let entry = known.0.get(&server.address);
-    let token =
-        &entry.ok_or_else(|| Error::Setup(format!("you are not signed in to {}. Run `everytest login`", server.address)))?.token;
+    let entry =
+        entry.ok_or_else(|| Error::Setup(format!("you are not signed in to {}. Run `everytest login`", server.address)))?;
+    let token = entry.token.clone();
     let to = match to {
         Some(to) => to,
         None => {
-            let me: Me = server.ask(server.request(Method::GET, "/v1/me").bearer_auth(token)).await?;
+            let me: Me = server.ask(server.request(Method::GET, "/v1/me").bearer_auth(&token)).await?;
             match me.accounts.as_slice() {
                 [only] => only.id.clone(),
                 several => {
@@ -237,6 +230,12 @@ pub async fn allow(server: Option<&str>, repository: String, to: Option<String>,
             }
         }
     };
+    Ok((server, token, to))
+}
+
+/// Lets the CI jobs of a repository send runs to an account.
+pub async fn allow(server: Option<&str>, repository: String, to: Option<String>, way: Option<String>) -> Result<()> {
+    let (server, token, to) = account(server, to).await?;
     let allow = serde_json::to_vec(&Allow { name: repository, way }).map_err(|error| Error::Setup(error.to_string()))?;
     let request = server.request(Method::POST, &format!("/v1/accounts/{to}/repositories"));
     let request = request.bearer_auth(token).header("content-type", "application/json").body(allow);
@@ -244,6 +243,35 @@ pub async fn allow(server: Option<&str>, repository: String, to: Option<String>,
     println!("  CI jobs of {name} on {way} can send runs to {to}");
     if until.is_some() {
         println!("  The first one has to come within 7 days, or you allow it again");
+    }
+    Ok(())
+}
+
+/// Takes that back.
+pub async fn disallow(server: Option<&str>, repository: &str, to: Option<String>) -> Result<()> {
+    let (server, token, to) = account(server, to).await?;
+    if !is_repository(repository) {
+        return Err(Error::Setup(format!("{repository:?} is no repository, such as acme/shop")));
+    }
+    let request = server.request(Method::DELETE, &format!("/v1/accounts/{to}/repositories/{repository}"));
+    // A server from before January 2027 does not say where.
+    let ways = server.ask::<Option<Vec<String>>>(request.bearer_auth(token)).await?.unwrap_or_default();
+    let on = if ways.is_empty() { String::new() } else { format!(" on {}", ways.join(" and ")) };
+    println!("  CI jobs of {repository}{on} can not send runs to {to} any more");
+    Ok(())
+}
+
+/// Shows the repositories whose jobs get in.
+pub async fn allowed(server: Option<&str>, to: Option<String>) -> Result<()> {
+    let (server, token, to) = account(server, to).await?;
+    let request = server.request(Method::GET, &format!("/v1/accounts/{to}/repositories"));
+    let all: Vec<Repository> = server.ask(request.bearer_auth(token)).await?;
+    if all.is_empty() {
+        println!("  {to} allows no repository");
+    }
+    for Repository { name, way, by, until, .. } in all {
+        let waits = if until.is_some() { ", no job of it came yet" } else { "" };
+        println!("  {name} on {way}, allowed by {by}{waits}");
     }
     Ok(())
 }

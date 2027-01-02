@@ -14,7 +14,7 @@ export const test = base.extend<{ visit: (name: string, path: string, options?: 
       const page = await context.newPage();
       page.on('pageerror', (error: Error) => problems.push(`${name}: ${error.message}`));
       await page.goto(`${server.address}/sign-in?page=${encodeURIComponent(path)}`);
-      await page.getByRole('link', { name: 'Go on with The stand-in' }).click();
+      await page.getByRole('link', { name: /^Go on with / }).click();
       await page.waitForURL(server.address + path);
       return page;
     });
@@ -42,5 +42,7 @@ export async function makeKey(page, name: string): Promise<string> {
   await page.getByLabel('New key').fill(name);
   await page.getByRole('button', { name: 'Make the key' }).click();
   await expect(page.locator('.made')).toContainText(`This is the key ${name}. Copy it now, it is shown once.`);
+  // The list comes after it.
+  await expect(page.getByRole('button', { name: `Withdraw ${name}`, exact: true })).toBeVisible();
   return (await page.locator('.made code').textContent())!;
 }

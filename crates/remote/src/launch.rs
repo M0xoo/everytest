@@ -25,6 +25,8 @@ use crate::{
     wire::{GREETING, Hello, WANTS},
 };
 
+/// Where a machine made for tests has releases of EveryTest, each in a folder with the name of its version.
+const READY: &str = "/opt/everytest";
 /// How long a machine may take to say its first word, and to take the next piece.
 const PATIENCE: Duration = Duration::from_secs(30);
 /// How long it waits before it shows what the connection says.
@@ -42,13 +44,14 @@ pub struct Agent {
 /// Starts the agent of this very version over there. `say` tells what takes long.
 pub async fn launch(way: &Way, name: &str, is_windows: bool, act: Act, say: &(dyn Fn(String) + Sync)) -> Attempt<Agent> {
     let build = build()?;
-    let mut scripts = [for_unix(&build, act.name()), for_windows(&build, act.name())];
+    let ready = option_env!("EVERYTEST_RELEASE").map(|version| format!("{READY}/{version}"));
+    let mut scripts = [for_unix(&build, ready.as_deref(), act.name()), for_windows(&build, act.name())];
     if is_windows {
         scripts.reverse();
     }
     let mut problem = String::new();
     for script in &scripts {
-        match attempt(way, script, name, say).await? {
+        match attempt(way, script, act, name, say).await? {
             Ok(agent) => return Ok(agent),
             Err(said) => {
                 let is_other_shell =
@@ -70,6 +73,7 @@ pub async fn launch(way: &Way, name: &str, is_windows: bool, act: Act, say: &(dy
 async fn attempt(
     way: &Way,
     script: &str,
+    act: Act,
     name: &str,
     say: &(dyn Fn(String) + Sync),
 ) -> Attempt<std::result::Result<Agent, String>> {
@@ -79,7 +83,7 @@ async fn attempt(
     };
     let told = Told::default();
     let mut patience = Patience { name, say, told: told.clone(), deadline: Instant::now() + PATIENCE, has_said: false };
-    let started = patience.wait(way.start(script, told)).await;
+    let started = patience.wait(way.start(script, act.name(), told)).await;
     let mut stream = started.ok_or_else(|| silent(patience.told.text()))??;
     let mut reader = BufReader::with_capacity(PIECE, std::mem::replace(&mut stream.reader, Box::new(tokio::io::empty())));
     let mut other = String::new();
@@ -179,10 +183,13 @@ fn said(told: &Told, other: &str) -> String {
 
 /// What sh, or whatever other shell takes this, does over there. Shells differ in what a single quote or two backslashes in it
 /// mean, so it has neither. The user's own shell starts the agent, as that knows where Node and other programs are.
-fn for_unix(build: &str, act: &str) -> String {
+/// If `ready` is there, this version is, and nothing has to be sent.
+fn for_unix(build: &str, ready: Option<&str>, act: &str) -> String {
+    let ready = ready.map(|ready| format!("if [ -x \"{ready}/everytest\" ]; then b=\"{ready}\"; fi; ")).unwrap_or_default();
     format!(
         "sh -c '\
          c=\"${{XDG_CACHE_HOME:-$HOME/.cache}}/everytest/builds\"; b=\"$c/{build}\"; \
+         {ready}\
          if [ ! -x \"$b/everytest\" ]; then \
          echo; echo {WANTS}$(uname -s) $(uname -m); read n || exit 1; \
          mkdir -p \"$b.$$\" && head -c $n | tar xzf - -C \"$b.$$\" || {{ rm -rf \"$b.$$\"; exit 1; }}; \
@@ -315,6 +322,28 @@ fn pack(programs: &[PathBuf]) -> io::Result<Vec<u8>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn nothing_is_sent_to_a_machine_that_has_this_release() {
+        use std::os::unix::fs::PermissionsExt;
+        let base = env::temp_dir().join(format!("everytest-ready-{}", std::process::id()));
+        let ready = base.join("1.2.3");
+        fs::create_dir_all(&ready).unwrap();
+        let start = || {
+            let script = for_unix("a-build", ready.to_str(), "serve");
+            let mut shell = std::process::Command::new("sh");
+            shell.args(["-c", &script]).env("HOME", &base).env("SHELL", "/bin/sh").env_remove("XDG_CACHE_HOME");
+            String::from_utf8(shell.stdin(std::process::Stdio::null()).output().unwrap().stdout).unwrap()
+        };
+        assert!(start().contains(WANTS));
+        let program = ready.join("everytest");
+        fs::write(&program, "#!/bin/sh\necho it runs $*\n").unwrap();
+        fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).unwrap();
+        let said = start();
+        fs::remove_dir_all(&base).unwrap();
+        assert_eq!(said, "it runs agent serve\n");
+    }
 
     #[tokio::test(start_paused = true)]
     async fn waits_as_long_as_the_connection_says_something_new() {

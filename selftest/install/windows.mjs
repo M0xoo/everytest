@@ -1,7 +1,7 @@
 // install.ps1 and the npm package on Windows, from what target/dist has: `node --test selftest/install/windows.mjs`.
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, before, test } from 'node:test';
@@ -169,6 +169,37 @@ test('goes away with what the guide says, also while a session of another folder
   for (const folder of ['.everytest', '.cache/everytest']) assert.equal(existsSync(join(path, folder)), false, all);
 });
 
+for (const shell of ['powershell', 'pwsh']) {
+  // Nobody knows releases.test, and our server answers for any host, as a proxy does.
+  const afar = { EVERYTEST_DOWNLOADS: 'http://releases.test' };
+
+  test(`${shell} downloads through the proxy of a company`, () => {
+    const { install } = user();
+    const known = { EVERYTEST_DOWNLOADS: 'http://closed.test', HTTP_PROXY: server.replace('://', '://ada:p%40ss@') };
+    for (const env of [{ HTTP_PROXY: server }, { HTTP_PROXY: server.replace('http://', '') }, known]) {
+      const { all, status } = install({ ...afar, ...env }, shell);
+      assert.equal(status, 0, all);
+      assert.match(all, /Installed everytest \d/);
+    }
+  });
+
+  test(`${shell} leaves the proxy out where NO_PROXY says so`, () => {
+    const { all, status } = user().install({ ...afar, HTTP_PROXY: server, NO_PROXY: 'acme.com,.test' }, shell);
+    assert.match(all.replace(/\s+/g, ' '), /not installed: cannot download/);
+    assert.equal(status, 1);
+  });
+
+  test(`${shell} installs from a folder`, () => {
+    const { path, install } = user();
+    cpSync(join(import.meta.dirname, '../../target/dist'), join(path, 'releases/download/preview'), { recursive: true });
+    const { all, status } = install({ EVERYTEST_DOWNLOADS: join(path, 'releases') }, shell);
+    assert.equal(status, 0, all);
+    assert.match(all, /Installed everytest \d/);
+    const nowhere = install({ EVERYTEST_DOWNLOADS: join(path, 'nowhere') }, shell);
+    assert.match(nowhere.all.replace(/\s+/g, ' '), /not installed: cannot copy/);
+  });
+}
+
 test('says what is wrong', () => {
   const { install, run } = user();
   const nowhere = install({ EVERYTEST_DOWNLOADS: `${server}/nowhere` });
@@ -192,6 +223,22 @@ test('puts it on the PATH once, and keeps what is there', { skip: !process.env.C
   // On the PATH of one terminal, others do not find it yet.
   run(`${mine}; $env:Path = '${bin.replaceAll('/', '\\')};' + $env:Path; irm ${server}/install.ps1 | iex`, { EVERYTEST_NO_MODIFY_PATH: '' });
   assert.equal(run(read).stdout.trim(), all);
+});
+
+test('installs Studio too if asked, in the Start menu', { skip: !process.env.CI && 'only where the computer is thrown away' }, () => {
+  const { bin, install, run } = user();
+  assert.doesNotMatch(install().all, /Studio/);
+  for (let time = 0; time < 2; time++) {
+    const { all, status } = install({ EVERYTEST_STUDIO: '1' });
+    assert.equal(status, 0, all);
+    assert.match(all, /Downloading everytest-studio-windows-/);
+    assert.match(all, /with the plugins (?!.*studio)/);
+    assert.match(all, /Installed EveryTest Studio, which is in the Start menu/);
+  }
+  assert.ok(existsSync(join(bin, 'everytest-studio.exe')));
+  const entry = `Join-Path ([Environment]::GetFolderPath('Programs')) 'EveryTest Studio.lnk'`;
+  const target = run(`(New-Object -ComObject WScript.Shell).CreateShortcut((${entry})).TargetPath; Remove-Item (${entry})`);
+  assert.equal(target.stdout.trim().toLowerCase(), join(bin, 'everytest-studio.exe').toLowerCase());
 });
 
 test('npx everytest check, with nothing installed', () => {

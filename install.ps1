@@ -6,10 +6,13 @@
 #
 #   EVERYTEST_VERSION         what to install: a version such as 0.1.0, `latest`, or `preview`, which is what you get if not set
 #   EVERYTEST_INSTALL         where to: the programs go into its folder `bin`; .everytest in your user folder if not set
+#   EVERYTEST_STUDIO          set to 1 to install the app EveryTest Studio too; run it again so to update both
 #   EVERYTEST_NO_MODIFY_PATH  set to 1 to leave your PATH alone
-#   EVERYTEST_DOWNLOADS       where the releases are, for a copy of your own
+#   EVERYTEST_DOWNLOADS       where the releases are, for a copy of your own: an address, or a folder
+#   HTTPS_PROXY, NO_PROXY     the proxy of your company, and what does not need it
 #
-# To uninstall: delete .everytest in your user folder, and take its `bin` out of your PATH.
+# To uninstall: delete .everytest in your user folder, and take its `bin` out of your PATH. Studio is also in the Start menu:
+# right-click it there, open its location and delete it.
 
 function Install-EveryTest {
   $ErrorActionPreference = 'Stop'
@@ -17,13 +20,46 @@ function Install-EveryTest {
   $ProgressPreference = 'SilentlyContinue'
   function fail($why) { throw "everytest was not installed: $why" }
 
+  # PowerShell 7 reads these variables itself, Windows PowerShell does not.
+  function proxy_for([uri]$url) {
+    $proxy = [Environment]::GetEnvironmentVariable("$($url.Scheme)_PROXY")
+    if (-not $proxy -or $url.IsLoopback -or $PSVersionTable.PSVersion.Major -ge 6) { return @{} }
+    foreach ($name in "$env:NO_PROXY" -split ',') {
+      $name = $name.Trim()
+      if ($name -eq '*' -or ($name -and ".$($url.Host)" -like "*.$($name.TrimStart('*.'))")) { return @{} }
+    }
+    if ($proxy -notmatch '://') { $proxy = "http://$proxy" }
+    $user, $password = ([uri]$proxy).UserInfo -split ':', 2 | ForEach-Object { [uri]::UnescapeDataString($_) }
+    if (-not $user) { return @{ Proxy = $proxy } }
+    $secret = New-Object Security.SecureString
+    "$password".ToCharArray() | ForEach-Object { $secret.AppendChar($_) }
+    @{ Proxy = $proxy; ProxyCredential = New-Object Management.Automation.PSCredential $user, $secret }
+  }
+
   function download($url, $file) {
+    if ($url -notmatch '^https?://') {
+      try { return Copy-Item $url $file } catch { fail "cannot copy ${url}: $($_.Exception.Message)" }
+    }
+    $proxy = proxy_for $url
     foreach ($left in 2, 1, 0) {
-      try { return Invoke-WebRequest -UseBasicParsing -Uri $url -OutFile $file } catch {
+      try { return Invoke-WebRequest -UseBasicParsing -Uri $url -OutFile $file @proxy } catch {
         if (-not $left) { fail "cannot download ${url}: $($_.Exception.Message)" }
         Start-Sleep -Seconds 1
       }
     }
+  }
+
+  # Downloads an archive, and unpacks it if it is what SHA256SUMS says.
+  function fetch($archive) {
+    Write-Host "Downloading $archive from $from"
+    download "$from/$archive.tar.gz" "$draft\$archive.tar.gz"
+    $line = Get-Content "$draft\SHA256SUMS" | Where-Object { ($_ -split '\s+')[1] -eq "$archive.tar.gz" }
+    if (-not $line) { fail "$from/SHA256SUMS does not list $archive.tar.gz" }
+    if ((Get-FileHash -Algorithm SHA256 "$draft\$archive.tar.gz").Hash -ne ($line -split '\s+')[0]) {
+      fail "the download of $archive.tar.gz is damaged; try again"
+    }
+    & "$env:SystemRoot\System32\tar.exe" -xzf "$draft\$archive.tar.gz" -C $draft
+    if ($LASTEXITCODE) { fail "cannot unpack $archive.tar.gz" }
   }
 
   # Adds a folder to the PATH of the user, and keeps the variables that are written in it.
@@ -48,6 +84,7 @@ function Install-EveryTest {
     'ARM64' { 'everytest-windows-arm64' }
     default { fail "there is no build for $processor processors yet" }
   }
+  $studio = if ($env:EVERYTEST_STUDIO -eq '1') { $name -replace '^everytest', 'everytest-studio' }
   $downloads = if ($env:EVERYTEST_DOWNLOADS) { $env:EVERYTEST_DOWNLOADS } else { 'https://github.com/M0xoo/everytest/releases' }
   # Until the release there are only previews. Then this is `latest`.
   $wanted = if ($env:EVERYTEST_VERSION) { $env:EVERYTEST_VERSION } else { 'preview' }
@@ -64,20 +101,13 @@ function Install-EveryTest {
   $draft = Join-Path $bin ".install.$PID"
   try { $null = New-Item -ItemType Directory -Force $draft } catch { fail "cannot write to $bin" }
   try {
-    Write-Host "Downloading $name from $from"
     download "$from/SHA256SUMS" "$draft\SHA256SUMS"
     # Only the newest preview is kept.
     if ($wanted -like '*-preview.*' -and -not (Select-String -Quiet "^# .* commit $($wanted -replace '.*\.') " "$draft\SHA256SUMS")) {
       fail "a newer preview took the place of $wanted; update EveryTest"
     }
-    download "$from/$name.tar.gz" "$draft\$name.tar.gz"
-    $line = Get-Content "$draft\SHA256SUMS" | Where-Object { ($_ -split '\s+')[1] -eq "$name.tar.gz" }
-    if (-not $line) { fail "$from/SHA256SUMS does not list $name.tar.gz" }
-    if ((Get-FileHash -Algorithm SHA256 "$draft\$name.tar.gz").Hash -ne ($line -split '\s+')[0]) {
-      fail "the download of $name.tar.gz is damaged; try again"
-    }
-    & "$env:SystemRoot\System32\tar.exe" -xzf "$draft\$name.tar.gz" -C $draft
-    if ($LASTEXITCODE) { fail "cannot unpack $name.tar.gz" }
+    fetch $name
+    if ($studio) { fetch $studio }
     try { $version = & "$draft\$name\everytest.exe" --version } catch { fail "it does not run on this computer: $($_.Exception.Message)" }
     if ($LASTEXITCODE) { fail 'it does not run on this computer' }
     # A preview says there which commit it is.
@@ -85,7 +115,8 @@ function Install-EveryTest {
 
     # `everytest` comes last: once it is new, so are its plugins. Windows lets a program that runs be moved, but not replaced.
     $null = New-Item -ItemType Directory "$draft\old"
-    foreach ($file in Get-ChildItem "$draft\$name" | Sort-Object { $_.Name -eq 'everytest.exe' }) {
+    $files = @(if ($studio) { Get-Item "$draft\$studio\everytest-studio.exe" }) + @(Get-ChildItem "$draft\$name")
+    foreach ($file in $files | Sort-Object { $_.Name -eq 'everytest.exe' }) {
       $old = Join-Path $bin $file.Name
       try {
         if (Test-Path $old) { Move-Item $old "$draft\old" }
@@ -97,9 +128,15 @@ function Install-EveryTest {
     Get-ChildItem $bin -Force -Filter '.install.*' | Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
   }
 
-  $plugins = Get-ChildItem $bin -Filter 'everytest-*.exe' | ForEach-Object { $_.BaseName -replace '^everytest-' }
+  $plugins = Get-ChildItem $bin -Filter 'everytest-*.exe' | ForEach-Object { $_.BaseName -replace '^everytest-' } | Where-Object { $_ -ne 'studio' }
   Write-Host "Installed $version in $bin, with the plugins $($plugins -join ', ')"
   $about | ForEach-Object { Write-Host $_ }
+  if ($studio) {
+    $entry = (New-Object -ComObject WScript.Shell).CreateShortcut((Join-Path ([Environment]::GetFolderPath('Programs', 'Create')) 'EveryTest Studio.lnk'))
+    $entry.TargetPath = Join-Path $bin 'everytest-studio.exe'
+    $entry.Save()
+    Write-Host 'Installed EveryTest Studio, which is in the Start menu. In a project, everytest check --ui opens it.'
+  }
   $here = ($env:Path -split ';') -contains $bin
   if ($env:EVERYTEST_NO_MODIFY_PATH -eq '1') {
     if (-not $here) { Write-Host "Put this folder on your PATH: $bin" }

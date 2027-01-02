@@ -53,6 +53,12 @@ Most options of `playwright test` are there, with the same names; `everytest che
 - `--reporter=html` writes a page for people, with pictures and videos. For a program, use `json` or `junit`. `blob` is for `playwright merge-reports`.
 - A session stays in the background so that the next run does not start a browser again, and ends by itself after ten minutes. `everytest stop` ends the one of this folder. Leave `everytest stop --all` alone: it ends those of other projects too.
 
+Runs can be on a team's server too. They need `everytest login`, which the user does, or `EVERYTEST_SERVER` and `EVERYTEST_KEY`:
+
+- `everytest show <address>` prints what failed in a run, where and why. Start there when you get the address of a run.
+- `everytest cloud runs acme/shop --json` lists the last runs, and `everytest cloud wait <id>` waits for one. It ends with 0 if the run passed, 1 if it failed, 3 if it was stopped or did not begin, and 4 if nobody can tell.
+- `everytest cloud stop <id>` stops a run for everybody. Ask the user first, unless you started it.
+
 ## Make tests faster
 
 `everytest profile --json` says what the time of the last run went on, without running anything: `slowest_actions` have the line and the reason, `again_and_again` what many tests set up anew, and `findings` what to change, with the evidence and an estimate of the time it saves. Keep a copy of `.everytest/last-run.json` before a change, and `everytest profile --compare <copy>` says what it did.
@@ -113,7 +119,7 @@ test('asks for a name', async ({ terminal }) => {
 - A test can give one step its own time: `click({ timeout: 2000 })`.
 - Files are named `*.spec.ts` or `*.test.ts`.
 - In a project that has `@playwright/test`, web tests keep importing from it. Import from `everytest` for `terminal`, `android`, `ios` and plugins.
-- `everytest` has no type declarations, so `tsc` cannot resolve it. If the project type-checks its tests, leave these files out of that.
+- The npm package has types for `everytest`. Without it, as with a preview, `tsc` cannot resolve the import: leave these files out of the type check.
 - Actions and `expect(...)` checks wait by themselves. Do not add sleeps.
 - `page` is Playwright's `page`. Prefer `getByRole` and `getByLabel` to CSS selectors.
 - See a new test fail once, for the right reason, before you trust it.
@@ -152,7 +158,7 @@ All of them have `first`, `last`, `nth` and `count`, and the opposite of a check
 - Phone apps are named in the options: `androidOptions: { app: 'build/app-debug.apk' }`, `iosOptions: { app: 'build/Shop.app' }`.
 - `await android.outline()` and `await ios.outline()` tell what is on the screen.
 - `androidOptions: { ports: [3000] }` makes a server on this computer `localhost` for the app.
-- A real phone is only used when `serial` names it. Ask the user before you do that.
+- A real phone is only used when `serial` names it, or `udid` for an iPhone. Ask the user before you do that.
 
 Working examples are in `examples/` of the EveryTest repository.
 

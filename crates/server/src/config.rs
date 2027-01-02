@@ -3,15 +3,17 @@
 use std::{
     collections::BTreeMap,
     fs,
+    io::ErrorKind,
     net::SocketAddr,
     path::{Path, PathBuf},
 };
 
 use everytest_engine::{Error, Result};
 use everytest_remote::read_yaml;
+use reqwest::{Client, ClientBuilder, redirect::Policy};
 use serde::Deserialize;
 use serde_json::{Map, Value};
-use url::{Host, Url};
+use url::Url;
 
 use crate::limits::Limits;
 
@@ -19,7 +21,7 @@ use crate::limits::Limits;
 #[serde(rename_all = "kebab-case", deny_unknown_fields)]
 struct File {
     listen: SocketAddr,
-    address: Option<Url>,
+    address: Option<String>,
     #[serde(default = "on")]
     on: String,
     #[serde(default = "keep_runs")]
@@ -30,9 +32,13 @@ struct File {
     sign_in: BTreeMap<String, Chosen>,
     #[serde(default)]
     ci: BTreeMap<String, Chosen>,
+    #[serde(default)]
+    connections: BTreeMap<String, Chosen>,
     machines: Option<Chosen>,
     #[serde(default)]
     limits: Limits,
+    #[serde(default)]
+    private_webhooks: bool,
     #[serde(default)]
     clock: Clock,
 }
@@ -80,8 +86,12 @@ pub struct Config {
     pub files: Option<Chosen>,
     pub sign_in: BTreeMap<String, Chosen>,
     pub ci: BTreeMap<String, Chosen>,
+    /// What tells pull requests of their runs, each with the name in `ci` that it is for.
+    pub connections: BTreeMap<String, (String, Chosen)>,
     pub machines: Option<Chosen>,
     pub limits: Limits,
+    /// Whether webhooks may lead into the network that this server is in.
+    pub private_webhooks: bool,
     pub clock: Clock,
 }
 
@@ -99,8 +109,10 @@ impl Config {
 }
 
 pub fn read(file: &Path) -> Result<Config> {
-    let text =
-        fs::read_to_string(file).map_err(|source| Error::Io { context: format!("cannot read {}", file.display()), source })?;
+    let text = fs::read_to_string(file).map_err(|source| {
+        let more = if source.kind() == ErrorKind::PermissionDenied { " without sudo in front" } else { "" };
+        Error::Io { context: format!("cannot read {}{more}", file.display()), source }
+    })?;
     let directory = file.parent().filter(|parent| !parent.as_os_str().is_empty()).unwrap_or(Path::new("."));
     let directory = directory
         .canonicalize()
@@ -109,22 +121,51 @@ pub fn read(file: &Path) -> Result<Config> {
 }
 
 fn parse(text: &str, directory: PathBuf) -> std::result::Result<Config, String> {
-    let File { listen, address, on, keep_runs, storage, files, sign_in, ci, machines, limits, clock } =
-        serde_json::from_value(read_yaml(text)?).map_err(|error| format!(": {error}"))?;
+    let File {
+        listen,
+        address,
+        on,
+        keep_runs,
+        storage,
+        files,
+        sign_in,
+        ci,
+        connections,
+        machines,
+        limits,
+        private_webhooks,
+        clock,
+    } = serde_json::from_value(read_yaml(text)?).map_err(|error| format!(": {error}"))?;
     if let Some(odd) = sign_in
         .keys()
         .chain(ci.keys())
+        .chain(connections.keys())
         .find(|name| !name.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-'))
     {
         return Err(format!(": the name {odd:?} can only have small letters, digits and -"));
     }
-    if let Some(address) = &address
-        && !is_safe(address)
-    {
-        return Err(": `address` has to begin with https://, as people send their tokens there".into());
+    let mut told = BTreeMap::new();
+    for (name, mut chosen) in connections {
+        let of = match chosen.options.remove("ci") {
+            Some(Value::String(of)) => of,
+            Some(_) => return Err(format!(": `ci` of the connection {name} has to be a name below `ci`")),
+            None => name.clone(),
+        };
+        if !ci.contains_key(&of) {
+            return Err(format!(
+                ": the connection {name} needs {of} below `ci`, as only its jobs prove which repository they are of"
+            ));
+        }
+        told.insert(name, (of, chosen));
     }
+    let wrong = || ": `address` has to begin with https://, as people send their tokens there".to_owned();
+    let address = match address {
+        Some(text) => Some(Url::parse(&text).ok().filter(|url| url.has_host() && is_safe(url)).ok_or_else(wrong)?),
+        None => None,
+    };
     let none = [
         ("longest", limits.longest == 0),
+        ("requests", limits.requests == 0),
         ("keep-runs", keep_runs == 0),
         ("runs", limits.runs == Some(0)),
         ("machines", limits.machines == Some(0)),
@@ -137,7 +178,22 @@ fn parse(text: &str, directory: PathBuf) -> std::result::Result<Config, String> 
     {
         return Err(": `tell` has to begin with https://".into());
     }
-    Ok(Config { directory, listen, address, on, keep_runs, storage, files, sign_in, ci, machines, limits, clock })
+    Ok(Config {
+        directory,
+        listen,
+        address,
+        on,
+        keep_runs,
+        storage,
+        files,
+        sign_in,
+        ci,
+        connections: told,
+        machines,
+        limits,
+        private_webhooks,
+        clock,
+    })
 }
 
 /// Whether nobody on the way can read what is sent there.
@@ -145,14 +201,15 @@ pub fn is_safe(address: &Url) -> bool {
     address.scheme() == "https" || (address.scheme() == "http" && is_here(address))
 }
 
+/// What asks `address`. On this computer it does not go through a proxy.
+pub fn client(address: &Url) -> ClientBuilder {
+    let client = Client::builder().redirect(Policy::none());
+    if is_here(address) { client.no_proxy() } else { client }
+}
+
 /// Whether it leads to this computer.
-fn is_here(address: &Url) -> bool {
-    match address.host() {
-        Some(Host::Domain(name)) => name == "localhost",
-        Some(Host::Ipv4(ip)) => ip.is_loopback(),
-        Some(Host::Ipv6(ip)) => ip.is_loopback(),
-        None => false,
-    }
+pub fn is_here(address: &Url) -> bool {
+    address.host_str().is_some_and(everytest_protocol::is_here)
 }
 
 #[cfg(test)]
@@ -179,13 +236,15 @@ sign-in:
     fn says_what_is_wrong() {
         let problem = |text: String| parse(&text, PathBuf::new()).err().unwrap();
         assert!(problem(TEXT.replace("https:", "http:")).contains("https://"));
+        assert!(problem(TEXT.replace("https://", "")).contains("has to begin with https://"));
         assert!(problem(TEXT.replace("listen", "listn")).contains("listn"));
         assert!(problem(format!("{TEXT}limits: {{ minuts: 3 }}")).contains("minuts"));
-        for name in ["longest", "runs", "machines"] {
+        for name in ["longest", "requests", "runs", "machines"] {
             assert!(problem(format!("{TEXT}limits: {{ {name}: 0 }}")).contains(name));
         }
         assert!(problem(format!("{TEXT}keep-runs: 0")).contains("keep-runs"));
         assert!(problem(format!("{TEXT}limits: {{ tell: \"http://acme.com/\" }}")).contains("tell"));
         assert!(problem(TEXT.replace("  github", "  Git/Hub")).contains("Git/Hub"));
+        assert!(problem(format!("{TEXT}connections: {{ github: {{ plugin: github }} }}")).contains("needs github below `ci`"));
     }
 }

@@ -5,6 +5,7 @@ import EventKit
 import Photos
 import Security
 import UIKit
+import UserNotifications
 
 /// Writes into a file what reached the app.
 enum Told {
@@ -13,6 +14,9 @@ enum Told {
         "taps": 0, "touches": 0, "apart": 0, "doubles": 0, "holds": 0, "returns": 0, "leaves": 0, "scrolled": 0,
         "text": "", "side": "", "link": "", "keyboard": false, "was dark": false,
     ]
+
+    /// When a finger last let go, or the page last moved.
+    static var rested: Date?
 
     static func tell(_ name: String, _ value: Any) {
         state[name] = value
@@ -56,9 +60,12 @@ final class Watched: UIWindow {
         guard let touch = event.allTouches?.first else { return }
         let at = (touch.timestamp * 1000).rounded()
         switch touch.phase {
-        case .began: (began, moves) = (at, [])
+        case .began:
+            (began, moves) = (at, [])
+            Told.tell("waited", Told.rested.map { Date().timeIntervalSince($0) > 24 } ?? false)
         case .moved: moves.append((at, touch.location(in: nil).y))
         case .ended:
+            Told.rested = Date()
             guard let first = moves.first, let last = moves.last else { return }
             Told.tell("finger", ["rests": first.at - began, "moves": last.at - first.at, "stays": at - last.at])
             Told.tell("finger ends", Int(last.y))
@@ -170,6 +177,33 @@ final class Page: UIViewController, UIScrollViewDelegate, UITextFieldDelegate {
     override func viewDidLoad() {
         super.viewDidLoad()
         view.backgroundColor = .systemBackground
+        let ticks = UserDefaults.standard.bool(forKey: "ticks")
+        if ticks || UserDefaults.standard.bool(forKey: "flashes") {
+            let clock = UILabel(frame: CGRect(x: 200, y: 70, width: 150, height: 24))
+            var ticked = 0
+            // While the page is moved as well.
+            let timer = Timer(timeInterval: 0.1, repeats: true) { [unowned self] _ in
+                ticked += 1
+                if ticks { clock.text = "Tick \(ticked)" }
+                view.bringSubviewToFront(clock)
+                view.backgroundColor = UIColor(hue: (CGFloat(ticked) * 0.137).truncatingRemainder(dividingBy: 1), saturation: 0.5, brightness: 1, alpha: 1)
+            }
+            view.addSubview(clock)
+            RunLoop.main.add(timer, forMode: .common)
+        }
+        if UserDefaults.standard.bool(forKey: "notifies") {
+            let ask = button("Notify me") { [late] in
+                UNUserNotificationCenter.current().requestAuthorization(options: [.alert]) { may, _ in
+                    DispatchQueue.main.async {
+                        Told.tell("may notify", may)
+                        late.text = "Answered"
+                    }
+                }
+            }
+            ask.frame = CGRect(x: 200, y: 110, width: 150, height: 44)
+            ask.layer.zPosition = 1
+            DispatchQueue.main.async { [unowned self] in view.addSubview(ask) }
+        }
         // A change that comes while the app starts is none for the page.
         Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [unowned self] timer in
             guard traitCollection.userInterfaceStyle == .dark else { return }
@@ -252,6 +286,7 @@ final class Page: UIViewController, UIScrollViewDelegate, UITextFieldDelegate {
     }
 
     func scrollViewDidScroll(_ page: UIScrollView) {
+        Told.rested = Date()
         Told.tell("scrolled", Int((page.contentOffset.y + page.adjustedContentInset.top).rounded()))
     }
 

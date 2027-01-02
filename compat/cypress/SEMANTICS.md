@@ -8,6 +8,11 @@ they saw, and `conformance/compare.mjs` compares that with EveryTest. "16" means
 - Commands run after the code around them, and commands inside a callback run before those that come after it.
 - `then` gives what its callback returns; `undefined` keeps the subject, `null` replaces it. With commands inside and nothing
   returned it gives what the last of them gave. A value returned next to commands fails: "you are mixing up async and sync code".
+- A command of the project or a `then` may return a promise next to commands: the promise ends first, then the commands run. `then`
+  hands on what was promised, if that is not `undefined`, else what the last command gave; a command of the project always the latter.
+- In `then` a promise that is given a chain, as by `await cy.wrap(1)`, goes on at once with `undefined`. One that waits for a command
+  otherwise never ends, as the command waits for it: `then` fails when its time is up. In a command of the project both are stuck. 16
+  ends the test some time, 15 and 13 stand still for ever; EveryTest fails when the time of the command is up.
 - `wrap` and `then` wait for a promise as long as a command may take, and fail with the reason it was rejected with.
 - `each` gives the list. If its callback runs commands, it gives what the last of them gave.
 - After an action that replaces its element, a chain that goes on fails with "the page updated as a result of this command". It
@@ -24,6 +29,15 @@ they saw, and `conformance/compare.mjs` compares that with EveryTest. "16" means
   always.
 - What a `should` callback returns is ignored, and commands in it are refused.
 - After `should('not.exist')` the subject is `null` at once. What is asserted behind it in the same chain fails with "never found it".
+
+## Commands that ask again themselves (`upcoming.cy.js`)
+
+- `cy.verifyUpcomingAssertions(value, options, { onRetry, onFail, ensureExistenceFor })` holds the assertions right behind the command
+  against the value. If one fails, it tells `onFail` and calls `onRetry` in a while, until `options.timeout` is over. What the last
+  assertion hands on goes on behind it, but the promise itself gives the value. Without `onRetry` it fails at once.
+- Elements have to be there unless an assertion speaks of that or `ensureExistenceFor` is `false`.
+- If the command has put commands in line, the assertions belong to the last of those.
+- `cy.retry(ask, options)` calls `ask` in a while. When the time is up, it fails with `options.error`.
 
 ## Finding (`queries.cy.js`)
 
@@ -54,8 +68,10 @@ they saw, and `conformance/compare.mjs` compares that with EveryTest. "16" means
 - Keys pressed together, as `{shift+alt+q}`, type nothing. With `{ctrl}` held, a letter that follows is still typed.
 - Typing sends `beforeinput`, `textInput`, `input`; the last has no `inputType`.
 - A right click sends `contextmenu` before `pointerup`, and no `auxclick`. `buttons` is 0 on release in 16, and still 2 before.
-- Whether Cypress waits for an element that moves is a matter of luck: it compares two moments that no frame has to be between, and
-  mostly clicks at once on what CSS moves. Here an element has to stand still for a frame, unless its animation never ends.
+- Whether Cypress waits for an element that moves is a matter of luck: it compares two moments that no frame has to be between. With
+  60 frames a second it gives up on what a script never stops moving (179 of 180 times); where a frame takes 50 ms it clicks (60 of
+  60). What CSS moves for longer than the time limit, 13 and 15 click about every second time. Here an element has to stand still for
+  a frame, or for 20 ms where a frame takes longer, unless its animation never ends.
 - `select` presses the menu twice, and an `option` never.
 - When the browser window does not have the focus, the browser sends no `focus`, `focusin`, `blur` and `focusout`. Cypress sends them
   itself then, also when the page moves the focus: not trusted, not `composed`, without a `relatedTarget`, and made in its own window.
@@ -120,7 +136,7 @@ they saw, and `conformance/compare.mjs` compares that with EveryTest. "16" means
 ## Errors and hooks (`errors.cy.js`)
 
 - An error of the page fails the running test, also from a timer or a rejected promise, unless a listener of `uncaught:exception`
-  returns `false`. `console.error` and missing files do not fail it.
+  returns `false`. `console.error` and missing files do not fail it. A listener of `fail` that lets the error pass hears the next one too.
 - If a `beforeEach` or `afterEach` fails, the rest of its block is left out. If an `after` fails, the last test of the block fails.
 - If a `before` fails, the first test of its block fails and the rest is left out.
 - Hooks of a test run again when the test does; `before` does not.
@@ -131,6 +147,7 @@ they saw, and `conformance/compare.mjs` compares that with EveryTest. "16" means
 - Each test starts on `about:blank` with no cookies, local storage or session storage. With `testIsolation: false` the page stays.
 - `session` clears the page and all storage, and puts cookies and storage back. It is made once for each name, and made again when
   `validate` fails. A `validate` that plainly returns `false` counts as valid; only a promise or a command that yields `false` does not.
+- Cookies are asked for again until the assertions hold in 16, and once before.
 - `getCookies` and `clearCookies` are about the host of the page, whatever the path of a cookie.
 
 ## Pages and the network (`pages.cy.js`, `network.cy.js`)
@@ -146,6 +163,8 @@ they saw, and `conformance/compare.mjs` compares that with EveryTest. "16" means
 - When the server sends the first visit of a test to another origin, the tests go on at that one, without `cy.origin`. The test begins
   again there, and so do the `before` hooks around it.
 - `cy.wait('@alias')` takes the first answer that was not waited for yet, and says which one never came: "the 2nd request".
+  Names in a list take one each, also the same name twice.
+- An answer that a route gives by itself has `null` as `method`, `httpVersion` and `statusMessage`.
   Two routes may have one name: their requests are taken in the order of the routes.
   It does not stay with one request: two waits get the two that were answered, whichever they are.
 - A page that is left takes its requests along. One whose handler still thinks is `Errored`, one whose answer a handler still looks at
@@ -161,7 +180,7 @@ they saw, and `conformance/compare.mjs` compares that with EveryTest. "16" means
 - In `cy.origin` there is no `cy.intercept` and no second `cy.origin`, and `Cypress.require` needs `experimentalOriginDependencies`.
 - Names that mocha's context has cannot be aliases: `test`, `runnable`, `timeout`, `slow`, `skip`, `inspect`.
 
-## What plugins hear (`log.cy.js`)
+## What plugins hear (`log.cy.js`, `log-details.cy.js`)
 
 Nothing is made for the log unless somebody listens to `log:added` or `log:changed`.
 
@@ -171,7 +190,13 @@ Nothing is made for the log unless somebody listens to `log:added` or `log:chang
 - In `Cypress.log()` the name and the message that are not given are those of the command that runs. The entry ends with that command.
 - `click`, `dblclick` and `rightclick` with `multiple` are one entry for each element.
 - A stub and a spy are an entry with `instrument: 'agent'`, and each call is one. An intercept is `instrument: 'route'`.
-- Not told by EveryTest: requests of the page (`request` with `event: true`), `page load`, `new url` and `form sub`, and what is inside `session`.
+- What the page does by itself is told too: `page load`, `new url`, `form sub`, and `request` for each `fetch` and `XMLHttpRequest`, with `event: true`. A request that a route takes has the route's alias.
+- `cy.session` is an entry with what it does inside: create, restore, recreate and validate, each a group.
+- `consoleProps` is a function in the entry, and its result in what `log:added` hands over: `{ name, type, props }`, with `error`, `groups` and `table` where there is something to say.
+- A command that found something is not to blame for a `should` that fails: its entry has passed, and that of the assertion has the error.
+- `click`, `dblclick`, `rightclick`, `type` and `clear` have a `table` of the events they sent, each a function: `1` those of the mouse, `2` those of the keys.
+- Runnables are counted with the suites, the file first: the `testId` of the first test in a `describe` is `r3`.
+- An intercepted `fetch` has the `resourceType` `fetch`, also where a route asks for it.
 
 ## What a reporter hears (`options/reporter.js`)
 

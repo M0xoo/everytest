@@ -44,6 +44,33 @@ test('a key is shown once, opens its project only, and stops when it is withdraw
   expect((await rosa.ask('GET', '/accounts/rosa/keys')).body).toEqual([]);
 });
 
+test('a key that only reads sees the runs of its project and changes nothing', async ({ server, person, request }) => {
+  const nora = await enter(server, person, request, 'nora');
+  for (const id of ['shop', 'blog']) await nora.ask('POST', '/accounts/nora/projects', { id });
+  const writes = await make(nora, 'nora');
+  const { key, ...about } = await make(nora, 'nora', { name: 'board', reads: true });
+  expect([writes.reads, about.reads]).toEqual([false, true]);
+  expect((await nora.ask('GET', '/accounts/nora/keys')).body.find(({ id }) => id === about.id)).toMatchObject({ reads: true });
+  const begin = async (by: string, id: string) => {
+    const answer = await request.post(`${server.address}/v1/runs`, { headers: { authorization: `Bearer ${by}` }, data: { id } });
+    return { status: answer.status(), body: await answer.json() };
+  };
+  const { id: run } = (await begin(writes.key, 'one')).body;
+  const { id: other } = (await begin((await make(nora, 'nora', { project: 'blog' })).key, 'two')).body;
+
+  expect(await use(server, request, key)).toMatchObject({ status: 200, body: { reads: true } });
+  expect((await use(server, request, key, '/accounts/nora/runs')).body.runs).toMatchObject([{ id: run }]);
+  expect(await use(server, request, key, `/runs/${run}`)).toMatchObject({ status: 200, body: { id: run } });
+  expect((await use(server, request, key, `/runs/${other}`)).status).toBe(404);
+  expect((await use(server, request, key, '/accounts/nora/runs?project=blog')).status).toBe(403);
+
+  expect(await begin(key, 'three')).toMatchObject({ status: 403, body: { error: 'this key can only read' } });
+  for (const [method, path] of [['POST', 'events'], ['POST', 'token'], ['POST', 'stop'], ['POST', 'shells'], ['PUT', 'pictures/1.png']])
+    expect((await use(server, request, key, `/runs/${run}/${path}`, method)).status, path).toBe(403);
+  expect((await use(server, request, writes.key, `/runs/${run}`)).body.state).toBe('running');
+  expect((await nora.ask('POST', '/accounts/nora/keys', { name: 'odd', project: 'shop', reads: true, minutes: 5 })).status).toBe(400);
+});
+
 test('the files of the server have no key', async ({ server, person, request }) => {
   const hugo = await enter(server, person, request, 'hugo');
   await hugo.ask('POST', '/accounts/hugo/projects', { id: 'shop' });
@@ -82,7 +109,7 @@ test('members make projects and keys, viewers only look, strangers see nothing',
   const { id: byOwner } = await make(owner, 'mill');
   const { id: byMember } = await make(member, 'mill');
 
-  expect((await viewer.ask('GET', '/accounts/mill/projects')).body).toEqual([{ id: 'shop' }]);
+  expect((await viewer.ask('GET', '/accounts/mill/projects')).body).toEqual([{ id: 'shop', keeps_files: true }]);
   expect(await status(viewer, 'GET', '/keys')).toBe(403);
   expect(await status(viewer, 'POST', '/keys', { name: 'mine', project: 'shop' })).toBe(403);
   expect(await status(viewer, 'DELETE', `/keys/${byMember}`)).toBe(403);
@@ -91,7 +118,13 @@ test('members make projects and keys, viewers only look, strangers see nothing',
   expect(await status(member, 'PATCH', '/projects/shop', { minutes: 10 })).toBe(403);
   expect(await status(member, 'DELETE', '/projects/shop')).toBe(403);
   expect(await status(owner, 'PATCH', '/projects/shop', { minutes: 10 })).toBe(200);
-  expect((await viewer.ask('GET', '/accounts/mill/projects')).body).toEqual([{ id: 'shop', minutes: 10 }]);
+  expect(await status(member, 'PATCH', '/projects/shop', { keeps_files: false })).toBe(403);
+  // What is left out stays as it is.
+  const change = async (asked: object) => (await owner.ask('PATCH', '/accounts/mill/projects/shop', asked)).body;
+  expect(await change({ keeps_files: false })).toEqual({ id: 'shop', minutes: 10, keeps_files: false });
+  expect(await change({ minutes: null })).toEqual({ id: 'shop', keeps_files: false });
+  expect(await change({ minutes: 10, keeps_files: true })).toEqual({ id: 'shop', minutes: 10, keeps_files: true });
+  expect((await viewer.ask('GET', '/accounts/mill/projects')).body).toEqual([{ id: 'shop', minutes: 10, keeps_files: true }]);
 
   const asked: [string, string, object?][] = [
     ['GET', '/projects'],

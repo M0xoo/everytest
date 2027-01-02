@@ -12,6 +12,8 @@ pub mod files;
 pub mod format;
 pub mod machines;
 pub mod mask;
+pub mod news;
+pub mod program;
 pub mod report;
 pub mod secrets;
 pub mod sign_in;
@@ -185,6 +187,9 @@ pub struct Manifest {
     /// What it is besides something to test, such as [`connection::KIND`].
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub kinds: Vec<String>,
+    /// For a sandbox: what people read about it before a run.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub about: String,
     /// What can be set where it is named. EveryTest then refuses everything else.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub options: Option<Vec<Setting>>,
@@ -363,6 +368,12 @@ pub const FILM: &str = "film";
 /// Ends that. With a path that lacks an extension it writes the video there, and answers the path with one.
 pub const END_FILM: &str = "endFilm";
 
+/// Whether a host, as addresses have it, is this computer. No proxy can lead there.
+pub fn is_here(host: &str) -> bool {
+    let bare = host.strip_prefix('[').and_then(|host| host.strip_suffix(']')).unwrap_or(host);
+    bare.eq_ignore_ascii_case("localhost") || bare.parse::<std::net::IpAddr>().is_ok_and(|ip| ip.is_loopback())
+}
+
 /// Only EveryTest calls these, and not a test.
 pub fn is_internal(action: &str) -> bool {
     [VIEW, FILM, END_FILM].contains(&action)
@@ -462,6 +473,16 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn knows_this_computer() {
+        for host in ["localhost", "LOCALHOST", "127.0.0.1", "127.8.0.1", "[::1]", "::1"] {
+            assert!(is_here(host), "{host}");
+        }
+        for host in ["localhost.acme.com", "192.168.0.1", "0.0.0.0", "[::2]", ""] {
+            assert!(!is_here(host), "{host}");
+        }
+    }
 
     #[tokio::test]
     async fn frames_round_trip_without_touching_payloads() {

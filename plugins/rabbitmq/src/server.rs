@@ -15,8 +15,8 @@ use amqprs::{
     connection::{Connection, OpenConnectionArguments},
     tls::TlsAdaptor,
 };
-use everytest_plugin_sdk::{PluginError, Result};
-use everytest_service_sdk::{ANSWERS_WITHIN, CONNECTS_WITHIN, Changes, Message, STARTS, Server, random};
+use everytest_plugin_sdk::{PluginError, Result, is_here};
+use everytest_service_sdk::{ANSWERS_WITHIN, CONNECTS_WITHIN, Changes, Message, STARTS, Server, random, trusted};
 use percent_encoding::percent_decode_str;
 use reqwest::{Client, Method, StatusCode};
 use serde_json::{Value, json};
@@ -108,7 +108,8 @@ async fn connect(address: &Url, space: &str, name: &str) -> Result<Connection> {
     let mut arguments = OpenConnectionArguments::new(host, port.parse().unwrap_or_default(), &user, &password);
     arguments.virtual_host(space).connection_name(name);
     if address.scheme() == "amqps" {
-        let tls = TlsAdaptor::without_client_auth(None, host.to_owned()).map_err(|error| failed(error.to_string()))?;
+        let tls = trusted().and_then(|trusted| TlsAdaptor::without_client_auth(trusted.as_deref(), host.to_owned()));
+        let tls = tls.map_err(|error| failed(error.to_string()))?;
         arguments.tls_adaptor(tls);
     }
     let opened = timeout(CONNECTS_WITHIN, Connection::open(&arguments)).await;
@@ -190,7 +191,11 @@ fn run_of(name: &str) -> Option<&str> {
 
 impl Host {
     async fn open(wanted: &str, management: Option<&str>) -> Result<Self> {
-        let client = Client::builder().timeout(CONNECTS_WITHIN).build().map_err(PluginError::internal)?;
+        let client = |address: &Url| {
+            let client = Client::builder().timeout(CONNECTS_WITHIN);
+            let client = if address.host_str().is_some_and(is_here) { client.no_proxy() } else { client };
+            client.build().map_err(PluginError::internal)
+        };
         let name = format!("everytest_{}", random());
         if wanted.contains("://") {
             let address = read_address(wanted)?;
@@ -205,7 +210,7 @@ impl Host {
                         .map_err(PluginError::internal)?
                 }
             };
-            let management = Management { client, address: with_user(management, &address) };
+            let management = Management { client: client(&management)?, address: with_user(management, &address) };
             management.clean().await?;
             let space = plain(address.path().trim_start_matches('/'));
             let alive = connect(&address, if space.is_empty() { "/" } else { &space }, &name).await?;
@@ -216,7 +221,7 @@ impl Host {
         let server = Server::in_container(wanted, &[5672, 15672], "/var/lib/rabbitmq", &environment, IN_CONTAINER)?;
         let address = read_address(&format!("amqp://everytest:{password}@127.0.0.1:{}", server.port))?;
         let management = Url::parse(&format!("http://127.0.0.1:{}", server.ports[1])).map_err(PluginError::internal)?;
-        let management = Management { client, address: with_user(management, &address) };
+        let management = Management { client: client(&management)?, address: with_user(management, &address) };
         let alive = loop {
             server.check()?;
             let answers = timeout(ANSWERS_WITHIN, management.ask(Method::GET, &["overview"], None)).await;

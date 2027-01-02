@@ -5,7 +5,8 @@
     "android": "GitHub Actions, Ubuntu 24.04, 4 processors, an Android 36 emulator",
     "iphone": "GitHub Actions, macOS 26, 3 processors, an iPhone 17 Pro simulator, Xcode 26.6",
     "android-34": "GitHub Actions, Ubuntu 24.04, 4 processors, an Android 34 emulator",
-    "windows": "GitHub Actions, Windows Server 2025, 4 processors"
+    "windows": "GitHub Actions, Windows Server 2025, 4 processors",
+    "mac": "GitHub Actions, macOS 15, 3 processors"
   },
   "results": [
     {
@@ -640,37 +641,37 @@
       "tool": "Vitest",
       "mode": "first",
       "atOnce": 1,
-      "how": "Node's own SQLite in memory, one process, one test after another",
+      "how": "Node's own SQLite in memory, files share a worker where there are several",
       "count": 8,
       "versions": {
         "tool": "5.1.2",
         "everytest": "0.0.1"
       },
-      "commit": "97a00c9",
+      "commit": "47cef05",
       "machine": "linux",
-      "date": "2026-12-28",
-      "run": 52404535976,
+      "date": "2027-01-01",
+      "run": 53151072168,
       "same": [
         8,
         8
       ],
       "effect": true,
       "planted": [
-        5,
-        5
+        7,
+        7
       ],
       "total": {
         "tool": {
-          "rounds": 5,
-          "median": 0.482,
-          "low": 0.473,
-          "high": 0.486
+          "rounds": 7,
+          "median": 0.3698,
+          "low": 0.3669,
+          "high": 0.3858
         },
         "everytest": {
-          "rounds": 5,
-          "median": 0.019,
-          "low": 0.019,
-          "high": 0.02
+          "rounds": 7,
+          "median": 0.0977,
+          "low": 0.0966,
+          "high": 0.0999
         }
       },
       "app": null
@@ -682,37 +683,37 @@
       "tool": "Vitest",
       "mode": "next",
       "atOnce": 1,
-      "how": "Node's own SQLite in memory, one process, one test after another",
+      "how": "Node's own SQLite in memory, files share a worker where there are several",
       "count": 8,
       "versions": {
         "tool": "5.1.2",
         "everytest": "0.0.1"
       },
-      "commit": "97a00c9",
+      "commit": "47cef05",
       "machine": "linux",
-      "date": "2026-12-28",
-      "run": 52404535976,
+      "date": "2027-01-01",
+      "run": 53151072168,
       "same": [
         8,
         8
       ],
       "effect": true,
       "planted": [
-        5,
-        5
+        7,
+        7
       ],
       "total": {
         "tool": {
-          "rounds": 5,
-          "median": 0.482,
-          "low": 0.473,
-          "high": 0.486
+          "rounds": 7,
+          "median": 0.3698,
+          "low": 0.3669,
+          "high": 0.3858
         },
         "everytest": {
-          "rounds": 5,
-          "median": 0.017,
-          "low": 0.017,
-          "high": 0.017
+          "rounds": 7,
+          "median": 0.0962,
+          "low": 0.0949,
+          "high": 0.0966
         }
       },
       "app": null
@@ -724,37 +725,37 @@
       "tool": "Vitest",
       "mode": "first",
       "atOnce": 4,
-      "how": "Node's own SQLite in memory, one process, one test after another",
+      "how": "Node's own SQLite in memory, files share a worker where there are several",
       "count": 8,
       "versions": {
         "tool": "5.1.2",
         "everytest": "0.0.1"
       },
-      "commit": "97a00c9",
+      "commit": "47cef05",
       "machine": "linux",
-      "date": "2026-12-28",
-      "run": 52404535976,
+      "date": "2027-01-01",
+      "run": 53151072168,
       "same": [
         8,
         8
       ],
       "effect": true,
       "planted": [
-        5,
-        5
+        7,
+        7
       ],
       "total": {
         "tool": {
-          "rounds": 5,
-          "median": 0.481,
-          "low": 0.477,
-          "high": 0.521
+          "rounds": 7,
+          "median": 0.3763,
+          "low": 0.3652,
+          "high": 0.3844
         },
         "everytest": {
-          "rounds": 5,
-          "median": 0.021,
-          "low": 0.02,
-          "high": 0.022
+          "rounds": 7,
+          "median": 0.0448,
+          "low": 0.0435,
+          "high": 0.0466
         }
       },
       "app": null
@@ -766,37 +767,37 @@
       "tool": "Vitest",
       "mode": "next",
       "atOnce": 4,
-      "how": "Node's own SQLite in memory, one process, one test after another",
+      "how": "Node's own SQLite in memory, files share a worker where there are several",
       "count": 8,
       "versions": {
         "tool": "5.1.2",
         "everytest": "0.0.1"
       },
-      "commit": "97a00c9",
+      "commit": "47cef05",
       "machine": "linux",
-      "date": "2026-12-28",
-      "run": 52404535976,
+      "date": "2027-01-01",
+      "run": 53151072168,
       "same": [
         8,
         8
       ],
       "effect": true,
       "planted": [
-        5,
-        5
+        7,
+        7
       ],
       "total": {
         "tool": {
-          "rounds": 5,
-          "median": 0.481,
-          "low": 0.477,
-          "high": 0.521
+          "rounds": 7,
+          "median": 0.3763,
+          "low": 0.3652,
+          "high": 0.3844
         },
         "everytest": {
-          "rounds": 5,
-          "median": 0.018,
-          "low": 0.017,
-          "high": 0.018
+          "rounds": 7,
+          "median": 0.0427,
+          "low": 0.0417,
+          "high": 0.0453
         }
       },
       "app": null
@@ -808,37 +809,37 @@
       "tool": "Vitest",
       "mode": "failure",
       "atOnce": 1,
-      "how": "Node's own SQLite in memory, one process, one test after another",
+      "how": "Node's own SQLite in memory, files share a worker where there are several",
       "count": 1,
       "versions": {
         "tool": "5.1.2",
         "everytest": "0.0.1"
       },
-      "commit": "97a00c9",
+      "commit": "47cef05",
       "machine": "linux",
-      "date": "2026-12-28",
-      "run": 52404535976,
+      "date": "2027-01-01",
+      "run": 53151072168,
       "same": [
         1,
         1
       ],
       "effect": true,
       "planted": [
-        5,
-        5
+        7,
+        7
       ],
       "total": {
         "tool": {
-          "rounds": 5,
-          "median": 0.473,
-          "low": 0.468,
-          "high": 0.477
+          "rounds": 7,
+          "median": 0.3666,
+          "low": 0.3595,
+          "high": 0.3862
         },
         "everytest": {
-          "rounds": 5,
-          "median": 0.01,
-          "low": 0.01,
-          "high": 0.01
+          "rounds": 7,
+          "median": 0.025,
+          "low": 0.0244,
+          "high": 0.0255
         }
       },
       "app": null
@@ -1051,10 +1052,10 @@
         "tool": "1.66.1",
         "everytest": "0.0.1"
       },
-      "commit": "81d948d",
+      "commit": "47cef05",
       "machine": "linux",
-      "date": "2026-12-30",
-      "run": 52849556989,
+      "date": "2027-01-01",
+      "run": 53151072168,
       "same": [
         200,
         200
@@ -1067,15 +1068,15 @@
       "total": {
         "tool": {
           "rounds": 7,
-          "median": 2.0068,
-          "low": 1.9133,
-          "high": 2.051
+          "median": 1.494,
+          "low": 1.4328,
+          "high": 1.6051
         },
         "everytest": {
           "rounds": 7,
-          "median": 0.1111,
-          "low": 0.1088,
-          "high": 0.1154
+          "median": 0.0666,
+          "low": 0.0558,
+          "high": 0.073
         }
       },
       "app": null
@@ -1093,10 +1094,10 @@
         "tool": "1.66.1",
         "everytest": "0.0.1"
       },
-      "commit": "81d948d",
+      "commit": "47cef05",
       "machine": "linux",
-      "date": "2026-12-30",
-      "run": 52849556989,
+      "date": "2027-01-01",
+      "run": 53151072168,
       "same": [
         200,
         200
@@ -1109,15 +1110,15 @@
       "total": {
         "tool": {
           "rounds": 7,
-          "median": 2.0068,
-          "low": 1.9133,
-          "high": 2.051
+          "median": 1.494,
+          "low": 1.4328,
+          "high": 1.6051
         },
         "everytest": {
           "rounds": 7,
-          "median": 0.1118,
-          "low": 0.1069,
-          "high": 0.1215
+          "median": 0.0721,
+          "low": 0.0564,
+          "high": 0.0806
         }
       },
       "app": null
@@ -1135,10 +1136,10 @@
         "tool": "1.66.1",
         "everytest": "0.0.1"
       },
-      "commit": "81d948d",
+      "commit": "47cef05",
       "machine": "linux",
-      "date": "2026-12-30",
-      "run": 52849556989,
+      "date": "2027-01-01",
+      "run": 53151072168,
       "same": [
         200,
         200
@@ -1151,15 +1152,15 @@
       "total": {
         "tool": {
           "rounds": 7,
-          "median": 1.9158,
-          "low": 1.8839,
-          "high": 1.9442
+          "median": 1.4684,
+          "low": 1.4209,
+          "high": 1.5319
         },
         "everytest": {
           "rounds": 7,
-          "median": 0.0589,
-          "low": 0.0556,
-          "high": 0.0616
+          "median": 0.039,
+          "low": 0.0371,
+          "high": 0.0423
         }
       },
       "app": null
@@ -1177,10 +1178,10 @@
         "tool": "1.66.1",
         "everytest": "0.0.1"
       },
-      "commit": "81d948d",
+      "commit": "47cef05",
       "machine": "linux",
-      "date": "2026-12-30",
-      "run": 52849556989,
+      "date": "2027-01-01",
+      "run": 53151072168,
       "same": [
         200,
         200
@@ -1193,15 +1194,15 @@
       "total": {
         "tool": {
           "rounds": 7,
-          "median": 1.9158,
-          "low": 1.8839,
-          "high": 1.9442
+          "median": 1.4684,
+          "low": 1.4209,
+          "high": 1.5319
         },
         "everytest": {
           "rounds": 7,
-          "median": 0.0609,
-          "low": 0.06,
-          "high": 0.075
+          "median": 0.0433,
+          "low": 0.0415,
+          "high": 0.0516
         }
       },
       "app": null
@@ -1387,10 +1388,10 @@
         "tool": "6.2.3",
         "everytest": "0.0.1"
       },
-      "commit": "81d948d",
+      "commit": "47cef05",
       "machine": "linux",
-      "date": "2026-12-30",
-      "run": 52849556989,
+      "date": "2027-01-01",
+      "run": 53151072168,
       "same": [
         200,
         200
@@ -1403,15 +1404,15 @@
       "total": {
         "tool": {
           "rounds": 7,
-          "median": 4.2894,
-          "low": 4.1905,
-          "high": 4.3555
+          "median": 3.6332,
+          "low": 3.5678,
+          "high": 3.8115
         },
         "everytest": {
           "rounds": 7,
-          "median": 0.1111,
-          "low": 0.1088,
-          "high": 0.1154
+          "median": 0.0666,
+          "low": 0.0558,
+          "high": 0.073
         }
       },
       "app": null
@@ -1429,10 +1430,10 @@
         "tool": "6.2.3",
         "everytest": "0.0.1"
       },
-      "commit": "81d948d",
+      "commit": "47cef05",
       "machine": "linux",
-      "date": "2026-12-30",
-      "run": 52849556989,
+      "date": "2027-01-01",
+      "run": 53151072168,
       "same": [
         200,
         200
@@ -1445,15 +1446,15 @@
       "total": {
         "tool": {
           "rounds": 7,
-          "median": 4.2894,
-          "low": 4.1905,
-          "high": 4.3555
+          "median": 3.6332,
+          "low": 3.5678,
+          "high": 3.8115
         },
         "everytest": {
           "rounds": 7,
-          "median": 0.1118,
-          "low": 0.1069,
-          "high": 0.1215
+          "median": 0.0721,
+          "low": 0.0564,
+          "high": 0.0806
         }
       },
       "app": null
@@ -1471,10 +1472,10 @@
         "tool": "6.2.3",
         "everytest": "0.0.1"
       },
-      "commit": "81d948d",
+      "commit": "47cef05",
       "machine": "linux",
-      "date": "2026-12-30",
-      "run": 52849556989,
+      "date": "2027-01-01",
+      "run": 53151072168,
       "same": [
         200,
         200
@@ -1487,15 +1488,15 @@
       "total": {
         "tool": {
           "rounds": 7,
-          "median": 4.2894,
-          "low": 4.1905,
-          "high": 4.3555
+          "median": 3.6332,
+          "low": 3.5678,
+          "high": 3.8115
         },
         "everytest": {
           "rounds": 7,
-          "median": 0.0589,
-          "low": 0.0556,
-          "high": 0.0616
+          "median": 0.039,
+          "low": 0.0371,
+          "high": 0.0423
         }
       },
       "app": null
@@ -1513,10 +1514,10 @@
         "tool": "6.2.3",
         "everytest": "0.0.1"
       },
-      "commit": "81d948d",
+      "commit": "47cef05",
       "machine": "linux",
-      "date": "2026-12-30",
-      "run": 52849556989,
+      "date": "2027-01-01",
+      "run": 53151072168,
       "same": [
         200,
         200
@@ -1529,15 +1530,15 @@
       "total": {
         "tool": {
           "rounds": 7,
-          "median": 4.2894,
-          "low": 4.1905,
-          "high": 4.3555
+          "median": 3.6332,
+          "low": 3.5678,
+          "high": 3.8115
         },
         "everytest": {
           "rounds": 7,
-          "median": 0.0609,
-          "low": 0.06,
-          "high": 0.075
+          "median": 0.0433,
+          "low": 0.0415,
+          "high": 0.0516
         }
       },
       "app": null
@@ -1555,10 +1556,10 @@
         "tool": "1.66.1",
         "everytest": "0.0.1"
       },
-      "commit": "81d948d",
+      "commit": "47cef05",
       "machine": "linux",
-      "date": "2026-12-30",
-      "run": 52849556989,
+      "date": "2027-01-01",
+      "run": 53151072168,
       "same": [
         8,
         8
@@ -1571,15 +1572,15 @@
       "total": {
         "tool": {
           "rounds": 7,
-          "median": 0.7053,
-          "low": 0.6827,
-          "high": 0.7116
+          "median": 0.7771,
+          "low": 0.7672,
+          "high": 0.7888
         },
         "everytest": {
           "rounds": 7,
-          "median": 0.0137,
-          "low": 0.0126,
-          "high": 0.015
+          "median": 0.0122,
+          "low": 0.0115,
+          "high": 0.0135
         }
       },
       "app": null
@@ -1597,10 +1598,10 @@
         "tool": "1.66.1",
         "everytest": "0.0.1"
       },
-      "commit": "81d948d",
+      "commit": "47cef05",
       "machine": "linux",
-      "date": "2026-12-30",
-      "run": 52849556989,
+      "date": "2027-01-01",
+      "run": 53151072168,
       "same": [
         8,
         8
@@ -1613,15 +1614,15 @@
       "total": {
         "tool": {
           "rounds": 7,
-          "median": 0.7053,
-          "low": 0.6827,
-          "high": 0.7116
+          "median": 0.7771,
+          "low": 0.7672,
+          "high": 0.7888
         },
         "everytest": {
           "rounds": 7,
-          "median": 0.0131,
-          "low": 0.0123,
-          "high": 0.015
+          "median": 0.0122,
+          "low": 0.0117,
+          "high": 0.013
         }
       },
       "app": null
@@ -1639,10 +1640,10 @@
         "tool": "1.66.1",
         "everytest": "0.0.1"
       },
-      "commit": "81d948d",
+      "commit": "47cef05",
       "machine": "linux",
-      "date": "2026-12-30",
-      "run": 52849556989,
+      "date": "2027-01-01",
+      "run": 53151072168,
       "same": [
         8,
         8
@@ -1655,15 +1656,15 @@
       "total": {
         "tool": {
           "rounds": 7,
-          "median": 0.9119,
-          "low": 0.8999,
-          "high": 0.93
+          "median": 0.9838,
+          "low": 0.9706,
+          "high": 1.0068
         },
         "everytest": {
           "rounds": 7,
-          "median": 0.0124,
-          "low": 0.0117,
-          "high": 0.0144
+          "median": 0.0119,
+          "low": 0.0111,
+          "high": 0.0126
         }
       },
       "app": null
@@ -1681,10 +1682,10 @@
         "tool": "1.66.1",
         "everytest": "0.0.1"
       },
-      "commit": "81d948d",
+      "commit": "47cef05",
       "machine": "linux",
-      "date": "2026-12-30",
-      "run": 52849556989,
+      "date": "2027-01-01",
+      "run": 53151072168,
       "same": [
         8,
         8
@@ -1697,15 +1698,15 @@
       "total": {
         "tool": {
           "rounds": 7,
-          "median": 0.9119,
-          "low": 0.8999,
-          "high": 0.93
+          "median": 0.9838,
+          "low": 0.9706,
+          "high": 1.0068
         },
         "everytest": {
           "rounds": 7,
-          "median": 0.0116,
-          "low": 0.0107,
-          "high": 0.0131
+          "median": 0.0113,
+          "low": 0.0102,
+          "high": 0.012
         }
       },
       "app": null
@@ -1723,10 +1724,10 @@
         "tool": "1.66.1",
         "everytest": "0.0.1"
       },
-      "commit": "81d948d",
+      "commit": "47cef05",
       "machine": "linux",
-      "date": "2026-12-30",
-      "run": 52849556989,
+      "date": "2027-01-01",
+      "run": 53151072168,
       "same": [
         1,
         1
@@ -1739,15 +1740,15 @@
       "total": {
         "tool": {
           "rounds": 7,
-          "median": 0.7284,
-          "low": 0.6994,
-          "high": 0.7494
+          "median": 0.8033,
+          "low": 0.7849,
+          "high": 0.8145
         },
         "everytest": {
           "rounds": 7,
-          "median": 0.0097,
-          "low": 0.0087,
-          "high": 0.0588
+          "median": 0.0089,
+          "low": 0.0081,
+          "high": 0.0091
         }
       },
       "app": null
@@ -1975,10 +1976,10 @@
         "tool": "6.2.3",
         "everytest": "0.0.1"
       },
-      "commit": "81d948d",
+      "commit": "47cef05",
       "machine": "linux",
-      "date": "2026-12-30",
-      "run": 52849556989,
+      "date": "2027-01-01",
+      "run": 53151072168,
       "same": [
         8,
         8
@@ -1991,15 +1992,15 @@
       "total": {
         "tool": {
           "rounds": 7,
-          "median": 0.5981,
-          "low": 0.5773,
-          "high": 0.6123
+          "median": 0.6345,
+          "low": 0.623,
+          "high": 0.6414
         },
         "everytest": {
           "rounds": 7,
-          "median": 0.0137,
-          "low": 0.0126,
-          "high": 0.015
+          "median": 0.0122,
+          "low": 0.0115,
+          "high": 0.0135
         }
       },
       "app": null
@@ -2017,10 +2018,10 @@
         "tool": "6.2.3",
         "everytest": "0.0.1"
       },
-      "commit": "81d948d",
+      "commit": "47cef05",
       "machine": "linux",
-      "date": "2026-12-30",
-      "run": 52849556989,
+      "date": "2027-01-01",
+      "run": 53151072168,
       "same": [
         8,
         8
@@ -2033,15 +2034,15 @@
       "total": {
         "tool": {
           "rounds": 7,
-          "median": 0.5981,
-          "low": 0.5773,
-          "high": 0.6123
+          "median": 0.6345,
+          "low": 0.623,
+          "high": 0.6414
         },
         "everytest": {
           "rounds": 7,
-          "median": 0.0131,
-          "low": 0.0123,
-          "high": 0.015
+          "median": 0.0122,
+          "low": 0.0117,
+          "high": 0.013
         }
       },
       "app": null
@@ -2059,10 +2060,10 @@
         "tool": "6.2.3",
         "everytest": "0.0.1"
       },
-      "commit": "81d948d",
+      "commit": "47cef05",
       "machine": "linux",
-      "date": "2026-12-30",
-      "run": 52849556989,
+      "date": "2027-01-01",
+      "run": 53151072168,
       "same": [
         8,
         8
@@ -2075,15 +2076,15 @@
       "total": {
         "tool": {
           "rounds": 7,
-          "median": 0.5981,
-          "low": 0.5773,
-          "high": 0.6123
+          "median": 0.6345,
+          "low": 0.623,
+          "high": 0.6414
         },
         "everytest": {
           "rounds": 7,
-          "median": 0.0124,
-          "low": 0.0117,
-          "high": 0.0144
+          "median": 0.0119,
+          "low": 0.0111,
+          "high": 0.0126
         }
       },
       "app": null
@@ -2101,10 +2102,10 @@
         "tool": "6.2.3",
         "everytest": "0.0.1"
       },
-      "commit": "81d948d",
+      "commit": "47cef05",
       "machine": "linux",
-      "date": "2026-12-30",
-      "run": 52849556989,
+      "date": "2027-01-01",
+      "run": 53151072168,
       "same": [
         8,
         8
@@ -2117,15 +2118,15 @@
       "total": {
         "tool": {
           "rounds": 7,
-          "median": 0.5981,
-          "low": 0.5773,
-          "high": 0.6123
+          "median": 0.6345,
+          "low": 0.623,
+          "high": 0.6414
         },
         "everytest": {
           "rounds": 7,
-          "median": 0.0116,
-          "low": 0.0107,
-          "high": 0.0131
+          "median": 0.0113,
+          "low": 0.0102,
+          "high": 0.012
         }
       },
       "app": null
@@ -2143,10 +2144,10 @@
         "tool": "6.2.3",
         "everytest": "0.0.1"
       },
-      "commit": "81d948d",
+      "commit": "47cef05",
       "machine": "linux",
-      "date": "2026-12-30",
-      "run": 52849556989,
+      "date": "2027-01-01",
+      "run": 53151072168,
       "same": [
         1,
         1
@@ -2159,15 +2160,15 @@
       "total": {
         "tool": {
           "rounds": 7,
-          "median": 0.465,
-          "low": 0.4484,
-          "high": 0.4986
+          "median": 0.4986,
+          "low": 0.4896,
+          "high": 0.5047
         },
         "everytest": {
           "rounds": 7,
-          "median": 0.0097,
-          "low": 0.0087,
-          "high": 0.0588
+          "median": 0.0089,
+          "low": 0.0081,
+          "high": 0.0091
         }
       },
       "app": null
@@ -2185,10 +2186,10 @@
         "tool": "1.13.0",
         "everytest": "0.0.1"
       },
-      "commit": "639bbbc",
+      "commit": "47cef05",
       "machine": "linux",
-      "date": "2026-12-29",
-      "run": 52410340104,
+      "date": "2027-01-01",
+      "run": 53151072168,
       "same": [
         200,
         200
@@ -2200,16 +2201,16 @@
       ],
       "total": {
         "tool": {
-          "rounds": 5,
-          "median": 7.1565,
-          "low": 7.1375,
-          "high": 7.2349
+          "rounds": 7,
+          "median": 8.7814,
+          "low": 8.752,
+          "high": 8.8496
         },
         "everytest": {
-          "rounds": 5,
-          "median": 2.1624,
-          "low": 2.1601,
-          "high": 2.1942
+          "rounds": 7,
+          "median": 2.5694,
+          "low": 2.5575,
+          "high": 2.5818
         }
       },
       "app": null
@@ -2227,10 +2228,10 @@
         "tool": "1.13.0",
         "everytest": "0.0.1"
       },
-      "commit": "639bbbc",
+      "commit": "47cef05",
       "machine": "linux",
-      "date": "2026-12-29",
-      "run": 52410340104,
+      "date": "2027-01-01",
+      "run": 53151072168,
       "same": [
         200,
         200
@@ -2242,16 +2243,16 @@
       ],
       "total": {
         "tool": {
-          "rounds": 5,
-          "median": 7.1565,
-          "low": 7.1375,
-          "high": 7.2349
+          "rounds": 7,
+          "median": 8.7814,
+          "low": 8.752,
+          "high": 8.8496
         },
         "everytest": {
-          "rounds": 5,
-          "median": 2.2062,
-          "low": 2.1717,
-          "high": 2.2076
+          "rounds": 7,
+          "median": 2.5801,
+          "low": 2.5697,
+          "high": 2.5917
         }
       },
       "app": null
@@ -2269,10 +2270,10 @@
         "tool": "1.13.0",
         "everytest": "0.0.1"
       },
-      "commit": "639bbbc",
+      "commit": "47cef05",
       "machine": "linux",
-      "date": "2026-12-29",
-      "run": 52410340104,
+      "date": "2027-01-01",
+      "run": 53151072168,
       "same": [
         200,
         200
@@ -2284,16 +2285,16 @@
       ],
       "total": {
         "tool": {
-          "rounds": 5,
-          "median": 9.8649,
-          "low": 8.3319,
-          "high": 12.5925
+          "rounds": 7,
+          "median": 11.9758,
+          "low": 9.8271,
+          "high": 13.906
         },
         "everytest": {
-          "rounds": 5,
-          "median": 1.0978,
-          "low": 1.0833,
-          "high": 1.1194
+          "rounds": 7,
+          "median": 1.1984,
+          "low": 1.1826,
+          "high": 1.2136
         }
       },
       "app": null
@@ -2311,10 +2312,10 @@
         "tool": "1.13.0",
         "everytest": "0.0.1"
       },
-      "commit": "639bbbc",
+      "commit": "47cef05",
       "machine": "linux",
-      "date": "2026-12-29",
-      "run": 52410340104,
+      "date": "2027-01-01",
+      "run": 53151072168,
       "same": [
         200,
         200
@@ -2326,16 +2327,16 @@
       ],
       "total": {
         "tool": {
-          "rounds": 5,
-          "median": 9.8649,
-          "low": 8.3319,
-          "high": 12.5925
+          "rounds": 7,
+          "median": 11.9758,
+          "low": 9.8271,
+          "high": 13.906
         },
         "everytest": {
-          "rounds": 5,
-          "median": 1.1509,
-          "low": 1.1163,
-          "high": 1.177
+          "rounds": 7,
+          "median": 1.1965,
+          "low": 1.181,
+          "high": 1.2183
         }
       },
       "app": null
@@ -2353,31 +2354,31 @@
         "tool": "1.13.0",
         "everytest": "0.0.1"
       },
-      "commit": "639bbbc",
+      "commit": "47cef05",
       "machine": "linux",
-      "date": "2026-12-29",
-      "run": 52410340104,
+      "date": "2027-01-01",
+      "run": 53151072168,
       "same": [
         8,
         8
       ],
       "effect": true,
       "planted": [
-        5,
-        5
+        7,
+        7
       ],
       "total": {
         "tool": {
-          "rounds": 5,
-          "median": 0.2711,
-          "low": 0.2703,
-          "high": 0.2741
+          "rounds": 7,
+          "median": 0.328,
+          "low": 0.3236,
+          "high": 0.3328
         },
         "everytest": {
-          "rounds": 5,
-          "median": 0.1148,
-          "low": 0.1128,
-          "high": 0.118
+          "rounds": 7,
+          "median": 0.135,
+          "low": 0.1291,
+          "high": 0.1367
         }
       },
       "app": null
@@ -2395,31 +2396,31 @@
         "tool": "1.13.0",
         "everytest": "0.0.1"
       },
-      "commit": "639bbbc",
+      "commit": "47cef05",
       "machine": "linux",
-      "date": "2026-12-29",
-      "run": 52410340104,
+      "date": "2027-01-01",
+      "run": 53151072168,
       "same": [
         8,
         8
       ],
       "effect": true,
       "planted": [
-        5,
-        5
+        7,
+        7
       ],
       "total": {
         "tool": {
-          "rounds": 5,
-          "median": 0.2711,
-          "low": 0.2703,
-          "high": 0.2741
+          "rounds": 7,
+          "median": 0.328,
+          "low": 0.3236,
+          "high": 0.3328
         },
         "everytest": {
-          "rounds": 5,
-          "median": 0.1136,
-          "low": 0.112,
-          "high": 0.1185
+          "rounds": 7,
+          "median": 0.1348,
+          "low": 0.1305,
+          "high": 0.1383
         }
       },
       "app": null
@@ -2437,31 +2438,31 @@
         "tool": "1.13.0",
         "everytest": "0.0.1"
       },
-      "commit": "639bbbc",
+      "commit": "47cef05",
       "machine": "linux",
-      "date": "2026-12-29",
-      "run": 52410340104,
+      "date": "2027-01-01",
+      "run": 53151072168,
       "same": [
         8,
         8
       ],
       "effect": true,
       "planted": [
-        5,
-        5
+        7,
+        7
       ],
       "total": {
         "tool": {
-          "rounds": 5,
-          "median": 0.341,
-          "low": 0.3391,
-          "high": 0.346
+          "rounds": 7,
+          "median": 0.4248,
+          "low": 0.4173,
+          "high": 0.4266
         },
         "everytest": {
-          "rounds": 5,
-          "median": 0.1198,
-          "low": 0.1187,
-          "high": 0.1231
+          "rounds": 7,
+          "median": 0.1372,
+          "low": 0.1321,
+          "high": 0.1427
         }
       },
       "app": null
@@ -2479,31 +2480,31 @@
         "tool": "1.13.0",
         "everytest": "0.0.1"
       },
-      "commit": "639bbbc",
+      "commit": "47cef05",
       "machine": "linux",
-      "date": "2026-12-29",
-      "run": 52410340104,
+      "date": "2027-01-01",
+      "run": 53151072168,
       "same": [
         8,
         8
       ],
       "effect": true,
       "planted": [
-        5,
-        5
+        7,
+        7
       ],
       "total": {
         "tool": {
-          "rounds": 5,
-          "median": 0.341,
-          "low": 0.3391,
-          "high": 0.346
+          "rounds": 7,
+          "median": 0.4248,
+          "low": 0.4173,
+          "high": 0.4266
         },
         "everytest": {
-          "rounds": 5,
-          "median": 0.1212,
-          "low": 0.1176,
-          "high": 0.1221
+          "rounds": 7,
+          "median": 0.1339,
+          "low": 0.1293,
+          "high": 0.145
         }
       },
       "app": null
@@ -2521,31 +2522,31 @@
         "tool": "1.13.0",
         "everytest": "0.0.1"
       },
-      "commit": "639bbbc",
+      "commit": "47cef05",
       "machine": "linux",
-      "date": "2026-12-29",
-      "run": 52410340104,
+      "date": "2027-01-01",
+      "run": 53151072168,
       "same": [
         1,
         1
       ],
       "effect": true,
       "planted": [
-        5,
-        5
+        7,
+        7
       ],
       "total": {
         "tool": {
-          "rounds": 5,
-          "median": 0.1081,
-          "low": 0.1076,
-          "high": 0.1083
+          "rounds": 7,
+          "median": 0.1292,
+          "low": 0.1286,
+          "high": 0.1311
         },
         "everytest": {
-          "rounds": 5,
-          "median": 0.0499,
-          "low": 0.0482,
-          "high": 0.0526
+          "rounds": 7,
+          "median": 0.0543,
+          "low": 0.0523,
+          "high": 0.059
         }
       },
       "app": null
@@ -2563,10 +2564,10 @@
         "tool": "5.1.2",
         "everytest": "0.0.1"
       },
-      "commit": "639bbbc",
+      "commit": "47cef05",
       "machine": "linux",
-      "date": "2026-12-29",
-      "run": 52410340104,
+      "date": "2027-01-01",
+      "run": 53151072168,
       "same": [
         200,
         200
@@ -2578,16 +2579,16 @@
       ],
       "total": {
         "tool": {
-          "rounds": 5,
-          "median": 0.4961,
-          "low": 0.4809,
-          "high": 0.4989
+          "rounds": 7,
+          "median": 0.5587,
+          "low": 0.5515,
+          "high": 0.5827
         },
         "everytest": {
-          "rounds": 5,
-          "median": 0.1818,
-          "low": 0.1802,
-          "high": 0.1841
+          "rounds": 7,
+          "median": 2.2292,
+          "low": 2.2235,
+          "high": 2.2352
         }
       },
       "app": null
@@ -2605,10 +2606,10 @@
         "tool": "5.1.2",
         "everytest": "0.0.1"
       },
-      "commit": "639bbbc",
+      "commit": "47cef05",
       "machine": "linux",
-      "date": "2026-12-29",
-      "run": 52410340104,
+      "date": "2027-01-01",
+      "run": 53151072168,
       "same": [
         200,
         200
@@ -2620,16 +2621,16 @@
       ],
       "total": {
         "tool": {
-          "rounds": 5,
-          "median": 0.4961,
-          "low": 0.4809,
-          "high": 0.4989
+          "rounds": 7,
+          "median": 0.5587,
+          "low": 0.5515,
+          "high": 0.5827
         },
         "everytest": {
-          "rounds": 5,
-          "median": 0.1964,
-          "low": 0.1945,
-          "high": 0.206
+          "rounds": 7,
+          "median": 2.2279,
+          "low": 2.2247,
+          "high": 2.2343
         }
       },
       "app": null
@@ -2647,10 +2648,10 @@
         "tool": "5.1.2",
         "everytest": "0.0.1"
       },
-      "commit": "639bbbc",
+      "commit": "47cef05",
       "machine": "linux",
-      "date": "2026-12-29",
-      "run": 52410340104,
+      "date": "2027-01-01",
+      "run": 53151072168,
       "same": [
         200,
         200
@@ -2662,16 +2663,16 @@
       ],
       "total": {
         "tool": {
-          "rounds": 5,
-          "median": 0.5007,
-          "low": 0.4954,
-          "high": 0.5047
+          "rounds": 7,
+          "median": 0.5706,
+          "low": 0.5628,
+          "high": 0.5842
         },
         "everytest": {
-          "rounds": 5,
-          "median": 0.1632,
-          "low": 0.1609,
-          "high": 0.1646
+          "rounds": 7,
+          "median": 0.5974,
+          "low": 0.578,
+          "high": 0.6245
         }
       },
       "app": null
@@ -2689,10 +2690,10 @@
         "tool": "5.1.2",
         "everytest": "0.0.1"
       },
-      "commit": "639bbbc",
+      "commit": "47cef05",
       "machine": "linux",
-      "date": "2026-12-29",
-      "run": 52410340104,
+      "date": "2027-01-01",
+      "run": 53151072168,
       "same": [
         200,
         200
@@ -2704,16 +2705,16 @@
       ],
       "total": {
         "tool": {
-          "rounds": 5,
-          "median": 0.5007,
-          "low": 0.4954,
-          "high": 0.5047
+          "rounds": 7,
+          "median": 0.5706,
+          "low": 0.5628,
+          "high": 0.5842
         },
         "everytest": {
-          "rounds": 5,
-          "median": 0.165,
-          "low": 0.1611,
-          "high": 0.1685
+          "rounds": 7,
+          "median": 0.6014,
+          "low": 0.5917,
+          "high": 0.6355
         }
       },
       "app": null
@@ -2731,10 +2732,10 @@
         "tool": "0.1.2",
         "everytest": "0.0.1"
       },
-      "commit": "639bbbc",
+      "commit": "47cef05",
       "machine": "linux",
-      "date": "2026-12-29",
-      "run": 52410340104,
+      "date": "2027-01-01",
+      "run": 53151072168,
       "same": [
         200,
         200
@@ -2746,16 +2747,16 @@
       ],
       "total": {
         "tool": {
-          "rounds": 5,
-          "median": 21.1101,
-          "low": 20.7094,
-          "high": 21.6539
+          "rounds": 7,
+          "median": 23.1851,
+          "low": 22.9922,
+          "high": 23.2756
         },
         "everytest": {
-          "rounds": 5,
-          "median": 7.3668,
-          "low": 7.3414,
-          "high": 7.386
+          "rounds": 7,
+          "median": 7.4936,
+          "low": 7.4776,
+          "high": 7.5095
         }
       },
       "app": null
@@ -2773,10 +2774,10 @@
         "tool": "0.1.2",
         "everytest": "0.0.1"
       },
-      "commit": "639bbbc",
+      "commit": "47cef05",
       "machine": "linux",
-      "date": "2026-12-29",
-      "run": 52410340104,
+      "date": "2027-01-01",
+      "run": 53151072168,
       "same": [
         200,
         200
@@ -2788,16 +2789,16 @@
       ],
       "total": {
         "tool": {
-          "rounds": 5,
-          "median": 21.1101,
-          "low": 20.7094,
-          "high": 21.6539
+          "rounds": 7,
+          "median": 23.1851,
+          "low": 22.9922,
+          "high": 23.2756
         },
         "everytest": {
-          "rounds": 5,
-          "median": 7.4179,
-          "low": 7.389,
-          "high": 7.4305
+          "rounds": 7,
+          "median": 7.5258,
+          "low": 7.4938,
+          "high": 7.618
         }
       },
       "app": null
@@ -2815,10 +2816,10 @@
         "tool": "0.1.2",
         "everytest": "0.0.1"
       },
-      "commit": "639bbbc",
+      "commit": "47cef05",
       "machine": "linux",
-      "date": "2026-12-29",
-      "run": 52410340104,
+      "date": "2027-01-01",
+      "run": 53151072168,
       "same": [
         200,
         200
@@ -2830,16 +2831,16 @@
       ],
       "total": {
         "tool": {
-          "rounds": 5,
-          "median": 5.5141,
-          "low": 5.4851,
-          "high": 5.6508
+          "rounds": 7,
+          "median": 6.4422,
+          "low": 6.2932,
+          "high": 6.6078
         },
         "everytest": {
-          "rounds": 5,
-          "median": 1.9179,
-          "low": 1.9141,
-          "high": 1.924
+          "rounds": 7,
+          "median": 2.0295,
+          "low": 2.0027,
+          "high": 2.0597
         }
       },
       "app": null
@@ -2857,10 +2858,10 @@
         "tool": "0.1.2",
         "everytest": "0.0.1"
       },
-      "commit": "639bbbc",
+      "commit": "47cef05",
       "machine": "linux",
-      "date": "2026-12-29",
-      "run": 52410340104,
+      "date": "2027-01-01",
+      "run": 53151072168,
       "same": [
         200,
         200
@@ -2872,16 +2873,16 @@
       ],
       "total": {
         "tool": {
-          "rounds": 5,
-          "median": 5.5141,
-          "low": 5.4851,
-          "high": 5.6508
+          "rounds": 7,
+          "median": 6.4422,
+          "low": 6.2932,
+          "high": 6.6078
         },
         "everytest": {
-          "rounds": 5,
-          "median": 1.9207,
-          "low": 1.9181,
-          "high": 1.9279
+          "rounds": 7,
+          "median": 2.0326,
+          "low": 2.0035,
+          "high": 2.0597
         }
       },
       "app": null
@@ -2899,31 +2900,31 @@
         "tool": "0.1.2",
         "everytest": "0.0.1"
       },
-      "commit": "639bbbc",
+      "commit": "47cef05",
       "machine": "linux",
-      "date": "2026-12-29",
-      "run": 52410340104,
+      "date": "2027-01-01",
+      "run": 53151072168,
       "same": [
         8,
         8
       ],
       "effect": true,
       "planted": [
-        5,
-        5
+        7,
+        7
       ],
       "total": {
         "tool": {
-          "rounds": 5,
-          "median": 0.7962,
-          "low": 0.744,
-          "high": 0.8454
+          "rounds": 7,
+          "median": 0.849,
+          "low": 0.7528,
+          "high": 0.8568
         },
         "everytest": {
-          "rounds": 5,
-          "median": 0.3021,
-          "low": 0.3018,
-          "high": 0.3027
+          "rounds": 7,
+          "median": 0.3091,
+          "low": 0.307,
+          "high": 0.3101
         }
       },
       "app": null
@@ -2941,31 +2942,31 @@
         "tool": "0.1.2",
         "everytest": "0.0.1"
       },
-      "commit": "639bbbc",
+      "commit": "47cef05",
       "machine": "linux",
-      "date": "2026-12-29",
-      "run": 52410340104,
+      "date": "2027-01-01",
+      "run": 53151072168,
       "same": [
         8,
         8
       ],
       "effect": true,
       "planted": [
-        5,
-        5
+        7,
+        7
       ],
       "total": {
         "tool": {
-          "rounds": 5,
-          "median": 0.7962,
-          "low": 0.744,
-          "high": 0.8454
+          "rounds": 7,
+          "median": 0.849,
+          "low": 0.7528,
+          "high": 0.8568
         },
         "everytest": {
-          "rounds": 5,
-          "median": 0.3007,
-          "low": 0.2998,
-          "high": 0.302
+          "rounds": 7,
+          "median": 0.3086,
+          "low": 0.3055,
+          "high": 0.3118
         }
       },
       "app": null
@@ -2983,31 +2984,31 @@
         "tool": "0.1.2",
         "everytest": "0.0.1"
       },
-      "commit": "639bbbc",
+      "commit": "47cef05",
       "machine": "linux",
-      "date": "2026-12-29",
-      "run": 52410340104,
+      "date": "2027-01-01",
+      "run": 53151072168,
       "same": [
         8,
         8
       ],
       "effect": true,
       "planted": [
-        5,
-        5
+        7,
+        7
       ],
       "total": {
         "tool": {
-          "rounds": 5,
-          "median": 0.2515,
-          "low": 0.2505,
-          "high": 0.2951
+          "rounds": 7,
+          "median": 0.2612,
+          "low": 0.2536,
+          "high": 0.2996
         },
         "everytest": {
-          "rounds": 5,
-          "median": 0.1217,
-          "low": 0.1205,
-          "high": 0.1233
+          "rounds": 7,
+          "median": 0.1242,
+          "low": 0.1236,
+          "high": 0.1253
         }
       },
       "app": null
@@ -3025,31 +3026,31 @@
         "tool": "0.1.2",
         "everytest": "0.0.1"
       },
-      "commit": "639bbbc",
+      "commit": "47cef05",
       "machine": "linux",
-      "date": "2026-12-29",
-      "run": 52410340104,
+      "date": "2027-01-01",
+      "run": 53151072168,
       "same": [
         8,
         8
       ],
       "effect": true,
       "planted": [
-        5,
-        5
+        7,
+        7
       ],
       "total": {
         "tool": {
-          "rounds": 5,
-          "median": 0.2515,
-          "low": 0.2505,
-          "high": 0.2951
+          "rounds": 7,
+          "median": 0.2612,
+          "low": 0.2536,
+          "high": 0.2996
         },
         "everytest": {
-          "rounds": 5,
-          "median": 0.1198,
-          "low": 0.119,
-          "high": 0.1202
+          "rounds": 7,
+          "median": 0.1223,
+          "low": 0.1215,
+          "high": 0.1245
         }
       },
       "app": null
@@ -3067,31 +3068,31 @@
         "tool": "0.1.2",
         "everytest": "0.0.1"
       },
-      "commit": "639bbbc",
+      "commit": "47cef05",
       "machine": "linux",
-      "date": "2026-12-29",
-      "run": 52410340104,
+      "date": "2027-01-01",
+      "run": 53151072168,
       "same": [
         1,
         1
       ],
       "effect": true,
       "planted": [
-        5,
-        5
+        7,
+        7
       ],
       "total": {
         "tool": {
-          "rounds": 5,
-          "median": 0.1262,
-          "low": 0.125,
-          "high": 0.1293
+          "rounds": 7,
+          "median": 0.1347,
+          "low": 0.132,
+          "high": 0.1365
         },
         "everytest": {
-          "rounds": 5,
-          "median": 0.0096,
-          "low": 0.0095,
-          "high": 0.0099
+          "rounds": 7,
+          "median": 0.0115,
+          "low": 0.011,
+          "high": 0.0122
         }
       },
       "app": null
@@ -3109,10 +3110,10 @@
         "tool": "16.7.0",
         "everytest": "0.0.1"
       },
-      "commit": "639bbbc",
+      "commit": "47cef05",
       "machine": "linux",
-      "date": "2026-12-29",
-      "run": 52410340104,
+      "date": "2027-01-01",
+      "run": 53151072168,
       "same": [
         204,
         204
@@ -3128,19 +3129,42 @@
       ],
       "total": {
         "tool": {
-          "rounds": 5,
-          "median": 133.0933,
-          "low": 131.2475,
-          "high": 133.891
+          "rounds": 7,
+          "median": 132.2965,
+          "low": 131.8332,
+          "high": 133.0443
         },
         "everytest": {
-          "rounds": 5,
-          "median": 65.254,
-          "low": 64.8116,
-          "high": 66.6521
+          "rounds": 7,
+          "median": 67.6005,
+          "low": 66.7391,
+          "high": 68.5197
         }
       },
-      "app": null
+      "app": null,
+      "shared": {
+        "same": [
+          204,
+          204
+        ],
+        "effect": true,
+        "browser": {
+          "tool": "chrome 161.0.8219.4",
+          "everytest": "chrome 161.0.8219.4"
+        },
+        "planted": [
+          1,
+          1
+        ],
+        "differ": [],
+        "everytest": {
+          "rounds": 7,
+          "median": 52.1855,
+          "low": 50.482,
+          "high": 53.3325
+        },
+        "orders": 3
+      }
     },
     {
       "id": "web-todomvc-in-a-whole-chrome-long-cypress-next-1",
@@ -3155,10 +3179,10 @@
         "tool": "16.7.0",
         "everytest": "0.0.1"
       },
-      "commit": "639bbbc",
+      "commit": "47cef05",
       "machine": "linux",
-      "date": "2026-12-29",
-      "run": 52410340104,
+      "date": "2027-01-01",
+      "run": 53151072168,
       "same": [
         204,
         204
@@ -3174,19 +3198,42 @@
       ],
       "total": {
         "tool": {
-          "rounds": 5,
-          "median": 133.0933,
-          "low": 131.2475,
-          "high": 133.891
+          "rounds": 7,
+          "median": 132.2965,
+          "low": 131.8332,
+          "high": 133.0443
         },
         "everytest": {
-          "rounds": 5,
-          "median": 68.5061,
-          "low": 65.0332,
-          "high": 69.1399
+          "rounds": 7,
+          "median": 70.487,
+          "low": 66.7979,
+          "high": 71.3903
         }
       },
-      "app": null
+      "app": null,
+      "shared": {
+        "same": [
+          204,
+          204
+        ],
+        "effect": true,
+        "browser": {
+          "tool": "chrome 161.0.8219.4",
+          "everytest": "chrome 161.0.8219.4"
+        },
+        "planted": [
+          1,
+          1
+        ],
+        "differ": [],
+        "everytest": {
+          "rounds": 7,
+          "median": 48.8106,
+          "low": 48.0709,
+          "high": 50.1019
+        },
+        "orders": 3
+      }
     },
     {
       "id": "web-todomvc-in-a-whole-chrome-long-cypress-first-4",
@@ -3201,10 +3248,10 @@
         "tool": "16.7.0",
         "everytest": "0.0.1"
       },
-      "commit": "639bbbc",
+      "commit": "47cef05",
       "machine": "linux",
-      "date": "2026-12-29",
-      "run": 52410340104,
+      "date": "2027-01-01",
+      "run": 53151072168,
       "same": [
         204,
         204
@@ -3220,19 +3267,42 @@
       ],
       "total": {
         "tool": {
-          "rounds": 5,
-          "median": 133.0933,
-          "low": 131.2475,
-          "high": 133.891
+          "rounds": 7,
+          "median": 132.2965,
+          "low": 131.8332,
+          "high": 133.0443
         },
         "everytest": {
-          "rounds": 5,
-          "median": 54.5566,
-          "low": 52.8874,
-          "high": 56.1524
+          "rounds": 7,
+          "median": 54.6091,
+          "low": 54.2358,
+          "high": 55.4082
         }
       },
-      "app": null
+      "app": null,
+      "shared": {
+        "same": [
+          204,
+          204
+        ],
+        "effect": true,
+        "browser": {
+          "tool": "chrome 161.0.8219.4",
+          "everytest": "chrome 161.0.8219.4"
+        },
+        "planted": [
+          1,
+          1
+        ],
+        "differ": [],
+        "everytest": {
+          "rounds": 7,
+          "median": 37.945,
+          "low": 37.2752,
+          "high": 39.2222
+        },
+        "orders": 3
+      }
     },
     {
       "id": "web-todomvc-in-a-whole-chrome-long-cypress-next-4",
@@ -3247,10 +3317,10 @@
         "tool": "16.7.0",
         "everytest": "0.0.1"
       },
-      "commit": "639bbbc",
+      "commit": "47cef05",
       "machine": "linux",
-      "date": "2026-12-29",
-      "run": 52410340104,
+      "date": "2027-01-01",
+      "run": 53151072168,
       "same": [
         204,
         204
@@ -3266,19 +3336,42 @@
       ],
       "total": {
         "tool": {
-          "rounds": 5,
-          "median": 133.0933,
-          "low": 131.2475,
-          "high": 133.891
+          "rounds": 7,
+          "median": 132.2965,
+          "low": 131.8332,
+          "high": 133.0443
         },
         "everytest": {
-          "rounds": 5,
-          "median": 49.1142,
-          "low": 47.8933,
-          "high": 50.0801
+          "rounds": 7,
+          "median": 57.4828,
+          "low": 53.8803,
+          "high": 65.1943
         }
       },
-      "app": null
+      "app": null,
+      "shared": {
+        "same": [
+          204,
+          204
+        ],
+        "effect": true,
+        "browser": {
+          "tool": "chrome 161.0.8219.4",
+          "everytest": "chrome 161.0.8219.4"
+        },
+        "planted": [
+          1,
+          1
+        ],
+        "differ": [],
+        "everytest": {
+          "rounds": 7,
+          "median": 39.2569,
+          "low": 37.3872,
+          "high": 40.4787
+        },
+        "orders": 3
+      }
     },
     {
       "id": "web-todomvc-in-a-whole-chrome-cypress-first-1",
@@ -3293,10 +3386,10 @@
         "tool": "16.7.0",
         "everytest": "0.0.1"
       },
-      "commit": "639bbbc",
+      "commit": "47cef05",
       "machine": "linux",
-      "date": "2026-12-29",
-      "run": 52410340104,
+      "date": "2027-01-01",
+      "run": 53151072168,
       "same": [
         12,
         12
@@ -3307,24 +3400,47 @@
         "everytest": "chrome 161.0.8219.4"
       },
       "planted": [
-        5,
-        5
+        7,
+        7
       ],
       "total": {
         "tool": {
-          "rounds": 5,
-          "median": 8.4754,
-          "low": 8.3434,
-          "high": 8.6768
+          "rounds": 7,
+          "median": 9.2475,
+          "low": 9.1205,
+          "high": 9.3174
         },
         "everytest": {
-          "rounds": 5,
-          "median": 3.0854,
-          "low": 2.9786,
-          "high": 3.4311
+          "rounds": 7,
+          "median": 3.4895,
+          "low": 3.4036,
+          "high": 3.5668
         }
       },
-      "app": null
+      "app": null,
+      "shared": {
+        "same": [
+          12,
+          12
+        ],
+        "effect": true,
+        "browser": {
+          "tool": "chrome 161.0.8219.4",
+          "everytest": "chrome 161.0.8219.4"
+        },
+        "planted": [
+          7,
+          7
+        ],
+        "differ": [],
+        "everytest": {
+          "rounds": 7,
+          "median": 2.7924,
+          "low": 2.6869,
+          "high": 2.9285
+        },
+        "orders": 3
+      }
     },
     {
       "id": "web-todomvc-in-a-whole-chrome-cypress-next-1",
@@ -3339,10 +3455,10 @@
         "tool": "16.7.0",
         "everytest": "0.0.1"
       },
-      "commit": "639bbbc",
+      "commit": "47cef05",
       "machine": "linux",
-      "date": "2026-12-29",
-      "run": 52410340104,
+      "date": "2027-01-01",
+      "run": 53151072168,
       "same": [
         12,
         12
@@ -3353,24 +3469,47 @@
         "everytest": "chrome 161.0.8219.4"
       },
       "planted": [
-        5,
-        5
+        7,
+        7
       ],
       "total": {
         "tool": {
-          "rounds": 5,
-          "median": 8.4754,
-          "low": 8.3434,
-          "high": 8.6768
+          "rounds": 7,
+          "median": 9.2475,
+          "low": 9.1205,
+          "high": 9.3174
         },
         "everytest": {
-          "rounds": 5,
-          "median": 2.6812,
-          "low": 2.5925,
-          "high": 2.7327
+          "rounds": 7,
+          "median": 3.1046,
+          "low": 3.0304,
+          "high": 3.1704
         }
       },
-      "app": null
+      "app": null,
+      "shared": {
+        "same": [
+          12,
+          12
+        ],
+        "effect": true,
+        "browser": {
+          "tool": "chrome 161.0.8219.4",
+          "everytest": "chrome 161.0.8219.4"
+        },
+        "planted": [
+          7,
+          7
+        ],
+        "differ": [],
+        "everytest": {
+          "rounds": 7,
+          "median": 2.323,
+          "low": 2.3057,
+          "high": 2.4046
+        },
+        "orders": 3
+      }
     },
     {
       "id": "web-todomvc-in-a-whole-chrome-cypress-first-4",
@@ -3385,10 +3524,10 @@
         "tool": "16.7.0",
         "everytest": "0.0.1"
       },
-      "commit": "639bbbc",
+      "commit": "47cef05",
       "machine": "linux",
-      "date": "2026-12-29",
-      "run": 52410340104,
+      "date": "2027-01-01",
+      "run": 53151072168,
       "same": [
         12,
         12
@@ -3399,24 +3538,47 @@
         "everytest": "chrome 161.0.8219.4"
       },
       "planted": [
-        5,
-        5
+        7,
+        7
       ],
       "total": {
         "tool": {
-          "rounds": 5,
-          "median": 8.4754,
-          "low": 8.3434,
-          "high": 8.6768
+          "rounds": 7,
+          "median": 9.2475,
+          "low": 9.1205,
+          "high": 9.3174
         },
         "everytest": {
-          "rounds": 5,
-          "median": 2.5111,
-          "low": 2.3521,
-          "high": 2.7099
+          "rounds": 7,
+          "median": 3.0732,
+          "low": 2.8968,
+          "high": 3.1405
         }
       },
-      "app": null
+      "app": null,
+      "shared": {
+        "same": [
+          12,
+          12
+        ],
+        "effect": true,
+        "browser": {
+          "tool": "chrome 161.0.8219.4",
+          "everytest": "chrome 161.0.8219.4"
+        },
+        "planted": [
+          7,
+          7
+        ],
+        "differ": [],
+        "everytest": {
+          "rounds": 7,
+          "median": 2.7447,
+          "low": 2.6496,
+          "high": 2.942
+        },
+        "orders": 3
+      }
     },
     {
       "id": "web-todomvc-in-a-whole-chrome-cypress-next-4",
@@ -3431,10 +3593,10 @@
         "tool": "16.7.0",
         "everytest": "0.0.1"
       },
-      "commit": "639bbbc",
+      "commit": "47cef05",
       "machine": "linux",
-      "date": "2026-12-29",
-      "run": 52410340104,
+      "date": "2027-01-01",
+      "run": 53151072168,
       "same": [
         12,
         12
@@ -3445,24 +3607,47 @@
         "everytest": "chrome 161.0.8219.4"
       },
       "planted": [
-        5,
-        5
+        7,
+        7
       ],
       "total": {
         "tool": {
-          "rounds": 5,
-          "median": 8.4754,
-          "low": 8.3434,
-          "high": 8.6768
+          "rounds": 7,
+          "median": 9.2475,
+          "low": 9.1205,
+          "high": 9.3174
         },
         "everytest": {
-          "rounds": 5,
-          "median": 2.2609,
-          "low": 2.1927,
-          "high": 2.348
+          "rounds": 7,
+          "median": 2.7387,
+          "low": 2.5658,
+          "high": 2.7868
         }
       },
-      "app": null
+      "app": null,
+      "shared": {
+        "same": [
+          12,
+          12
+        ],
+        "effect": true,
+        "browser": {
+          "tool": "chrome 161.0.8219.4",
+          "everytest": "chrome 161.0.8219.4"
+        },
+        "planted": [
+          7,
+          7
+        ],
+        "differ": [],
+        "everytest": {
+          "rounds": 7,
+          "median": 2.7501,
+          "low": 2.3125,
+          "high": 3.0264
+        },
+        "orders": 3
+      }
     },
     {
       "id": "web-todomvc-in-a-whole-chrome-cypress-failure-1",
@@ -3477,10 +3662,10 @@
         "tool": "16.7.0",
         "everytest": "0.0.1"
       },
-      "commit": "639bbbc",
+      "commit": "47cef05",
       "machine": "linux",
-      "date": "2026-12-29",
-      "run": 52410340104,
+      "date": "2027-01-01",
+      "run": 53151072168,
       "same": [
         1,
         1
@@ -3491,24 +3676,47 @@
         "everytest": "chrome 161.0.8219.4"
       },
       "planted": [
-        5,
-        5
+        7,
+        7
       ],
       "total": {
         "tool": {
-          "rounds": 5,
-          "median": 3.0116,
-          "low": 2.9902,
-          "high": 3.0565
+          "rounds": 7,
+          "median": 3.4513,
+          "low": 3.4035,
+          "high": 3.4907
         },
         "everytest": {
-          "rounds": 5,
-          "median": 0.128,
-          "low": 0.1268,
-          "high": 0.1935
+          "rounds": 7,
+          "median": 0.1583,
+          "low": 0.1572,
+          "high": 0.1751
         }
       },
-      "app": null
+      "app": null,
+      "shared": {
+        "same": [
+          1,
+          1
+        ],
+        "effect": true,
+        "browser": {
+          "tool": "chrome 161.0.8219.4",
+          "everytest": "chrome 161.0.8219.4"
+        },
+        "planted": [
+          7,
+          7
+        ],
+        "differ": [],
+        "everytest": {
+          "rounds": 7,
+          "median": 0.1603,
+          "low": 0.1583,
+          "high": 0.244
+        },
+        "orders": null
+      }
     },
     {
       "id": "web-todomvc-long-playwright-first-1",
@@ -3523,10 +3731,10 @@
         "tool": "1.66.1",
         "everytest": "0.0.1"
       },
-      "commit": "135d374",
+      "commit": "47cef05",
       "machine": "linux",
       "date": "2027-01-01",
-      "run": 53060617918,
+      "run": 53143286629,
       "same": [
         204,
         204
@@ -3543,18 +3751,18 @@
       "total": {
         "tool": {
           "rounds": 5,
-          "median": 31.6681,
-          "low": 31.3261,
-          "high": 35.4596
+          "median": 37.7053,
+          "low": 37.1267,
+          "high": 40.0398
         },
         "everytest": {
           "rounds": 5,
-          "median": 26.4978,
-          "low": 26.349,
-          "high": 28.2615
+          "median": 27.2036,
+          "low": 26.6466,
+          "high": 28.1443
         }
       },
-      "app": 13.75,
+      "app": 17.63,
       "shared": {
         "same": [
           204,
@@ -3572,13 +3780,13 @@
         "differ": [],
         "everytest": {
           "rounds": 5,
-          "median": 18.3276,
-          "low": 18.2074,
-          "high": 21.4006
+          "median": 19.0506,
+          "low": 18.9151,
+          "high": 19.3812
         },
         "orders": 3
       },
-      "appRun": 53060617918
+      "appRun": 53143286629
     },
     {
       "id": "web-todomvc-long-playwright-next-1",
@@ -3593,10 +3801,10 @@
         "tool": "1.66.1",
         "everytest": "0.0.1"
       },
-      "commit": "135d374",
+      "commit": "47cef05",
       "machine": "linux",
       "date": "2027-01-01",
-      "run": 53060617918,
+      "run": 53143286629,
       "same": [
         204,
         204
@@ -3613,18 +3821,18 @@
       "total": {
         "tool": {
           "rounds": 5,
-          "median": 31.6681,
-          "low": 31.3261,
-          "high": 35.4596
+          "median": 37.7053,
+          "low": 37.1267,
+          "high": 40.0398
         },
         "everytest": {
           "rounds": 5,
-          "median": 25.8406,
-          "low": 25.7619,
-          "high": 28.8288
+          "median": 26.6417,
+          "low": 26.0775,
+          "high": 27.8171
         }
       },
-      "app": 13.75,
+      "app": 17.63,
       "shared": {
         "same": [
           204,
@@ -3642,13 +3850,13 @@
         "differ": [],
         "everytest": {
           "rounds": 5,
-          "median": 18.5821,
-          "low": 18.2971,
-          "high": 21.2708
+          "median": 19.1691,
+          "low": 18.7767,
+          "high": 19.2023
         },
         "orders": 3
       },
-      "appRun": 53060617918
+      "appRun": 53143286629
     },
     {
       "id": "web-todomvc-long-playwright-first-4",
@@ -3663,10 +3871,10 @@
         "tool": "1.66.1",
         "everytest": "0.0.1"
       },
-      "commit": "135d374",
+      "commit": "47cef05",
       "machine": "linux",
       "date": "2027-01-01",
-      "run": 53060617918,
+      "run": 53143286629,
       "same": [
         204,
         204
@@ -3683,15 +3891,15 @@
       "total": {
         "tool": {
           "rounds": 5,
-          "median": 21.1641,
-          "low": 20.5443,
-          "high": 24.1344
+          "median": 25.3368,
+          "low": 24.2191,
+          "high": 26.1733
         },
         "everytest": {
           "rounds": 5,
-          "median": 15.2753,
-          "low": 15.0517,
-          "high": 17.905
+          "median": 17.791,
+          "low": 17.3941,
+          "high": 18.3182
         }
       },
       "app": null,
@@ -3712,9 +3920,9 @@
         "differ": [],
         "everytest": {
           "rounds": 5,
-          "median": 8.8486,
-          "low": 8.1199,
-          "high": 9.8492
+          "median": 10.0961,
+          "low": 9.6055,
+          "high": 11.0542
         },
         "orders": 3
       }
@@ -3732,10 +3940,10 @@
         "tool": "1.66.1",
         "everytest": "0.0.1"
       },
-      "commit": "135d374",
+      "commit": "47cef05",
       "machine": "linux",
       "date": "2027-01-01",
-      "run": 53060617918,
+      "run": 53143286629,
       "same": [
         204,
         204
@@ -3752,15 +3960,15 @@
       "total": {
         "tool": {
           "rounds": 5,
-          "median": 21.1641,
-          "low": 20.5443,
-          "high": 24.1344
+          "median": 25.3368,
+          "low": 24.2191,
+          "high": 26.1733
         },
         "everytest": {
           "rounds": 5,
-          "median": 15.4921,
-          "low": 15.2205,
-          "high": 17.496
+          "median": 17.8064,
+          "low": 17.5591,
+          "high": 18.3445
         }
       },
       "app": null,
@@ -3781,9 +3989,9 @@
         "differ": [],
         "everytest": {
           "rounds": 5,
-          "median": 8.9613,
-          "low": 8.4124,
-          "high": 10.2313
+          "median": 10.1785,
+          "low": 9.6196,
+          "high": 10.8156
         },
         "orders": 3
       }
@@ -3801,10 +4009,10 @@
         "tool": "26.3.0",
         "everytest": "0.0.1"
       },
-      "commit": "639bbbc",
+      "commit": "47cef05",
       "machine": "linux",
-      "date": "2026-12-29",
-      "run": 52410340104,
+      "date": "2027-01-01",
+      "run": 53151072168,
       "same": [
         204,
         204
@@ -3820,19 +4028,42 @@
       ],
       "total": {
         "tool": {
-          "rounds": 5,
-          "median": 58.5237,
-          "low": 54.051,
-          "high": 60.0431
+          "rounds": 7,
+          "median": 68.3371,
+          "low": 67.9238,
+          "high": 68.6597
         },
         "everytest": {
-          "rounds": 5,
-          "median": 22.9101,
-          "low": 20.6426,
-          "high": 24.7619
+          "rounds": 7,
+          "median": 30.4331,
+          "low": 30.1796,
+          "high": 31.3814
         }
       },
-      "app": null
+      "app": null,
+      "shared": {
+        "same": [
+          204,
+          204
+        ],
+        "effect": true,
+        "browser": {
+          "tool": "chrome-headless-shell 161.0.8219.4",
+          "everytest": "chrome-headless-shell 161.0.8219.4"
+        },
+        "planted": [
+          1,
+          1
+        ],
+        "differ": [],
+        "everytest": {
+          "rounds": 7,
+          "median": 20.05,
+          "low": 19.8871,
+          "high": 20.1201
+        },
+        "orders": 3
+      }
     },
     {
       "id": "web-todomvc-long-puppeteer-next-1",
@@ -3847,10 +4078,10 @@
         "tool": "26.3.0",
         "everytest": "0.0.1"
       },
-      "commit": "639bbbc",
+      "commit": "47cef05",
       "machine": "linux",
-      "date": "2026-12-29",
-      "run": 52410340104,
+      "date": "2027-01-01",
+      "run": 53151072168,
       "same": [
         204,
         204
@@ -3866,19 +4097,42 @@
       ],
       "total": {
         "tool": {
-          "rounds": 5,
-          "median": 58.5237,
-          "low": 54.051,
-          "high": 60.0431
+          "rounds": 7,
+          "median": 68.3371,
+          "low": 67.9238,
+          "high": 68.6597
         },
         "everytest": {
-          "rounds": 5,
-          "median": 23.4831,
-          "low": 20.3781,
-          "high": 24.21
+          "rounds": 7,
+          "median": 29.6766,
+          "low": 29.5243,
+          "high": 29.8672
         }
       },
-      "app": null
+      "app": null,
+      "shared": {
+        "same": [
+          204,
+          204
+        ],
+        "effect": true,
+        "browser": {
+          "tool": "chrome-headless-shell 161.0.8219.4",
+          "everytest": "chrome-headless-shell 161.0.8219.4"
+        },
+        "planted": [
+          1,
+          1
+        ],
+        "differ": [],
+        "everytest": {
+          "rounds": 7,
+          "median": 20.0277,
+          "low": 19.9112,
+          "high": 20.1768
+        },
+        "orders": 3
+      }
     },
     {
       "id": "web-todomvc-long-puppeteer-first-4",
@@ -3893,10 +4147,10 @@
         "tool": "26.3.0",
         "everytest": "0.0.1"
       },
-      "commit": "639bbbc",
+      "commit": "47cef05",
       "machine": "linux",
-      "date": "2026-12-29",
-      "run": 52410340104,
+      "date": "2027-01-01",
+      "run": 53151072168,
       "same": [
         204,
         204
@@ -3912,19 +4166,42 @@
       ],
       "total": {
         "tool": {
-          "rounds": 5,
-          "median": 29.667,
-          "low": 26.6437,
-          "high": 31.1872
+          "rounds": 7,
+          "median": 34.3493,
+          "low": 34.2231,
+          "high": 34.6237
         },
         "everytest": {
-          "rounds": 5,
-          "median": 16.2109,
-          "low": 14.4292,
-          "high": 17.9571
+          "rounds": 7,
+          "median": 20.9333,
+          "low": 20.8858,
+          "high": 21.0405
         }
       },
-      "app": null
+      "app": null,
+      "shared": {
+        "same": [
+          204,
+          204
+        ],
+        "effect": true,
+        "browser": {
+          "tool": "chrome-headless-shell 161.0.8219.4",
+          "everytest": "chrome-headless-shell 161.0.8219.4"
+        },
+        "planted": [
+          1,
+          1
+        ],
+        "differ": [],
+        "everytest": {
+          "rounds": 7,
+          "median": 11.0908,
+          "low": 10.9227,
+          "high": 12.0271
+        },
+        "orders": 3
+      }
     },
     {
       "id": "web-todomvc-long-puppeteer-next-4",
@@ -3939,10 +4216,10 @@
         "tool": "26.3.0",
         "everytest": "0.0.1"
       },
-      "commit": "639bbbc",
+      "commit": "47cef05",
       "machine": "linux",
-      "date": "2026-12-29",
-      "run": 52410340104,
+      "date": "2027-01-01",
+      "run": 53151072168,
       "same": [
         204,
         204
@@ -3958,19 +4235,42 @@
       ],
       "total": {
         "tool": {
-          "rounds": 5,
-          "median": 29.667,
-          "low": 26.6437,
-          "high": 31.1872
+          "rounds": 7,
+          "median": 34.3493,
+          "low": 34.2231,
+          "high": 34.6237
         },
         "everytest": {
-          "rounds": 5,
-          "median": 16.5706,
-          "low": 15.1626,
-          "high": 17.2208
+          "rounds": 7,
+          "median": 20.6665,
+          "low": 20.5504,
+          "high": 20.8197
         }
       },
-      "app": null
+      "app": null,
+      "shared": {
+        "same": [
+          204,
+          204
+        ],
+        "effect": true,
+        "browser": {
+          "tool": "chrome-headless-shell 161.0.8219.4",
+          "everytest": "chrome-headless-shell 161.0.8219.4"
+        },
+        "planted": [
+          1,
+          1
+        ],
+        "differ": [],
+        "everytest": {
+          "rounds": 7,
+          "median": 11.6247,
+          "low": 10.9238,
+          "high": 13.0661
+        },
+        "orders": 3
+      }
     },
     {
       "id": "web-todomvc-playwright-first-1",
@@ -3985,10 +4285,10 @@
         "tool": "1.66.1",
         "everytest": "0.0.1"
       },
-      "commit": "135d374",
+      "commit": "47cef05",
       "machine": "linux",
       "date": "2027-01-01",
-      "run": 53060617918,
+      "run": 53143286629,
       "same": [
         12,
         12
@@ -4005,18 +4305,18 @@
       "total": {
         "tool": {
           "rounds": 10,
-          "median": 2.6397,
-          "low": 2.572,
-          "high": 2.8646
+          "median": 3.1824,
+          "low": 3.1123,
+          "high": 3.335
         },
         "everytest": {
           "rounds": 10,
-          "median": 1.6613,
-          "low": 1.6187,
-          "high": 1.7654
+          "median": 1.7855,
+          "low": 1.7163,
+          "high": 1.8511
         }
       },
-      "app": 0.92,
+      "app": 1.02,
       "shared": {
         "same": [
           12,
@@ -4034,13 +4334,13 @@
         "differ": [],
         "everytest": {
           "rounds": 10,
-          "median": 1.3615,
-          "low": 1.3372,
-          "high": 1.4433
+          "median": 1.3611,
+          "low": 1.3137,
+          "high": 1.4901
         },
         "orders": 3
       },
-      "appRun": 53060617918
+      "appRun": 53143286629
     },
     {
       "id": "web-todomvc-playwright-next-1",
@@ -4055,10 +4355,10 @@
         "tool": "1.66.1",
         "everytest": "0.0.1"
       },
-      "commit": "135d374",
+      "commit": "47cef05",
       "machine": "linux",
       "date": "2027-01-01",
-      "run": 53060617918,
+      "run": 53143286629,
       "same": [
         12,
         12
@@ -4075,18 +4375,18 @@
       "total": {
         "tool": {
           "rounds": 10,
-          "median": 2.6397,
-          "low": 2.572,
-          "high": 2.8646
+          "median": 3.1824,
+          "low": 3.1123,
+          "high": 3.335
         },
         "everytest": {
           "rounds": 10,
-          "median": 1.5067,
-          "low": 1.4659,
-          "high": 1.6317
+          "median": 1.5465,
+          "low": 1.4798,
+          "high": 1.6164
         }
       },
-      "app": 0.92,
+      "app": 1.02,
       "shared": {
         "same": [
           12,
@@ -4104,13 +4404,13 @@
         "differ": [],
         "everytest": {
           "rounds": 10,
-          "median": 1.2143,
-          "low": 1.2099,
-          "high": 1.2824
+          "median": 1.2057,
+          "low": 1.1637,
+          "high": 1.3329
         },
         "orders": 3
       },
-      "appRun": 53060617918
+      "appRun": 53143286629
     },
     {
       "id": "web-todomvc-playwright-first-4",
@@ -4125,10 +4425,10 @@
         "tool": "1.66.1",
         "everytest": "0.0.1"
       },
-      "commit": "135d374",
+      "commit": "47cef05",
       "machine": "linux",
       "date": "2027-01-01",
-      "run": 53060617918,
+      "run": 53143286629,
       "same": [
         12,
         12
@@ -4145,15 +4445,15 @@
       "total": {
         "tool": {
           "rounds": 10,
-          "median": 2.312,
-          "low": 2.2159,
-          "high": 2.4176
+          "median": 2.7549,
+          "low": 2.6972,
+          "high": 2.9331
         },
         "everytest": {
           "rounds": 10,
-          "median": 1.0244,
-          "low": 0.9877,
-          "high": 1.1026
+          "median": 1.1503,
+          "low": 1.117,
+          "high": 1.2835
         }
       },
       "app": null,
@@ -4174,9 +4474,9 @@
         "differ": [],
         "everytest": {
           "rounds": 10,
-          "median": 0.832,
-          "low": 0.7896,
-          "high": 1.6379
+          "median": 0.9257,
+          "low": 0.859,
+          "high": 1.842
         },
         "orders": 3
       }
@@ -4194,10 +4494,10 @@
         "tool": "1.66.1",
         "everytest": "0.0.1"
       },
-      "commit": "135d374",
+      "commit": "47cef05",
       "machine": "linux",
       "date": "2027-01-01",
-      "run": 53060617918,
+      "run": 53143286629,
       "same": [
         12,
         12
@@ -4214,15 +4514,15 @@
       "total": {
         "tool": {
           "rounds": 10,
-          "median": 2.312,
-          "low": 2.2159,
-          "high": 2.4176
+          "median": 2.7549,
+          "low": 2.6972,
+          "high": 2.9331
         },
         "everytest": {
           "rounds": 10,
-          "median": 0.9469,
-          "low": 0.9206,
-          "high": 1.1047
+          "median": 1.088,
+          "low": 1.0294,
+          "high": 1.129
         }
       },
       "app": null,
@@ -4243,9 +4543,9 @@
         "differ": [],
         "everytest": {
           "rounds": 10,
-          "median": 0.7,
-          "low": 0.6787,
-          "high": 1.6221
+          "median": 0.8185,
+          "low": 0.7735,
+          "high": 1.6751
         },
         "orders": 3
       }
@@ -4263,10 +4563,10 @@
         "tool": "1.66.1",
         "everytest": "0.0.1"
       },
-      "commit": "135d374",
+      "commit": "47cef05",
       "machine": "linux",
       "date": "2027-01-01",
-      "run": 53060617918,
+      "run": 53143286629,
       "same": [
         1,
         1
@@ -4283,15 +4583,15 @@
       "total": {
         "tool": {
           "rounds": 10,
-          "median": 0.9692,
-          "low": 0.9441,
-          "high": 1.0118
+          "median": 1.232,
+          "low": 1.2127,
+          "high": 1.2787
         },
         "everytest": {
           "rounds": 10,
-          "median": 0.1584,
-          "low": 0.157,
-          "high": 0.1702
+          "median": 0.1331,
+          "low": 0.1228,
+          "high": 0.1427
         }
       },
       "app": null,
@@ -4312,9 +4612,9 @@
         "differ": [],
         "everytest": {
           "rounds": 10,
-          "median": 0.1576,
-          "low": 0.1568,
-          "high": 0.1763
+          "median": 0.1244,
+          "low": 0.1238,
+          "high": 0.1422
         },
         "orders": null
       }
@@ -4332,10 +4632,10 @@
         "tool": "26.3.0",
         "everytest": "0.0.1"
       },
-      "commit": "941e739",
+      "commit": "47cef05",
       "machine": "linux",
-      "date": "2026-12-31",
-      "run": 52871008281,
+      "date": "2027-01-01",
+      "run": 53151072168,
       "same": [
         12,
         12
@@ -4346,21 +4646,21 @@
         "everytest": "chrome-headless-shell 161.0.8219.4"
       },
       "planted": [
-        5,
-        5
+        7,
+        7
       ],
       "total": {
         "tool": {
-          "rounds": 5,
-          "median": 3.6033,
-          "low": 3.5503,
-          "high": 3.6353
+          "rounds": 7,
+          "median": 4.4962,
+          "low": 4.3508,
+          "high": 4.6191
         },
         "everytest": {
-          "rounds": 5,
-          "median": 1.7328,
-          "low": 1.7173,
-          "high": 1.768
+          "rounds": 7,
+          "median": 2.1016,
+          "low": 2.0346,
+          "high": 2.2198
         }
       },
       "app": null,
@@ -4375,16 +4675,17 @@
           "everytest": "chrome-headless-shell 161.0.8219.4"
         },
         "planted": [
-          5,
-          5
+          7,
+          7
         ],
         "differ": [],
         "everytest": {
-          "rounds": 5,
-          "median": 1.3504,
-          "low": 1.3421,
-          "high": 1.3774
-        }
+          "rounds": 7,
+          "median": 1.6817,
+          "low": 1.633,
+          "high": 1.7124
+        },
+        "orders": 3
       }
     },
     {
@@ -4400,10 +4701,10 @@
         "tool": "26.3.0",
         "everytest": "0.0.1"
       },
-      "commit": "941e739",
+      "commit": "47cef05",
       "machine": "linux",
-      "date": "2026-12-31",
-      "run": 52871008281,
+      "date": "2027-01-01",
+      "run": 53151072168,
       "same": [
         12,
         12
@@ -4414,21 +4715,21 @@
         "everytest": "chrome-headless-shell 161.0.8219.4"
       },
       "planted": [
-        5,
-        5
+        7,
+        7
       ],
       "total": {
         "tool": {
-          "rounds": 5,
-          "median": 3.6033,
-          "low": 3.5503,
-          "high": 3.6353
+          "rounds": 7,
+          "median": 4.4962,
+          "low": 4.3508,
+          "high": 4.6191
         },
         "everytest": {
-          "rounds": 5,
-          "median": 1.5844,
-          "low": 1.5464,
-          "high": 1.6143
+          "rounds": 7,
+          "median": 1.8472,
+          "low": 1.7848,
+          "high": 1.8487
         }
       },
       "app": null,
@@ -4443,16 +4744,17 @@
           "everytest": "chrome-headless-shell 161.0.8219.4"
         },
         "planted": [
-          5,
-          5
+          7,
+          7
         ],
         "differ": [],
         "everytest": {
-          "rounds": 5,
-          "median": 1.2311,
-          "low": 1.2146,
-          "high": 1.2588
-        }
+          "rounds": 7,
+          "median": 1.4795,
+          "low": 1.4141,
+          "high": 1.4973
+        },
+        "orders": 3
       }
     },
     {
@@ -4468,10 +4770,10 @@
         "tool": "26.3.0",
         "everytest": "0.0.1"
       },
-      "commit": "941e739",
+      "commit": "47cef05",
       "machine": "linux",
-      "date": "2026-12-31",
-      "run": 52871008281,
+      "date": "2027-01-01",
+      "run": 53151072168,
       "same": [
         12,
         12
@@ -4482,21 +4784,21 @@
         "everytest": "chrome-headless-shell 161.0.8219.4"
       },
       "planted": [
-        5,
-        5
+        7,
+        7
       ],
       "total": {
         "tool": {
-          "rounds": 5,
-          "median": 2.0734,
-          "low": 2.0128,
-          "high": 2.1634
+          "rounds": 7,
+          "median": 3.0511,
+          "low": 2.7781,
+          "high": 3.0678
         },
         "everytest": {
-          "rounds": 5,
-          "median": 0.9724,
-          "low": 0.9239,
-          "high": 1.0977
+          "rounds": 7,
+          "median": 1.4161,
+          "low": 1.3818,
+          "high": 1.46
         }
       },
       "app": null,
@@ -4511,16 +4813,17 @@
           "everytest": "chrome-headless-shell 161.0.8219.4"
         },
         "planted": [
-          5,
-          5
+          7,
+          7
         ],
         "differ": [],
         "everytest": {
-          "rounds": 5,
-          "median": 0.7932,
-          "low": 0.7603,
-          "high": 1.4862
-        }
+          "rounds": 7,
+          "median": 1.1436,
+          "low": 1.0582,
+          "high": 1.191
+        },
+        "orders": 3
       }
     },
     {
@@ -4536,10 +4839,10 @@
         "tool": "26.3.0",
         "everytest": "0.0.1"
       },
-      "commit": "941e739",
+      "commit": "47cef05",
       "machine": "linux",
-      "date": "2026-12-31",
-      "run": 52871008281,
+      "date": "2027-01-01",
+      "run": 53151072168,
       "same": [
         12,
         12
@@ -4550,21 +4853,21 @@
         "everytest": "chrome-headless-shell 161.0.8219.4"
       },
       "planted": [
-        5,
-        5
+        7,
+        7
       ],
       "total": {
         "tool": {
-          "rounds": 5,
-          "median": 2.0734,
-          "low": 2.0128,
-          "high": 2.1634
+          "rounds": 7,
+          "median": 3.0511,
+          "low": 2.7781,
+          "high": 3.0678
         },
         "everytest": {
-          "rounds": 5,
-          "median": 0.9206,
-          "low": 0.8781,
-          "high": 0.9453
+          "rounds": 7,
+          "median": 1.3367,
+          "low": 1.2803,
+          "high": 1.3819
         }
       },
       "app": null,
@@ -4579,16 +4882,17 @@
           "everytest": "chrome-headless-shell 161.0.8219.4"
         },
         "planted": [
-          5,
-          5
+          7,
+          7
         ],
         "differ": [],
         "everytest": {
-          "rounds": 5,
-          "median": 0.6817,
-          "low": 0.6737,
-          "high": 0.7468
-        }
+          "rounds": 7,
+          "median": 1.0059,
+          "low": 0.9856,
+          "high": 1.023
+        },
+        "orders": 3
       }
     },
     {
@@ -4604,10 +4908,10 @@
         "tool": "26.3.0",
         "everytest": "0.0.1"
       },
-      "commit": "941e739",
+      "commit": "47cef05",
       "machine": "linux",
-      "date": "2026-12-31",
-      "run": 52871008281,
+      "date": "2027-01-01",
+      "run": 53151072168,
       "same": [
         1,
         1
@@ -4618,21 +4922,21 @@
         "everytest": "chrome-headless-shell 161.0.8219.4"
       },
       "planted": [
-        5,
-        5
+        7,
+        7
       ],
       "total": {
         "tool": {
-          "rounds": 5,
-          "median": 0.5452,
-          "low": 0.5402,
-          "high": 0.5466
+          "rounds": 7,
+          "median": 0.7726,
+          "low": 0.7462,
+          "high": 0.7781
         },
         "everytest": {
-          "rounds": 5,
-          "median": 0.1728,
-          "low": 0.1587,
-          "high": 0.1749
+          "rounds": 7,
+          "median": 0.1895,
+          "low": 0.1568,
+          "high": 0.1934
         }
       },
       "app": null,
@@ -4647,16 +4951,17 @@
           "everytest": "chrome-headless-shell 161.0.8219.4"
         },
         "planted": [
-          5,
-          5
+          7,
+          7
         ],
         "differ": [],
         "everytest": {
-          "rounds": 5,
-          "median": 0.1741,
-          "low": 0.157,
-          "high": 0.1765
-        }
+          "rounds": 7,
+          "median": 0.174,
+          "low": 0.1402,
+          "high": 0.1914
+        },
+        "orders": null
       }
     },
     {
@@ -4672,10 +4977,10 @@
         "tool": "4.1.0",
         "everytest": "0.0.1"
       },
-      "commit": "a0f4f33",
+      "commit": "47cef05",
       "machine": "android-34",
-      "date": "2026-12-29",
-      "run": 52514437882,
+      "date": "2027-01-01",
+      "run": 53151072168,
       "same": [
         5,
         5
@@ -4688,15 +4993,15 @@
       "total": {
         "tool": {
           "rounds": 7,
-          "median": 19.2808,
-          "low": 18.1064,
-          "high": 20.1919
+          "median": 20.1312,
+          "low": 19.6467,
+          "high": 21.5982
         },
         "everytest": {
           "rounds": 7,
-          "median": 10.5523,
-          "low": 9.7013,
-          "high": 10.921
+          "median": 10.1933,
+          "low": 9.3869,
+          "high": 11.1867
         }
       },
       "app": null
@@ -4714,10 +5019,10 @@
         "tool": "4.1.0",
         "everytest": "0.0.1"
       },
-      "commit": "a0f4f33",
+      "commit": "47cef05",
       "machine": "android-34",
-      "date": "2026-12-29",
-      "run": 52514437882,
+      "date": "2027-01-01",
+      "run": 53151072168,
       "same": [
         5,
         5
@@ -4730,15 +5035,15 @@
       "total": {
         "tool": {
           "rounds": 7,
-          "median": 17.4186,
-          "low": 15.8563,
-          "high": 18.0425
+          "median": 18.1113,
+          "low": 16.9859,
+          "high": 18.7055
         },
         "everytest": {
           "rounds": 7,
-          "median": 10.1561,
-          "low": 9.7463,
-          "high": 10.6969
+          "median": 9.7561,
+          "low": 9.3365,
+          "high": 10.6878
         }
       },
       "app": null
@@ -4756,10 +5061,10 @@
         "tool": "4.1.0",
         "everytest": "0.0.1"
       },
-      "commit": "a0f4f33",
+      "commit": "47cef05",
       "machine": "android-34",
-      "date": "2026-12-29",
-      "run": 52514437882,
+      "date": "2027-01-01",
+      "run": 53151072168,
       "same": [
         1,
         1
@@ -4772,15 +5077,15 @@
       "total": {
         "tool": {
           "rounds": 7,
-          "median": 9.1169,
-          "low": 8.4873,
-          "high": 9.4853
+          "median": 9.2954,
+          "low": 8.5482,
+          "high": 9.5626
         },
         "everytest": {
           "rounds": 7,
-          "median": 3.4101,
-          "low": 3.2321,
-          "high": 3.5309
+          "median": 2.7339,
+          "low": 2.5546,
+          "high": 3.6348
         }
       },
       "app": null
@@ -4798,10 +5103,10 @@
         "tool": "4.1.0",
         "everytest": "0.0.1"
       },
-      "commit": "c1268fe",
+      "commit": "47cef05",
       "machine": "android-34",
-      "date": "2026-12-29",
-      "run": 52541167882,
+      "date": "2027-01-01",
+      "run": 53151072168,
       "same": [
         200,
         200
@@ -4814,15 +5119,15 @@
       "total": {
         "tool": {
           "rounds": 5,
-          "median": 617.7593,
-          "low": 598.8008,
-          "high": 635.2263
+          "median": 713.9489,
+          "low": 706.7268,
+          "high": 719.2629
         },
         "everytest": {
           "rounds": 5,
-          "median": 441.5451,
-          "low": 418.2783,
-          "high": 451.4528
+          "median": 495.4286,
+          "low": 490.058,
+          "high": 500.9298
         }
       },
       "app": null
@@ -4840,10 +5145,10 @@
         "tool": "4.55.0",
         "everytest": "0.0.1"
       },
-      "commit": "941e739",
+      "commit": "47cef05",
       "machine": "linux",
-      "date": "2026-12-31",
-      "run": 52871008281,
+      "date": "2027-01-01",
+      "run": 53151072168,
       "same": [
         12,
         12
@@ -4854,21 +5159,21 @@
         "everytest": "chrome-headless-shell 161.0.8219.4"
       },
       "planted": [
-        5,
-        5
+        7,
+        7
       ],
       "total": {
         "tool": {
-          "rounds": 5,
-          "median": 3.8098,
-          "low": 3.7764,
-          "high": 3.8608
+          "rounds": 7,
+          "median": 4.8479,
+          "low": 4.5924,
+          "high": 5.0133
         },
         "everytest": {
-          "rounds": 5,
-          "median": 1.7328,
-          "low": 1.7173,
-          "high": 1.768
+          "rounds": 7,
+          "median": 2.1016,
+          "low": 2.0346,
+          "high": 2.2198
         }
       },
       "app": null,
@@ -4883,16 +5188,17 @@
           "everytest": "chrome-headless-shell 161.0.8219.4"
         },
         "planted": [
-          5,
-          5
+          7,
+          7
         ],
         "differ": [],
         "everytest": {
-          "rounds": 5,
-          "median": 1.3504,
-          "low": 1.3421,
-          "high": 1.3774
-        }
+          "rounds": 7,
+          "median": 1.6817,
+          "low": 1.633,
+          "high": 1.7124
+        },
+        "orders": 3
       }
     },
     {
@@ -4908,10 +5214,10 @@
         "tool": "4.55.0",
         "everytest": "0.0.1"
       },
-      "commit": "941e739",
+      "commit": "47cef05",
       "machine": "linux",
-      "date": "2026-12-31",
-      "run": 52871008281,
+      "date": "2027-01-01",
+      "run": 53151072168,
       "same": [
         12,
         12
@@ -4922,21 +5228,21 @@
         "everytest": "chrome-headless-shell 161.0.8219.4"
       },
       "planted": [
-        5,
-        5
+        7,
+        7
       ],
       "total": {
         "tool": {
-          "rounds": 5,
-          "median": 3.8098,
-          "low": 3.7764,
-          "high": 3.8608
+          "rounds": 7,
+          "median": 4.8479,
+          "low": 4.5924,
+          "high": 5.0133
         },
         "everytest": {
-          "rounds": 5,
-          "median": 1.5844,
-          "low": 1.5464,
-          "high": 1.6143
+          "rounds": 7,
+          "median": 1.8472,
+          "low": 1.7848,
+          "high": 1.8487
         }
       },
       "app": null,
@@ -4951,16 +5257,17 @@
           "everytest": "chrome-headless-shell 161.0.8219.4"
         },
         "planted": [
-          5,
-          5
+          7,
+          7
         ],
         "differ": [],
         "everytest": {
-          "rounds": 5,
-          "median": 1.2311,
-          "low": 1.2146,
-          "high": 1.2588
-        }
+          "rounds": 7,
+          "median": 1.4795,
+          "low": 1.4141,
+          "high": 1.4973
+        },
+        "orders": 3
       }
     },
     {
@@ -4976,10 +5283,10 @@
         "tool": "4.55.0",
         "everytest": "0.0.1"
       },
-      "commit": "941e739",
+      "commit": "47cef05",
       "machine": "linux",
-      "date": "2026-12-31",
-      "run": 52871008281,
+      "date": "2027-01-01",
+      "run": 53151072168,
       "same": [
         12,
         12
@@ -4990,21 +5297,21 @@
         "everytest": "chrome-headless-shell 161.0.8219.4"
       },
       "planted": [
-        5,
-        5
+        7,
+        7
       ],
       "total": {
         "tool": {
-          "rounds": 5,
-          "median": 2.1406,
-          "low": 1.9328,
-          "high": 2.176
+          "rounds": 7,
+          "median": 3.078,
+          "low": 2.845,
+          "high": 3.2166
         },
         "everytest": {
-          "rounds": 5,
-          "median": 0.9724,
-          "low": 0.9239,
-          "high": 1.0977
+          "rounds": 7,
+          "median": 1.4161,
+          "low": 1.3818,
+          "high": 1.46
         }
       },
       "app": null,
@@ -5019,16 +5326,17 @@
           "everytest": "chrome-headless-shell 161.0.8219.4"
         },
         "planted": [
-          5,
-          5
+          7,
+          7
         ],
         "differ": [],
         "everytest": {
-          "rounds": 5,
-          "median": 0.7932,
-          "low": 0.7603,
-          "high": 1.4862
-        }
+          "rounds": 7,
+          "median": 1.1436,
+          "low": 1.0582,
+          "high": 1.191
+        },
+        "orders": 3
       }
     },
     {
@@ -5044,10 +5352,10 @@
         "tool": "4.55.0",
         "everytest": "0.0.1"
       },
-      "commit": "941e739",
+      "commit": "47cef05",
       "machine": "linux",
-      "date": "2026-12-31",
-      "run": 52871008281,
+      "date": "2027-01-01",
+      "run": 53151072168,
       "same": [
         12,
         12
@@ -5058,21 +5366,21 @@
         "everytest": "chrome-headless-shell 161.0.8219.4"
       },
       "planted": [
-        5,
-        5
+        7,
+        7
       ],
       "total": {
         "tool": {
-          "rounds": 5,
-          "median": 2.1406,
-          "low": 1.9328,
-          "high": 2.176
+          "rounds": 7,
+          "median": 3.078,
+          "low": 2.845,
+          "high": 3.2166
         },
         "everytest": {
-          "rounds": 5,
-          "median": 0.9206,
-          "low": 0.8781,
-          "high": 0.9453
+          "rounds": 7,
+          "median": 1.3367,
+          "low": 1.2803,
+          "high": 1.3819
         }
       },
       "app": null,
@@ -5087,16 +5395,17 @@
           "everytest": "chrome-headless-shell 161.0.8219.4"
         },
         "planted": [
-          5,
-          5
+          7,
+          7
         ],
         "differ": [],
         "everytest": {
-          "rounds": 5,
-          "median": 0.6817,
-          "low": 0.6737,
-          "high": 0.7468
-        }
+          "rounds": 7,
+          "median": 1.0059,
+          "low": 0.9856,
+          "high": 1.023
+        },
+        "orders": 3
       }
     },
     {
@@ -5112,10 +5421,10 @@
         "tool": "4.55.0",
         "everytest": "0.0.1"
       },
-      "commit": "941e739",
+      "commit": "47cef05",
       "machine": "linux",
-      "date": "2026-12-31",
-      "run": 52871008281,
+      "date": "2027-01-01",
+      "run": 53151072168,
       "same": [
         1,
         1
@@ -5126,21 +5435,21 @@
         "everytest": "chrome-headless-shell 161.0.8219.4"
       },
       "planted": [
-        5,
-        5
+        7,
+        7
       ],
       "total": {
         "tool": {
-          "rounds": 5,
-          "median": 0.6348,
-          "low": 0.6328,
-          "high": 0.6509
+          "rounds": 7,
+          "median": 0.8797,
+          "low": 0.834,
+          "high": 0.9167
         },
         "everytest": {
-          "rounds": 5,
-          "median": 0.1728,
-          "low": 0.1587,
-          "high": 0.1749
+          "rounds": 7,
+          "median": 0.1895,
+          "low": 0.1568,
+          "high": 0.1934
         }
       },
       "app": null,
@@ -5155,16 +5464,17 @@
           "everytest": "chrome-headless-shell 161.0.8219.4"
         },
         "planted": [
-          5,
-          5
+          7,
+          7
         ],
         "differ": [],
         "everytest": {
-          "rounds": 5,
-          "median": 0.1741,
-          "low": 0.157,
-          "high": 0.1765
-        }
+          "rounds": 7,
+          "median": 0.174,
+          "low": 0.1402,
+          "high": 0.1914
+        },
+        "orders": null
       }
     },
     {
@@ -5180,10 +5490,10 @@
         "tool": "10.2.0",
         "everytest": "0.0.1"
       },
-      "commit": "941e739",
+      "commit": "47cef05",
       "machine": "linux",
-      "date": "2026-12-31",
-      "run": 52871008281,
+      "date": "2027-01-01",
+      "run": 53151072168,
       "same": [
         12,
         12
@@ -5194,21 +5504,21 @@
         "everytest": "chrome-headless-shell 161.0.8219.4"
       },
       "planted": [
-        5,
-        5
+        7,
+        7
       ],
       "total": {
         "tool": {
-          "rounds": 5,
-          "median": 7.5216,
-          "low": 7.3446,
-          "high": 7.5542
+          "rounds": 7,
+          "median": 10.3909,
+          "low": 9.9164,
+          "high": 10.7039
         },
         "everytest": {
-          "rounds": 5,
-          "median": 1.7328,
-          "low": 1.7173,
-          "high": 1.768
+          "rounds": 7,
+          "median": 2.1016,
+          "low": 2.0346,
+          "high": 2.2198
         }
       },
       "app": null,
@@ -5223,16 +5533,17 @@
           "everytest": "chrome-headless-shell 161.0.8219.4"
         },
         "planted": [
-          5,
-          5
+          7,
+          7
         ],
         "differ": [],
         "everytest": {
-          "rounds": 5,
-          "median": 1.3504,
-          "low": 1.3421,
-          "high": 1.3774
-        }
+          "rounds": 7,
+          "median": 1.6817,
+          "low": 1.633,
+          "high": 1.7124
+        },
+        "orders": 3
       }
     },
     {
@@ -5248,10 +5559,10 @@
         "tool": "10.2.0",
         "everytest": "0.0.1"
       },
-      "commit": "941e739",
+      "commit": "47cef05",
       "machine": "linux",
-      "date": "2026-12-31",
-      "run": 52871008281,
+      "date": "2027-01-01",
+      "run": 53151072168,
       "same": [
         12,
         12
@@ -5262,21 +5573,21 @@
         "everytest": "chrome-headless-shell 161.0.8219.4"
       },
       "planted": [
-        5,
-        5
+        7,
+        7
       ],
       "total": {
         "tool": {
-          "rounds": 5,
-          "median": 7.5216,
-          "low": 7.3446,
-          "high": 7.5542
+          "rounds": 7,
+          "median": 10.3909,
+          "low": 9.9164,
+          "high": 10.7039
         },
         "everytest": {
-          "rounds": 5,
-          "median": 1.5844,
-          "low": 1.5464,
-          "high": 1.6143
+          "rounds": 7,
+          "median": 1.8472,
+          "low": 1.7848,
+          "high": 1.8487
         }
       },
       "app": null,
@@ -5291,16 +5602,17 @@
           "everytest": "chrome-headless-shell 161.0.8219.4"
         },
         "planted": [
-          5,
-          5
+          7,
+          7
         ],
         "differ": [],
         "everytest": {
-          "rounds": 5,
-          "median": 1.2311,
-          "low": 1.2146,
-          "high": 1.2588
-        }
+          "rounds": 7,
+          "median": 1.4795,
+          "low": 1.4141,
+          "high": 1.4973
+        },
+        "orders": 3
       }
     },
     {
@@ -5316,10 +5628,10 @@
         "tool": "10.2.0",
         "everytest": "0.0.1"
       },
-      "commit": "941e739",
+      "commit": "47cef05",
       "machine": "linux",
-      "date": "2026-12-31",
-      "run": 52871008281,
+      "date": "2027-01-01",
+      "run": 53151072168,
       "same": [
         12,
         12
@@ -5330,21 +5642,21 @@
         "everytest": "chrome-headless-shell 161.0.8219.4"
       },
       "planted": [
-        5,
-        5
+        7,
+        7
       ],
       "total": {
         "tool": {
-          "rounds": 5,
-          "median": 4.061,
-          "low": 3.8737,
-          "high": 4.1022
+          "rounds": 7,
+          "median": 5.9603,
+          "low": 5.7507,
+          "high": 6.1907
         },
         "everytest": {
-          "rounds": 5,
-          "median": 0.9724,
-          "low": 0.9239,
-          "high": 1.0977
+          "rounds": 7,
+          "median": 1.4161,
+          "low": 1.3818,
+          "high": 1.46
         }
       },
       "app": null,
@@ -5359,16 +5671,17 @@
           "everytest": "chrome-headless-shell 161.0.8219.4"
         },
         "planted": [
-          5,
-          5
+          7,
+          7
         ],
         "differ": [],
         "everytest": {
-          "rounds": 5,
-          "median": 0.7932,
-          "low": 0.7603,
-          "high": 1.4862
-        }
+          "rounds": 7,
+          "median": 1.1436,
+          "low": 1.0582,
+          "high": 1.191
+        },
+        "orders": 3
       }
     },
     {
@@ -5384,10 +5697,10 @@
         "tool": "10.2.0",
         "everytest": "0.0.1"
       },
-      "commit": "941e739",
+      "commit": "47cef05",
       "machine": "linux",
-      "date": "2026-12-31",
-      "run": 52871008281,
+      "date": "2027-01-01",
+      "run": 53151072168,
       "same": [
         12,
         12
@@ -5398,21 +5711,21 @@
         "everytest": "chrome-headless-shell 161.0.8219.4"
       },
       "planted": [
-        5,
-        5
+        7,
+        7
       ],
       "total": {
         "tool": {
-          "rounds": 5,
-          "median": 4.061,
-          "low": 3.8737,
-          "high": 4.1022
+          "rounds": 7,
+          "median": 5.9603,
+          "low": 5.7507,
+          "high": 6.1907
         },
         "everytest": {
-          "rounds": 5,
-          "median": 0.9206,
-          "low": 0.8781,
-          "high": 0.9453
+          "rounds": 7,
+          "median": 1.3367,
+          "low": 1.2803,
+          "high": 1.3819
         }
       },
       "app": null,
@@ -5427,16 +5740,17 @@
           "everytest": "chrome-headless-shell 161.0.8219.4"
         },
         "planted": [
-          5,
-          5
+          7,
+          7
         ],
         "differ": [],
         "everytest": {
-          "rounds": 5,
-          "median": 0.6817,
-          "low": 0.6737,
-          "high": 0.7468
-        }
+          "rounds": 7,
+          "median": 1.0059,
+          "low": 0.9856,
+          "high": 1.023
+        },
+        "orders": 3
       }
     },
     {
@@ -5452,10 +5766,10 @@
         "tool": "10.2.0",
         "everytest": "0.0.1"
       },
-      "commit": "941e739",
+      "commit": "47cef05",
       "machine": "linux",
-      "date": "2026-12-31",
-      "run": 52871008281,
+      "date": "2027-01-01",
+      "run": 53151072168,
       "same": [
         1,
         1
@@ -5466,21 +5780,21 @@
         "everytest": "chrome-headless-shell 161.0.8219.4"
       },
       "planted": [
-        5,
-        5
+        7,
+        7
       ],
       "total": {
         "tool": {
-          "rounds": 5,
-          "median": 1.991,
-          "low": 1.9786,
-          "high": 2.0997
+          "rounds": 7,
+          "median": 2.7542,
+          "low": 2.6892,
+          "high": 2.8168
         },
         "everytest": {
-          "rounds": 5,
-          "median": 0.1728,
-          "low": 0.1587,
-          "high": 0.1749
+          "rounds": 7,
+          "median": 0.1895,
+          "low": 0.1568,
+          "high": 0.1934
         }
       },
       "app": null,
@@ -5495,16 +5809,17 @@
           "everytest": "chrome-headless-shell 161.0.8219.4"
         },
         "planted": [
-          5,
-          5
+          7,
+          7
         ],
         "differ": [],
         "everytest": {
-          "rounds": 5,
-          "median": 0.1741,
-          "low": 0.157,
-          "high": 0.1765
-        }
+          "rounds": 7,
+          "median": 0.174,
+          "low": 0.1402,
+          "high": 0.1914
+        },
+        "orders": null
       }
     },
     {
@@ -5520,10 +5835,10 @@
         "tool": "4.55.0",
         "everytest": "0.0.1"
       },
-      "commit": "81d948d",
+      "commit": "47cef05",
       "machine": "linux",
-      "date": "2026-12-30",
-      "run": 52849556989,
+      "date": "2027-01-01",
+      "run": 53151072168,
       "same": [
         204,
         204
@@ -5540,18 +5855,41 @@
       "total": {
         "tool": {
           "rounds": 7,
-          "median": 75.0384,
-          "low": 74.9038,
-          "high": 77.081
+          "median": 76.8663,
+          "low": 76.7376,
+          "high": 77.0021
         },
         "everytest": {
           "rounds": 7,
-          "median": 35.7549,
-          "low": 35.4166,
-          "high": 36.4032
+          "median": 30.4331,
+          "low": 30.1796,
+          "high": 31.3814
         }
       },
-      "app": null
+      "app": null,
+      "shared": {
+        "same": [
+          204,
+          204
+        ],
+        "effect": true,
+        "browser": {
+          "tool": "chrome-headless-shell 161.0.8219.4",
+          "everytest": "chrome-headless-shell 161.0.8219.4"
+        },
+        "planted": [
+          1,
+          1
+        ],
+        "differ": [],
+        "everytest": {
+          "rounds": 7,
+          "median": 20.05,
+          "low": 19.8871,
+          "high": 20.1201
+        },
+        "orders": 3
+      }
     },
     {
       "id": "web-todomvc-long-selenium-next-1",
@@ -5566,10 +5904,10 @@
         "tool": "4.55.0",
         "everytest": "0.0.1"
       },
-      "commit": "81d948d",
+      "commit": "47cef05",
       "machine": "linux",
-      "date": "2026-12-30",
-      "run": 52849556989,
+      "date": "2027-01-01",
+      "run": 53151072168,
       "same": [
         204,
         204
@@ -5586,18 +5924,41 @@
       "total": {
         "tool": {
           "rounds": 7,
-          "median": 75.0384,
-          "low": 74.9038,
-          "high": 77.081
+          "median": 76.8663,
+          "low": 76.7376,
+          "high": 77.0021
         },
         "everytest": {
           "rounds": 7,
-          "median": 35.5045,
-          "low": 34.5689,
-          "high": 35.925
+          "median": 29.6766,
+          "low": 29.5243,
+          "high": 29.8672
         }
       },
-      "app": null
+      "app": null,
+      "shared": {
+        "same": [
+          204,
+          204
+        ],
+        "effect": true,
+        "browser": {
+          "tool": "chrome-headless-shell 161.0.8219.4",
+          "everytest": "chrome-headless-shell 161.0.8219.4"
+        },
+        "planted": [
+          1,
+          1
+        ],
+        "differ": [],
+        "everytest": {
+          "rounds": 7,
+          "median": 20.0277,
+          "low": 19.9112,
+          "high": 20.1768
+        },
+        "orders": 3
+      }
     },
     {
       "id": "web-todomvc-long-selenium-first-4",
@@ -5612,10 +5973,10 @@
         "tool": "4.55.0",
         "everytest": "0.0.1"
       },
-      "commit": "81d948d",
+      "commit": "47cef05",
       "machine": "linux",
-      "date": "2026-12-30",
-      "run": 52849556989,
+      "date": "2027-01-01",
+      "run": 53151072168,
       "same": [
         204,
         204
@@ -5632,18 +5993,41 @@
       "total": {
         "tool": {
           "rounds": 7,
-          "median": 37.8118,
-          "low": 36.3594,
-          "high": 38.9174
+          "median": 37.6715,
+          "low": 37.0675,
+          "high": 37.8668
         },
         "everytest": {
           "rounds": 7,
-          "median": 22.6189,
-          "low": 21.4829,
-          "high": 22.636
+          "median": 20.9333,
+          "low": 20.8858,
+          "high": 21.0405
         }
       },
-      "app": null
+      "app": null,
+      "shared": {
+        "same": [
+          204,
+          204
+        ],
+        "effect": true,
+        "browser": {
+          "tool": "chrome-headless-shell 161.0.8219.4",
+          "everytest": "chrome-headless-shell 161.0.8219.4"
+        },
+        "planted": [
+          1,
+          1
+        ],
+        "differ": [],
+        "everytest": {
+          "rounds": 7,
+          "median": 11.0908,
+          "low": 10.9227,
+          "high": 12.0271
+        },
+        "orders": 3
+      }
     },
     {
       "id": "web-todomvc-long-selenium-next-4",
@@ -5658,10 +6042,10 @@
         "tool": "4.55.0",
         "everytest": "0.0.1"
       },
-      "commit": "81d948d",
+      "commit": "47cef05",
       "machine": "linux",
-      "date": "2026-12-30",
-      "run": 52849556989,
+      "date": "2027-01-01",
+      "run": 53151072168,
       "same": [
         204,
         204
@@ -5678,18 +6062,41 @@
       "total": {
         "tool": {
           "rounds": 7,
-          "median": 37.8118,
-          "low": 36.3594,
-          "high": 38.9174
+          "median": 37.6715,
+          "low": 37.0675,
+          "high": 37.8668
         },
         "everytest": {
           "rounds": 7,
-          "median": 22.1538,
-          "low": 21.1237,
-          "high": 22.5237
+          "median": 20.6665,
+          "low": 20.5504,
+          "high": 20.8197
         }
       },
-      "app": null
+      "app": null,
+      "shared": {
+        "same": [
+          204,
+          204
+        ],
+        "effect": true,
+        "browser": {
+          "tool": "chrome-headless-shell 161.0.8219.4",
+          "everytest": "chrome-headless-shell 161.0.8219.4"
+        },
+        "planted": [
+          1,
+          1
+        ],
+        "differ": [],
+        "everytest": {
+          "rounds": 7,
+          "median": 11.6247,
+          "low": 10.9238,
+          "high": 13.0661
+        },
+        "orders": 3
+      }
     },
     {
       "id": "web-todomvc-long-webdriverio-first-1",
@@ -5704,10 +6111,10 @@
         "tool": "10.2.0",
         "everytest": "0.0.1"
       },
-      "commit": "81d948d",
+      "commit": "47cef05",
       "machine": "linux",
-      "date": "2026-12-30",
-      "run": 52849556989,
+      "date": "2027-01-01",
+      "run": 53151072168,
       "same": [
         204,
         204
@@ -5724,18 +6131,41 @@
       "total": {
         "tool": {
           "rounds": 7,
-          "median": 113.0954,
-          "low": 110.0932,
-          "high": 114.4012
+          "median": 114.1544,
+          "low": 112.8932,
+          "high": 115.518
         },
         "everytest": {
           "rounds": 7,
-          "median": 26.3856,
-          "low": 26.0229,
-          "high": 26.6635
+          "median": 24.5481,
+          "low": 23.8298,
+          "high": 24.8823
         }
       },
-      "app": null
+      "app": null,
+      "shared": {
+        "same": [
+          204,
+          204
+        ],
+        "effect": true,
+        "browser": {
+          "tool": "chrome-headless-shell 161.0.8219.4",
+          "everytest": "chrome-headless-shell 161.0.8219.4"
+        },
+        "planted": [
+          1,
+          1
+        ],
+        "differ": [],
+        "everytest": {
+          "rounds": 7,
+          "median": 16.3637,
+          "low": 16.0498,
+          "high": 17.1947
+        },
+        "orders": 3
+      }
     },
     {
       "id": "web-todomvc-long-webdriverio-next-1",
@@ -5750,10 +6180,10 @@
         "tool": "10.2.0",
         "everytest": "0.0.1"
       },
-      "commit": "81d948d",
+      "commit": "47cef05",
       "machine": "linux",
-      "date": "2026-12-30",
-      "run": 52849556989,
+      "date": "2027-01-01",
+      "run": 53151072168,
       "same": [
         204,
         204
@@ -5770,18 +6200,41 @@
       "total": {
         "tool": {
           "rounds": 7,
-          "median": 113.0954,
-          "low": 110.0932,
-          "high": 114.4012
+          "median": 114.1544,
+          "low": 112.8932,
+          "high": 115.518
         },
         "everytest": {
           "rounds": 7,
-          "median": 25.9519,
-          "low": 25.5816,
-          "high": 26.4484
+          "median": 24.1653,
+          "low": 23.5287,
+          "high": 24.5928
         }
       },
-      "app": null
+      "app": null,
+      "shared": {
+        "same": [
+          204,
+          204
+        ],
+        "effect": true,
+        "browser": {
+          "tool": "chrome-headless-shell 161.0.8219.4",
+          "everytest": "chrome-headless-shell 161.0.8219.4"
+        },
+        "planted": [
+          1,
+          1
+        ],
+        "differ": [],
+        "everytest": {
+          "rounds": 7,
+          "median": 17.2293,
+          "low": 16.0784,
+          "high": 17.9867
+        },
+        "orders": 3
+      }
     },
     {
       "id": "web-todomvc-long-webdriverio-first-4",
@@ -5796,10 +6249,10 @@
         "tool": "10.2.0",
         "everytest": "0.0.1"
       },
-      "commit": "81d948d",
+      "commit": "47cef05",
       "machine": "linux",
-      "date": "2026-12-30",
-      "run": 52849556989,
+      "date": "2027-01-01",
+      "run": 53151072168,
       "same": [
         204,
         204
@@ -5816,18 +6269,41 @@
       "total": {
         "tool": {
           "rounds": 7,
-          "median": 56.182,
-          "low": 55.1457,
-          "high": 58.7318
+          "median": 55.2034,
+          "low": 53.9562,
+          "high": 56.1586
         },
         "everytest": {
           "rounds": 7,
-          "median": 15.6861,
-          "low": 14.9347,
-          "high": 16.3658
+          "median": 13.9592,
+          "low": 13.5888,
+          "high": 14.5543
         }
       },
-      "app": null
+      "app": null,
+      "shared": {
+        "same": [
+          204,
+          204
+        ],
+        "effect": true,
+        "browser": {
+          "tool": "chrome-headless-shell 161.0.8219.4",
+          "everytest": "chrome-headless-shell 161.0.8219.4"
+        },
+        "planted": [
+          1,
+          1
+        ],
+        "differ": [],
+        "everytest": {
+          "rounds": 7,
+          "median": 7.9412,
+          "low": 7.6127,
+          "high": 8.6982
+        },
+        "orders": 3
+      }
     },
     {
       "id": "web-todomvc-long-webdriverio-next-4",
@@ -5842,10 +6318,10 @@
         "tool": "10.2.0",
         "everytest": "0.0.1"
       },
-      "commit": "81d948d",
+      "commit": "47cef05",
       "machine": "linux",
-      "date": "2026-12-30",
-      "run": 52849556989,
+      "date": "2027-01-01",
+      "run": 53151072168,
       "same": [
         204,
         204
@@ -5862,18 +6338,41 @@
       "total": {
         "tool": {
           "rounds": 7,
-          "median": 56.182,
-          "low": 55.1457,
-          "high": 58.7318
+          "median": 55.2034,
+          "low": 53.9562,
+          "high": 56.1586
         },
         "everytest": {
           "rounds": 7,
-          "median": 15.2639,
-          "low": 14.9759,
-          "high": 15.5854
+          "median": 13.9951,
+          "low": 13.5921,
+          "high": 14.5567
         }
       },
-      "app": null
+      "app": null,
+      "shared": {
+        "same": [
+          204,
+          204
+        ],
+        "effect": true,
+        "browser": {
+          "tool": "chrome-headless-shell 161.0.8219.4",
+          "everytest": "chrome-headless-shell 161.0.8219.4"
+        },
+        "planted": [
+          1,
+          1
+        ],
+        "differ": [],
+        "everytest": {
+          "rounds": 7,
+          "median": 8.1128,
+          "low": 7.3934,
+          "high": 8.7412
+        },
+        "orders": 3
+      }
     },
     {
       "effect": null,
@@ -6029,10 +6528,10 @@
         "tool": "1.66.1",
         "everytest": "0.0.1"
       },
-      "commit": "135d374",
+      "commit": "efd01ac",
       "machine": "windows",
       "date": "2027-01-01",
-      "run": 53060617918,
+      "run": 53153924443,
       "same": [
         204,
         204
@@ -6049,18 +6548,18 @@
       "total": {
         "tool": {
           "rounds": 5,
-          "median": 41.7419,
-          "low": 40.8773,
-          "high": 42.1134
+          "median": 56.7658,
+          "low": 55.3386,
+          "high": 56.9805
         },
         "everytest": {
           "rounds": 5,
-          "median": 31.1525,
-          "low": 30.5977,
-          "high": 31.5205
+          "median": 35.7067,
+          "low": 35.3553,
+          "high": 36.402
         }
       },
-      "app": 18.57,
+      "app": 25.38,
       "shared": {
         "same": [
           204,
@@ -6078,13 +6577,13 @@
         "differ": [],
         "everytest": {
           "rounds": 5,
-          "median": 21.992,
-          "low": 21.768,
-          "high": 22.0868
+          "median": 23.7912,
+          "low": 23.2786,
+          "high": 24.0998
         },
         "orders": 3
       },
-      "appRun": 53060617918
+      "appRun": 53153924443
     },
     {
       "id": "web-todomvc-long-playwright-next-1-windows",
@@ -6099,10 +6598,10 @@
         "tool": "1.66.1",
         "everytest": "0.0.1"
       },
-      "commit": "135d374",
+      "commit": "efd01ac",
       "machine": "windows",
       "date": "2027-01-01",
-      "run": 53060617918,
+      "run": 53153924443,
       "same": [
         204,
         204
@@ -6119,18 +6618,18 @@
       "total": {
         "tool": {
           "rounds": 5,
-          "median": 41.7419,
-          "low": 40.8773,
-          "high": 42.1134
+          "median": 56.7658,
+          "low": 55.3386,
+          "high": 56.9805
         },
         "everytest": {
           "rounds": 5,
-          "median": 31.3584,
-          "low": 30.1731,
-          "high": 31.4904
+          "median": 35.7759,
+          "low": 35.0834,
+          "high": 35.9899
         }
       },
-      "app": 18.57,
+      "app": 25.38,
       "shared": {
         "same": [
           204,
@@ -6148,13 +6647,13 @@
         "differ": [],
         "everytest": {
           "rounds": 5,
-          "median": 22.099,
-          "low": 21.8193,
-          "high": 22.4246
+          "median": 23.7666,
+          "low": 23.1108,
+          "high": 23.8592
         },
         "orders": 3
       },
-      "appRun": 53060617918
+      "appRun": 53153924443
     },
     {
       "id": "web-todomvc-long-playwright-first-4-windows",
@@ -6169,10 +6668,10 @@
         "tool": "1.66.1",
         "everytest": "0.0.1"
       },
-      "commit": "135d374",
+      "commit": "efd01ac",
       "machine": "windows",
       "date": "2027-01-01",
-      "run": 53060617918,
+      "run": 53153924443,
       "same": [
         204,
         204
@@ -6189,15 +6688,15 @@
       "total": {
         "tool": {
           "rounds": 5,
-          "median": 21.9036,
-          "low": 20.965,
-          "high": 23.1069
+          "median": 31.552,
+          "low": 30.5389,
+          "high": 32.4891
         },
         "everytest": {
           "rounds": 5,
-          "median": 16.6617,
-          "low": 15.3439,
-          "high": 17.2345
+          "median": 24.2455,
+          "low": 23.2849,
+          "high": 24.4906
         }
       },
       "app": null,
@@ -6218,9 +6717,9 @@
         "differ": [],
         "everytest": {
           "rounds": 5,
-          "median": 10.8072,
-          "low": 9.7939,
-          "high": 11.2512
+          "median": 14.0762,
+          "low": 13.2079,
+          "high": 14.6143
         },
         "orders": 3
       }
@@ -6238,10 +6737,10 @@
         "tool": "1.66.1",
         "everytest": "0.0.1"
       },
-      "commit": "135d374",
+      "commit": "efd01ac",
       "machine": "windows",
       "date": "2027-01-01",
-      "run": 53060617918,
+      "run": 53153924443,
       "same": [
         204,
         204
@@ -6258,15 +6757,15 @@
       "total": {
         "tool": {
           "rounds": 5,
-          "median": 21.9036,
-          "low": 20.965,
-          "high": 23.1069
+          "median": 31.552,
+          "low": 30.5389,
+          "high": 32.4891
         },
         "everytest": {
           "rounds": 5,
-          "median": 16.5845,
-          "low": 16.1131,
-          "high": 17.3503
+          "median": 23.3601,
+          "low": 23.1774,
+          "high": 24.1386
         }
       },
       "app": null,
@@ -6287,9 +6786,9 @@
         "differ": [],
         "everytest": {
           "rounds": 5,
-          "median": 10.7153,
-          "low": 10.4242,
-          "high": 11.926
+          "median": 14.6669,
+          "low": 13.4862,
+          "high": 14.9974
         },
         "orders": 3
       }
@@ -6307,10 +6806,10 @@
         "tool": "1.66.1",
         "everytest": "0.0.1"
       },
-      "commit": "135d374",
+      "commit": "efd01ac",
       "machine": "windows",
       "date": "2027-01-01",
-      "run": 53060617918,
+      "run": 53153924443,
       "same": [
         12,
         12
@@ -6327,18 +6826,18 @@
       "total": {
         "tool": {
           "rounds": 10,
-          "median": 3.5009,
-          "low": 3.3097,
-          "high": 3.7459
+          "median": 4.5723,
+          "low": 4.5429,
+          "high": 5.202
         },
         "everytest": {
           "rounds": 10,
-          "median": 2.0833,
-          "low": 1.9945,
-          "high": 3.1856
+          "median": 2.3766,
+          "low": 2.3107,
+          "high": 4.1196
         }
       },
-      "app": 0.95,
+      "app": 1.47,
       "shared": {
         "same": [
           12,
@@ -6356,13 +6855,13 @@
         "differ": [],
         "everytest": {
           "rounds": 10,
-          "median": 1.6791,
-          "low": 1.61,
-          "high": 2.5799
+          "median": 1.8437,
+          "low": 1.7938,
+          "high": 3.2613
         },
         "orders": 3
       },
-      "appRun": 53060617918
+      "appRun": 53153924443
     },
     {
       "id": "web-todomvc-playwright-next-1-windows",
@@ -6377,10 +6876,10 @@
         "tool": "1.66.1",
         "everytest": "0.0.1"
       },
-      "commit": "135d374",
+      "commit": "efd01ac",
       "machine": "windows",
       "date": "2027-01-01",
-      "run": 53060617918,
+      "run": 53153924443,
       "same": [
         12,
         12
@@ -6397,18 +6896,18 @@
       "total": {
         "tool": {
           "rounds": 10,
-          "median": 3.5009,
-          "low": 3.3097,
-          "high": 3.7459
+          "median": 4.5723,
+          "low": 4.5429,
+          "high": 5.202
         },
         "everytest": {
           "rounds": 10,
-          "median": 1.9428,
-          "low": 1.7574,
-          "high": 2.2184
+          "median": 2.1398,
+          "low": 2.0857,
+          "high": 2.5254
         }
       },
-      "app": 0.95,
+      "app": 1.47,
       "shared": {
         "same": [
           12,
@@ -6426,13 +6925,13 @@
         "differ": [],
         "everytest": {
           "rounds": 10,
-          "median": 1.5282,
-          "low": 1.482,
-          "high": 1.8851
+          "median": 1.6616,
+          "low": 1.6018,
+          "high": 1.9523
         },
         "orders": 3
       },
-      "appRun": 53060617918
+      "appRun": 53153924443
     },
     {
       "id": "web-todomvc-playwright-first-4-windows",
@@ -6447,10 +6946,10 @@
         "tool": "1.66.1",
         "everytest": "0.0.1"
       },
-      "commit": "135d374",
+      "commit": "efd01ac",
       "machine": "windows",
       "date": "2027-01-01",
-      "run": 53060617918,
+      "run": 53153924443,
       "same": [
         12,
         12
@@ -6467,15 +6966,15 @@
       "total": {
         "tool": {
           "rounds": 10,
-          "median": 2.832,
-          "low": 2.693,
-          "high": 4.8115
+          "median": 3.8304,
+          "low": 3.7849,
+          "high": 5.0141
         },
         "everytest": {
           "rounds": 10,
-          "median": 1.2188,
-          "low": 1.1431,
-          "high": 2.9006
+          "median": 1.6265,
+          "low": 1.5812,
+          "high": 2.2474
         }
       },
       "app": null,
@@ -6496,9 +6995,9 @@
         "differ": [],
         "everytest": {
           "rounds": 10,
-          "median": 1.0094,
-          "low": 0.9248,
-          "high": 1.8197
+          "median": 1.291,
+          "low": 1.2635,
+          "high": 2.3048
         },
         "orders": 3
       }
@@ -6516,10 +7015,10 @@
         "tool": "1.66.1",
         "everytest": "0.0.1"
       },
-      "commit": "135d374",
+      "commit": "efd01ac",
       "machine": "windows",
       "date": "2027-01-01",
-      "run": 53060617918,
+      "run": 53153924443,
       "same": [
         12,
         12
@@ -6536,15 +7035,15 @@
       "total": {
         "tool": {
           "rounds": 10,
-          "median": 2.832,
-          "low": 2.693,
-          "high": 4.8115
+          "median": 3.8304,
+          "low": 3.7849,
+          "high": 5.0141
         },
         "everytest": {
           "rounds": 10,
-          "median": 1.0995,
-          "low": 1.0387,
-          "high": 1.5213
+          "median": 1.4688,
+          "low": 1.4098,
+          "high": 2.0425
         }
       },
       "app": null,
@@ -6565,9 +7064,9 @@
         "differ": [],
         "everytest": {
           "rounds": 10,
-          "median": 0.8431,
-          "low": 0.8002,
-          "high": 1.3882
+          "median": 1.1472,
+          "low": 1.1248,
+          "high": 1.4841
         },
         "orders": 3
       }
@@ -6585,10 +7084,10 @@
         "tool": "1.66.1",
         "everytest": "0.0.1"
       },
-      "commit": "135d374",
+      "commit": "efd01ac",
       "machine": "windows",
       "date": "2027-01-01",
-      "run": 53060617918,
+      "run": 53153924443,
       "same": [
         1,
         1
@@ -6605,15 +7104,15 @@
       "total": {
         "tool": {
           "rounds": 10,
-          "median": 1.2188,
-          "low": 1.1399,
-          "high": 1.4853
+          "median": 1.6485,
+          "low": 1.6246,
+          "high": 1.6734
         },
         "everytest": {
           "rounds": 10,
-          "median": 0.2306,
-          "low": 0.2076,
-          "high": 0.2468
+          "median": 0.2396,
+          "low": 0.22,
+          "high": 0.3034
         }
       },
       "app": null,
@@ -6634,9 +7133,9 @@
         "differ": [],
         "everytest": {
           "rounds": 10,
-          "median": 0.2304,
-          "low": 0.2123,
-          "high": 0.2628
+          "median": 0.242,
+          "low": 0.2226,
+          "high": 0.3226
         },
         "orders": null
       }
@@ -6682,6 +7181,1434 @@
       "machine": "iphone",
       "date": "2027-01-01",
       "id": "iphone-own-flows"
+    },
+    {
+      "effect": true,
+      "app": null,
+      "platform": "database",
+      "suite": "Kafka",
+      "tool": "Testcontainers",
+      "mode": "first",
+      "how": "one container for the run, a new topic for each test, no wait before a group of readers begins; no container and no session of EveryTest is running",
+      "count": 1,
+      "versions": {
+        "tool": "Testcontainers 12.2.4, Vitest 5.1.2",
+        "everytest": "everytest 0.0.1"
+      },
+      "commit": "611718e",
+      "same": [
+        1,
+        1
+      ],
+      "atOnce": 1,
+      "total": {
+        "tool": {
+          "rounds": 7,
+          "median": 1.2417,
+          "low": 1.2242,
+          "high": 1.2614
+        },
+        "everytest": {
+          "rounds": 7,
+          "median": 0.4786,
+          "low": 0.4453,
+          "high": 0.5137
+        }
+      },
+      "run": 53211720599,
+      "machine": "linux",
+      "date": "2027-01-01",
+      "id": "database-kafka-testcontainers-first-1-1-1"
+    },
+    {
+      "effect": true,
+      "app": null,
+      "platform": "database",
+      "suite": "Kafka",
+      "tool": "Testcontainers",
+      "mode": "next",
+      "how": "one container for the run, a new topic for each test, no wait before a group of readers begins; its container is reused, next to the session of EveryTest",
+      "count": 1,
+      "versions": {
+        "tool": "Testcontainers 12.2.4, Vitest 5.1.2",
+        "everytest": "everytest 0.0.1"
+      },
+      "commit": "611718e",
+      "same": [
+        1,
+        1
+      ],
+      "atOnce": 1,
+      "total": {
+        "tool": {
+          "rounds": 7,
+          "median": 0.8601,
+          "low": 0.8495,
+          "high": 0.8731
+        },
+        "everytest": {
+          "rounds": 7,
+          "median": 0.0643,
+          "low": 0.064,
+          "high": 0.0647
+        }
+      },
+      "run": 53211720599,
+      "machine": "linux",
+      "date": "2027-01-01",
+      "id": "database-kafka-testcontainers-next-1-1-1"
+    },
+    {
+      "effect": true,
+      "app": null,
+      "platform": "database",
+      "suite": "Kafka, 50 tests",
+      "tool": "Testcontainers",
+      "mode": "first",
+      "how": "one container for the run, a new topic for each test, no wait before a group of readers begins; no container and no session of EveryTest is running",
+      "count": 50,
+      "versions": {
+        "tool": "Testcontainers 12.2.4, Vitest 5.1.2",
+        "everytest": "everytest 0.0.1"
+      },
+      "commit": "3c0aa60",
+      "same": [
+        50,
+        50
+      ],
+      "atOnce": "8 against 2",
+      "total": {
+        "tool": {
+          "rounds": 7,
+          "median": 4.4225,
+          "low": 4.331,
+          "high": 4.7822
+        },
+        "everytest": {
+          "rounds": 7,
+          "median": 1.9443,
+          "low": 1.9075,
+          "high": 1.9708
+        }
+      },
+      "run": 53214715018,
+      "machine": "linux",
+      "date": "2027-01-01",
+      "id": "database-kafka-testcontainers-first-8-against-2-50-50"
+    },
+    {
+      "effect": true,
+      "app": null,
+      "platform": "database",
+      "suite": "Kafka, 50 tests",
+      "tool": "Testcontainers",
+      "mode": "next",
+      "how": "one container for the run, a new topic for each test, no wait before a group of readers begins; its container is reused, next to the session of EveryTest",
+      "count": 50,
+      "versions": {
+        "tool": "Testcontainers 12.2.4, Vitest 5.1.2",
+        "everytest": "everytest 0.0.1"
+      },
+      "commit": "3c0aa60",
+      "same": [
+        50,
+        50
+      ],
+      "atOnce": "8 against 2",
+      "total": {
+        "tool": {
+          "rounds": 7,
+          "median": 4.2816,
+          "low": 4.1839,
+          "high": 4.4429
+        },
+        "everytest": {
+          "rounds": 7,
+          "median": 1.4687,
+          "low": 1.451,
+          "high": 1.5209
+        }
+      },
+      "run": 53214715018,
+      "machine": "linux",
+      "date": "2027-01-01",
+      "id": "database-kafka-testcontainers-next-8-against-2-50-50"
+    },
+    {
+      "effect": true,
+      "app": null,
+      "platform": "database",
+      "suite": "MongoDB",
+      "tool": "Testcontainers",
+      "mode": "first",
+      "how": "one container for the run, a new database for each test; no container and no session of EveryTest is running",
+      "count": 1,
+      "versions": {
+        "tool": "Testcontainers 12.2.4, Vitest 5.1.2",
+        "everytest": "everytest 0.0.1"
+      },
+      "commit": "611718e",
+      "same": [
+        1,
+        1
+      ],
+      "atOnce": 1,
+      "total": {
+        "tool": {
+          "rounds": 7,
+          "median": 6.3583,
+          "low": 6.3488,
+          "high": 6.4125
+        },
+        "everytest": {
+          "rounds": 7,
+          "median": 0.4172,
+          "low": 0.4076,
+          "high": 0.4654
+        }
+      },
+      "run": 53211720599,
+      "machine": "linux",
+      "date": "2027-01-01",
+      "id": "database-mongodb-testcontainers-first-1-1-1"
+    },
+    {
+      "effect": true,
+      "app": null,
+      "platform": "database",
+      "suite": "MongoDB",
+      "tool": "Testcontainers",
+      "mode": "next",
+      "how": "one container for the run, a new database for each test; its container is reused, next to the session of EveryTest",
+      "count": 1,
+      "versions": {
+        "tool": "Testcontainers 12.2.4, Vitest 5.1.2",
+        "everytest": "everytest 0.0.1"
+      },
+      "commit": "611718e",
+      "same": [
+        1,
+        1
+      ],
+      "atOnce": 1,
+      "total": {
+        "tool": {
+          "rounds": 7,
+          "median": 0.7777,
+          "low": 0.7655,
+          "high": 0.8347
+        },
+        "everytest": {
+          "rounds": 7,
+          "median": 0.0121,
+          "low": 0.0118,
+          "high": 0.0847
+        }
+      },
+      "run": 53211720599,
+      "machine": "linux",
+      "date": "2027-01-01",
+      "id": "database-mongodb-testcontainers-next-1-1-1"
+    },
+    {
+      "effect": true,
+      "app": null,
+      "platform": "database",
+      "suite": "MongoDB, 50 tests",
+      "tool": "Testcontainers",
+      "mode": "first",
+      "how": "one container for the run, a new database for each test; no container and no session of EveryTest is running",
+      "count": 50,
+      "versions": {
+        "tool": "Testcontainers 12.2.4, Vitest 5.1.2",
+        "everytest": "everytest 0.0.1"
+      },
+      "commit": "611718e",
+      "same": [
+        50,
+        50
+      ],
+      "atOnce": "8 against 2",
+      "total": {
+        "tool": {
+          "rounds": 7,
+          "median": 6.4814,
+          "low": 6.3844,
+          "high": 6.5618
+        },
+        "everytest": {
+          "rounds": 7,
+          "median": 0.5058,
+          "low": 0.4981,
+          "high": 0.5212
+        }
+      },
+      "run": 53211720599,
+      "machine": "linux",
+      "date": "2027-01-01",
+      "id": "database-mongodb-testcontainers-first-8-against-2-50-50"
+    },
+    {
+      "effect": true,
+      "app": null,
+      "platform": "database",
+      "suite": "MongoDB, 50 tests",
+      "tool": "Testcontainers",
+      "mode": "next",
+      "how": "one container for the run, a new database for each test; its container is reused, next to the session of EveryTest",
+      "count": 50,
+      "versions": {
+        "tool": "Testcontainers 12.2.4, Vitest 5.1.2",
+        "everytest": "everytest 0.0.1"
+      },
+      "commit": "611718e",
+      "same": [
+        50,
+        50
+      ],
+      "atOnce": "8 against 2",
+      "total": {
+        "tool": {
+          "rounds": 7,
+          "median": 1.2233,
+          "low": 1.127,
+          "high": 1.2895
+        },
+        "everytest": {
+          "rounds": 7,
+          "median": 0.192,
+          "low": 0.1907,
+          "high": 0.1973
+        }
+      },
+      "run": 53211720599,
+      "machine": "linux",
+      "date": "2027-01-01",
+      "id": "database-mongodb-testcontainers-next-8-against-2-50-50"
+    },
+    {
+      "effect": true,
+      "app": null,
+      "platform": "database",
+      "suite": "Redis",
+      "tool": "Testcontainers",
+      "mode": "first",
+      "how": "one container for the run, emptied after each test, so one test at a time; no container and no session of EveryTest is running",
+      "count": 1,
+      "versions": {
+        "tool": "Testcontainers 12.2.4, Vitest 5.1.2",
+        "everytest": "everytest 0.0.1"
+      },
+      "commit": "611718e",
+      "same": [
+        1,
+        1
+      ],
+      "atOnce": 1,
+      "total": {
+        "tool": {
+          "rounds": 7,
+          "median": 1.2388,
+          "low": 1.2119,
+          "high": 1.2666
+        },
+        "everytest": {
+          "rounds": 7,
+          "median": 0.359,
+          "low": 0.3544,
+          "high": 0.3842
+        }
+      },
+      "run": 53211720599,
+      "machine": "linux",
+      "date": "2027-01-01",
+      "id": "database-redis-testcontainers-first-1-1-1"
+    },
+    {
+      "effect": true,
+      "app": null,
+      "platform": "database",
+      "suite": "Redis",
+      "tool": "Testcontainers",
+      "mode": "next",
+      "how": "one container for the run, emptied after each test, so one test at a time; its container is reused, next to the session of EveryTest",
+      "count": 1,
+      "versions": {
+        "tool": "Testcontainers 12.2.4, Vitest 5.1.2",
+        "everytest": "everytest 0.0.1"
+      },
+      "commit": "611718e",
+      "same": [
+        1,
+        1
+      ],
+      "atOnce": 1,
+      "total": {
+        "tool": {
+          "rounds": 7,
+          "median": 0.9512,
+          "low": 0.9426,
+          "high": 0.965
+        },
+        "everytest": {
+          "rounds": 7,
+          "median": 0.0126,
+          "low": 0.0115,
+          "high": 0.0136
+        }
+      },
+      "run": 53211720599,
+      "machine": "linux",
+      "date": "2027-01-01",
+      "id": "database-redis-testcontainers-next-1-1-1"
+    },
+    {
+      "effect": true,
+      "app": null,
+      "platform": "database",
+      "suite": "Redis, 50 tests",
+      "tool": "Testcontainers",
+      "mode": "first",
+      "how": "one container for the run, emptied after each test, so one test at a time; no container and no session of EveryTest is running",
+      "count": 50,
+      "versions": {
+        "tool": "Testcontainers 12.2.4, Vitest 5.1.2",
+        "everytest": "everytest 0.0.1"
+      },
+      "commit": "611718e",
+      "same": [
+        50,
+        50
+      ],
+      "atOnce": "1 against 2",
+      "total": {
+        "tool": {
+          "rounds": 7,
+          "median": 0.9022,
+          "low": 0.8757,
+          "high": 0.9618
+        },
+        "everytest": {
+          "rounds": 7,
+          "median": 0.3773,
+          "low": 0.3532,
+          "high": 0.392
+        }
+      },
+      "run": 53211720599,
+      "machine": "linux",
+      "date": "2027-01-01",
+      "id": "database-redis-testcontainers-first-1-against-2-50-50"
+    },
+    {
+      "effect": true,
+      "app": null,
+      "platform": "database",
+      "suite": "Redis, 50 tests",
+      "tool": "Testcontainers",
+      "mode": "next",
+      "how": "one container for the run, emptied after each test, so one test at a time; its container is reused, next to the session of EveryTest",
+      "count": 50,
+      "versions": {
+        "tool": "Testcontainers 12.2.4, Vitest 5.1.2",
+        "everytest": "everytest 0.0.1"
+      },
+      "commit": "611718e",
+      "same": [
+        50,
+        50
+      ],
+      "atOnce": "1 against 2",
+      "total": {
+        "tool": {
+          "rounds": 7,
+          "median": 0.678,
+          "low": 0.6714,
+          "high": 0.6858
+        },
+        "everytest": {
+          "rounds": 7,
+          "median": 0.0631,
+          "low": 0.0593,
+          "high": 0.0652
+        }
+      },
+      "run": 53211720599,
+      "machine": "linux",
+      "date": "2027-01-01",
+      "id": "database-redis-testcontainers-next-1-against-2-50-50"
+    },
+    {
+      "effect": true,
+      "app": null,
+      "platform": "database",
+      "suite": "S3",
+      "tool": "Testcontainers",
+      "mode": "first",
+      "how": "one container for the run, a new bucket for each test; no container and no session of EveryTest is running",
+      "count": 1,
+      "versions": {
+        "tool": "Testcontainers 12.2.4, Vitest 5.1.2",
+        "everytest": "everytest 0.0.1"
+      },
+      "commit": "611718e",
+      "same": [
+        1,
+        1
+      ],
+      "atOnce": 1,
+      "total": {
+        "tool": {
+          "rounds": 7,
+          "median": 0.833,
+          "low": 0.8212,
+          "high": 0.8461
+        },
+        "everytest": {
+          "rounds": 7,
+          "median": 0.2259,
+          "low": 0.2042,
+          "high": 0.2344
+        }
+      },
+      "run": 53211720599,
+      "machine": "linux",
+      "date": "2027-01-01",
+      "id": "database-s3-testcontainers-first-1-1-1"
+    },
+    {
+      "effect": true,
+      "app": null,
+      "platform": "database",
+      "suite": "S3",
+      "tool": "Testcontainers",
+      "mode": "next",
+      "how": "one container for the run, a new bucket for each test; its container is reused, next to the session of EveryTest",
+      "count": 1,
+      "versions": {
+        "tool": "Testcontainers 12.2.4, Vitest 5.1.2",
+        "everytest": "everytest 0.0.1"
+      },
+      "commit": "611718e",
+      "same": [
+        1,
+        1
+      ],
+      "atOnce": 1,
+      "total": {
+        "tool": {
+          "rounds": 7,
+          "median": 0.9969,
+          "low": 0.9549,
+          "high": 1.0089
+        },
+        "everytest": {
+          "rounds": 7,
+          "median": 0.016,
+          "low": 0.0144,
+          "high": 0.0174
+        }
+      },
+      "run": 53211720599,
+      "machine": "linux",
+      "date": "2027-01-01",
+      "id": "database-s3-testcontainers-next-1-1-1"
+    },
+    {
+      "effect": true,
+      "app": null,
+      "platform": "database",
+      "suite": "S3, 50 tests",
+      "tool": "Testcontainers",
+      "mode": "first",
+      "how": "one container for the run, a new bucket for each test; no container and no session of EveryTest is running",
+      "count": 50,
+      "versions": {
+        "tool": "Testcontainers 12.2.4, Vitest 5.1.2",
+        "everytest": "everytest 0.0.1"
+      },
+      "commit": "611718e",
+      "same": [
+        50,
+        50
+      ],
+      "atOnce": "8 against 2",
+      "total": {
+        "tool": {
+          "rounds": 7,
+          "median": 1.1465,
+          "low": 1.1032,
+          "high": 1.2214
+        },
+        "everytest": {
+          "rounds": 7,
+          "median": 0.4199,
+          "low": 0.4001,
+          "high": 0.4384
+        }
+      },
+      "run": 53211720599,
+      "machine": "linux",
+      "date": "2027-01-01",
+      "id": "database-s3-testcontainers-first-8-against-2-50-50"
+    },
+    {
+      "effect": true,
+      "app": null,
+      "platform": "database",
+      "suite": "S3, 50 tests",
+      "tool": "Testcontainers",
+      "mode": "next",
+      "how": "one container for the run, a new bucket for each test; its container is reused, next to the session of EveryTest",
+      "count": 50,
+      "versions": {
+        "tool": "Testcontainers 12.2.4, Vitest 5.1.2",
+        "everytest": "everytest 0.0.1"
+      },
+      "commit": "611718e",
+      "same": [
+        50,
+        50
+      ],
+      "atOnce": "8 against 2",
+      "total": {
+        "tool": {
+          "rounds": 7,
+          "median": 1.0164,
+          "low": 1.0071,
+          "high": 1.0239
+        },
+        "everytest": {
+          "rounds": 7,
+          "median": 0.1629,
+          "low": 0.1597,
+          "high": 0.1675
+        }
+      },
+      "run": 53211720599,
+      "machine": "linux",
+      "date": "2027-01-01",
+      "id": "database-s3-testcontainers-next-8-against-2-50-50"
+    },
+    {
+      "effect": true,
+      "app": null,
+      "platform": "database",
+      "suite": "MySQL",
+      "tool": "Testcontainers",
+      "mode": "first",
+      "how": "one container for the run, a new database with the schema for each test; no container and no session of EveryTest is running",
+      "count": 1,
+      "versions": {
+        "tool": "Testcontainers 12.2.4, Vitest 5.1.2",
+        "everytest": "everytest 0.0.1"
+      },
+      "commit": "611718e",
+      "same": [
+        1,
+        1
+      ],
+      "atOnce": 1,
+      "total": {
+        "tool": {
+          "rounds": 7,
+          "median": 8.1658,
+          "low": 7.9204,
+          "high": 8.2492
+        },
+        "everytest": {
+          "rounds": 7,
+          "median": 2.7969,
+          "low": 2.7488,
+          "high": 2.8262
+        }
+      },
+      "run": 53211720599,
+      "machine": "linux",
+      "date": "2027-01-01",
+      "id": "database-mysql-testcontainers-first-1-1-1"
+    },
+    {
+      "effect": true,
+      "app": null,
+      "platform": "database",
+      "suite": "MySQL",
+      "tool": "Testcontainers",
+      "mode": "next",
+      "how": "one container for the run, a new database with the schema for each test; its container is reused, next to the session of EveryTest",
+      "count": 1,
+      "versions": {
+        "tool": "Testcontainers 12.2.4, Vitest 5.1.2",
+        "everytest": "everytest 0.0.1"
+      },
+      "commit": "611718e",
+      "same": [
+        1,
+        1
+      ],
+      "atOnce": 1,
+      "total": {
+        "tool": {
+          "rounds": 7,
+          "median": 0.5709,
+          "low": 0.5422,
+          "high": 0.6224
+        },
+        "everytest": {
+          "rounds": 7,
+          "median": 0.0131,
+          "low": 0.0122,
+          "high": 0.0136
+        }
+      },
+      "run": 53211720599,
+      "machine": "linux",
+      "date": "2027-01-01",
+      "id": "database-mysql-testcontainers-next-1-1-1"
+    },
+    {
+      "effect": true,
+      "app": null,
+      "platform": "database",
+      "suite": "MySQL, 50 tests",
+      "tool": "Testcontainers",
+      "mode": "first",
+      "how": "one container for the run, a new database with the schema for each test; no container and no session of EveryTest is running",
+      "count": 50,
+      "versions": {
+        "tool": "Testcontainers 12.2.4, Vitest 5.1.2",
+        "everytest": "everytest 0.0.1"
+      },
+      "commit": "611718e",
+      "same": [
+        50,
+        50
+      ],
+      "atOnce": "8 against 2",
+      "total": {
+        "tool": {
+          "rounds": 7,
+          "median": 6.0108,
+          "low": 5.9909,
+          "high": 6.1545
+        },
+        "everytest": {
+          "rounds": 7,
+          "median": 2.7441,
+          "low": 2.7333,
+          "high": 2.7607
+        }
+      },
+      "run": 53211720599,
+      "machine": "linux",
+      "date": "2027-01-01",
+      "id": "database-mysql-testcontainers-first-8-against-2-50-50"
+    },
+    {
+      "effect": true,
+      "app": null,
+      "platform": "database",
+      "suite": "MySQL, 50 tests",
+      "tool": "Testcontainers",
+      "mode": "next",
+      "how": "one container for the run, a new database with the schema for each test; its container is reused, next to the session of EveryTest",
+      "count": 50,
+      "versions": {
+        "tool": "Testcontainers 12.2.4, Vitest 5.1.2",
+        "everytest": "everytest 0.0.1"
+      },
+      "commit": "611718e",
+      "same": [
+        50,
+        50
+      ],
+      "atOnce": "8 against 2",
+      "total": {
+        "tool": {
+          "rounds": 7,
+          "median": 0.8291,
+          "low": 0.8149,
+          "high": 0.9237
+        },
+        "everytest": {
+          "rounds": 7,
+          "median": 0.2448,
+          "low": 0.237,
+          "high": 0.2628
+        }
+      },
+      "run": 53211720599,
+      "machine": "linux",
+      "date": "2027-01-01",
+      "id": "database-mysql-testcontainers-next-8-against-2-50-50"
+    },
+    {
+      "effect": true,
+      "app": null,
+      "platform": "database",
+      "suite": "RabbitMQ",
+      "tool": "Testcontainers",
+      "mode": "first",
+      "how": "one container for the run, a new queue for each test; no container and no session of EveryTest is running",
+      "count": 1,
+      "versions": {
+        "tool": "Testcontainers 12.2.4, Vitest 5.1.2",
+        "everytest": "everytest 0.0.1"
+      },
+      "commit": "611718e",
+      "same": [
+        1,
+        1
+      ],
+      "atOnce": 1,
+      "total": {
+        "tool": {
+          "rounds": 7,
+          "median": 2.4678,
+          "low": 2.4047,
+          "high": 2.5257
+        },
+        "everytest": {
+          "rounds": 7,
+          "median": 1.9065,
+          "low": 1.8195,
+          "high": 1.9215
+        }
+      },
+      "run": 53211720599,
+      "machine": "linux",
+      "date": "2027-01-01",
+      "id": "database-rabbitmq-testcontainers-first-1-1-1"
+    },
+    {
+      "effect": true,
+      "app": null,
+      "platform": "database",
+      "suite": "RabbitMQ",
+      "tool": "Testcontainers",
+      "mode": "next",
+      "how": "one container for the run, a new queue for each test; its container is reused, next to the session of EveryTest",
+      "count": 1,
+      "versions": {
+        "tool": "Testcontainers 12.2.4, Vitest 5.1.2",
+        "everytest": "everytest 0.0.1"
+      },
+      "commit": "611718e",
+      "same": [
+        1,
+        1
+      ],
+      "atOnce": 1,
+      "total": {
+        "tool": {
+          "rounds": 7,
+          "median": 0.6503,
+          "low": 0.6437,
+          "high": 0.6976
+        },
+        "everytest": {
+          "rounds": 7,
+          "median": 0.0286,
+          "low": 0.0264,
+          "high": 0.0311
+        }
+      },
+      "run": 53211720599,
+      "machine": "linux",
+      "date": "2027-01-01",
+      "id": "database-rabbitmq-testcontainers-next-1-1-1"
+    },
+    {
+      "effect": true,
+      "app": null,
+      "platform": "database",
+      "suite": "RabbitMQ, 50 tests",
+      "tool": "Testcontainers",
+      "mode": "first",
+      "how": "one container for the run, a new queue for each test; no container and no session of EveryTest is running",
+      "count": 50,
+      "versions": {
+        "tool": "Testcontainers 12.2.4, Vitest 5.1.2",
+        "everytest": "everytest 0.0.1"
+      },
+      "commit": "611718e",
+      "same": [
+        50,
+        50
+      ],
+      "atOnce": "8 against 2",
+      "total": {
+        "tool": {
+          "rounds": 7,
+          "median": 4.1114,
+          "low": 3.9879,
+          "high": 4.177
+        },
+        "everytest": {
+          "rounds": 7,
+          "median": 4.0268,
+          "low": 3.99,
+          "high": 4.2433
+        }
+      },
+      "run": 53211720599,
+      "machine": "linux",
+      "date": "2027-01-01",
+      "id": "database-rabbitmq-testcontainers-first-8-against-2-50-50"
+    },
+    {
+      "effect": true,
+      "app": null,
+      "platform": "database",
+      "suite": "RabbitMQ, 50 tests",
+      "tool": "Testcontainers",
+      "mode": "next",
+      "how": "one container for the run, a new queue for each test; its container is reused, next to the session of EveryTest",
+      "count": 50,
+      "versions": {
+        "tool": "Testcontainers 12.2.4, Vitest 5.1.2",
+        "everytest": "everytest 0.0.1"
+      },
+      "commit": "611718e",
+      "same": [
+        50,
+        50
+      ],
+      "atOnce": "8 against 2",
+      "total": {
+        "tool": {
+          "rounds": 7,
+          "median": 0.8604,
+          "low": 0.8497,
+          "high": 0.9732
+        },
+        "everytest": {
+          "rounds": 7,
+          "median": 0.7828,
+          "low": 0.7522,
+          "high": 0.8222
+        }
+      },
+      "run": 53211720599,
+      "machine": "linux",
+      "date": "2027-01-01",
+      "id": "database-rabbitmq-testcontainers-next-8-against-2-50-50"
+    },
+    {
+      "id": "electron-electron-example-app-playwright-first-1",
+      "effect": true,
+      "app": 1.355,
+      "platform": "electron",
+      "suite": "Electron example app",
+      "tool": "Playwright",
+      "mode": "first",
+      "atOnce": 1,
+      "how": "one worker, Electron 45.8.2",
+      "count": 8,
+      "versions": {
+        "tool": "1.66.1",
+        "everytest": "0.0.1"
+      },
+      "commit": "1b72077",
+      "same": [
+        8,
+        8
+      ],
+      "total": {
+        "tool": {
+          "rounds": 20,
+          "median": 2.895,
+          "low": 2.81,
+          "high": 3
+        },
+        "everytest": {
+          "rounds": 20,
+          "median": 1.99,
+          "low": 1.91,
+          "high": 2.07
+        }
+      },
+      "run": 53165121512,
+      "machine": "linux",
+      "date": "2027-01-01"
+    },
+    {
+      "id": "electron-electron-example-app-playwright-first-1-mac",
+      "effect": true,
+      "app": 3.07,
+      "platform": "electron",
+      "suite": "Electron example app",
+      "tool": "Playwright",
+      "mode": "first",
+      "atOnce": 1,
+      "how": "one worker, Electron 45.8.2",
+      "count": 8,
+      "versions": {
+        "tool": "1.66.1",
+        "everytest": "0.0.1"
+      },
+      "commit": "1b72077",
+      "same": [
+        8,
+        8
+      ],
+      "total": {
+        "tool": {
+          "rounds": 20,
+          "median": 5.035,
+          "low": 4.55,
+          "high": 6.96
+        },
+        "everytest": {
+          "rounds": 20,
+          "median": 4.02,
+          "low": 3.61,
+          "high": 5.05
+        }
+      },
+      "run": 53165121512,
+      "machine": "mac",
+      "date": "2027-01-01"
+    },
+    {
+      "id": "windows-notes-winappdriver-first-1",
+      "effect": true,
+      "app": 0.48,
+      "platform": "windows",
+      "tool": "WinAppDriver",
+      "how": "asked directly, without a test runner",
+      "versions": {
+        "tool": "1.2.200902003",
+        "everytest": "0.0.1"
+      },
+      "commit": "1de98db",
+      "machine": "windows",
+      "mode": "first",
+      "suite": "Notes",
+      "atOnce": 1,
+      "count": 4,
+      "same": [
+        4,
+        4
+      ],
+      "total": {
+        "tool": {
+          "rounds": 10,
+          "median": 4.455,
+          "low": 4.4,
+          "high": 4.7
+        },
+        "everytest": {
+          "rounds": 10,
+          "median": 1.43,
+          "low": 1.42,
+          "high": 1.49
+        }
+      },
+      "run": 53200924153,
+      "date": "2027-01-01"
+    },
+    {
+      "id": "windows-every-action-once-and-twice-winappdriver-first-1",
+      "effect": true,
+      "app": 2.46,
+      "platform": "windows",
+      "tool": "WinAppDriver",
+      "how": "asked directly, without a test runner",
+      "versions": {
+        "tool": "1.2.200902003",
+        "everytest": "0.0.1"
+      },
+      "commit": "1de98db",
+      "machine": "windows",
+      "mode": "first",
+      "suite": "Every action, once and twice",
+      "atOnce": 1,
+      "count": 22,
+      "same": [
+        22,
+        22
+      ],
+      "total": {
+        "tool": {
+          "rounds": 10,
+          "median": 36.37,
+          "low": 36.04,
+          "high": 36.81
+        },
+        "everytest": {
+          "rounds": 10,
+          "median": 6.725,
+          "low": 6.59,
+          "high": 7.28
+        }
+      },
+      "run": 53200924153,
+      "date": "2027-01-01"
+    },
+    {
+      "id": "windows-lists-of-100-rows-winappdriver-first-1",
+      "effect": true,
+      "app": 0.28,
+      "platform": "windows",
+      "tool": "WinAppDriver",
+      "how": "asked directly, without a test runner",
+      "versions": {
+        "tool": "1.2.200902003",
+        "everytest": "0.0.1"
+      },
+      "commit": "1de98db",
+      "machine": "windows",
+      "mode": "first",
+      "suite": "Lists of 100 rows",
+      "atOnce": 1,
+      "count": 2,
+      "same": [
+        2,
+        2
+      ],
+      "total": {
+        "tool": {
+          "rounds": 10,
+          "median": 31.595,
+          "low": 31.29,
+          "high": 32.23
+        },
+        "everytest": {
+          "rounds": 10,
+          "median": 3.695,
+          "low": 3.45,
+          "high": 3.95
+        }
+      },
+      "run": 53200924153,
+      "date": "2027-01-01"
+    },
+    {
+      "id": "windows-notes-tests-that-must-fail-winappdriver-first-1",
+      "effect": true,
+      "app": 0.26,
+      "platform": "windows",
+      "tool": "WinAppDriver",
+      "how": "asked directly, without a test runner",
+      "versions": {
+        "tool": "1.2.200902003",
+        "everytest": "0.0.1"
+      },
+      "commit": "1de98db",
+      "machine": "windows",
+      "mode": "first",
+      "suite": "Notes, tests that must fail",
+      "own": 4,
+      "atOnce": 1,
+      "count": 2,
+      "same": [
+        2,
+        2
+      ],
+      "planted": [
+        2,
+        2
+      ],
+      "total": {
+        "tool": {
+          "rounds": 10,
+          "median": 5.02,
+          "low": 4.98,
+          "high": 5.24
+        },
+        "everytest": {
+          "rounds": 10,
+          "median": 4.525,
+          "low": 4.48,
+          "high": 4.58
+        }
+      },
+      "run": 53200924153,
+      "date": "2027-01-01"
+    },
+    {
+      "id": "mac-notes-appium-first-1",
+      "effect": true,
+      "app": null,
+      "platform": "mac",
+      "tool": "Appium",
+      "how": "Mac2 driver 5.7.1, one warm session for all tests",
+      "versions": {
+        "tool": "4.2.0",
+        "everytest": "0.0.1"
+      },
+      "commit": "fea4dc7",
+      "machine": "mac",
+      "mode": "first",
+      "suite": "Notes",
+      "atOnce": 1,
+      "count": 4,
+      "same": [
+        4,
+        4
+      ],
+      "total": {
+        "tool": {
+          "rounds": 10,
+          "median": 15.865,
+          "low": 15.64,
+          "high": 16.53
+        },
+        "everytest": {
+          "rounds": 10,
+          "median": 3.145,
+          "low": 2.77,
+          "high": 4.13
+        }
+      },
+      "run": 53135350772,
+      "date": "2027-01-01"
+    },
+    {
+      "id": "mac-notes-appium-next-1",
+      "effect": true,
+      "app": null,
+      "platform": "mac",
+      "tool": "Appium",
+      "how": "Mac2 driver 5.7.1, one warm session for all tests",
+      "versions": {
+        "tool": "4.2.0",
+        "everytest": "0.0.1"
+      },
+      "commit": "fea4dc7",
+      "machine": "mac",
+      "mode": "next",
+      "suite": "Notes",
+      "atOnce": 1,
+      "count": 4,
+      "same": [
+        4,
+        4
+      ],
+      "total": {
+        "tool": {
+          "rounds": 10,
+          "median": 15.865,
+          "low": 15.64,
+          "high": 16.53
+        },
+        "everytest": {
+          "rounds": 10,
+          "median": 3.245,
+          "low": 2.9,
+          "high": 3.66
+        }
+      },
+      "run": 53135350772,
+      "date": "2027-01-01"
+    },
+    {
+      "id": "mac-every-action-once-and-twice-appium-first-1",
+      "effect": true,
+      "app": null,
+      "platform": "mac",
+      "tool": "Appium",
+      "how": "Mac2 driver 5.7.1, one warm session for all tests",
+      "versions": {
+        "tool": "4.2.0",
+        "everytest": "0.0.1"
+      },
+      "commit": "fea4dc7",
+      "machine": "mac",
+      "mode": "first",
+      "suite": "Every action, once and twice",
+      "atOnce": 1,
+      "count": 20,
+      "same": [
+        20,
+        20
+      ],
+      "total": {
+        "tool": {
+          "rounds": 5,
+          "median": 112.58,
+          "low": 99.56,
+          "high": 117.05
+        },
+        "everytest": {
+          "rounds": 5,
+          "median": 39.42,
+          "low": 33.42,
+          "high": 39.85
+        }
+      },
+      "run": 53135350772,
+      "date": "2027-01-01"
+    },
+    {
+      "id": "mac-notes-tests-that-must-fail-appium-first-1",
+      "effect": true,
+      "app": null,
+      "platform": "mac",
+      "tool": "Appium",
+      "how": "Mac2 driver 5.7.1, one warm session for all tests",
+      "versions": {
+        "tool": "4.2.0",
+        "everytest": "0.0.1"
+      },
+      "commit": "fea4dc7",
+      "machine": "mac",
+      "mode": "first",
+      "suite": "Notes, tests that must fail",
+      "own": 4,
+      "atOnce": 1,
+      "count": 2,
+      "same": [
+        2,
+        2
+      ],
+      "planted": [
+        2,
+        2
+      ],
+      "total": {
+        "tool": {
+          "rounds": 3,
+          "median": 8.88,
+          "low": 8.7,
+          "high": 8.94
+        },
+        "everytest": {
+          "rounds": 3,
+          "median": 5.19,
+          "low": 4.88,
+          "high": 5.69
+        }
+      },
+      "run": 53135350772,
+      "date": "2027-01-01"
+    },
+    {
+      "id": "iphone-iphone-shopping-list-appium-first-1",
+      "platform": "iphone",
+      "suite": "iPhone shopping list",
+      "tool": "Appium",
+      "mode": "first",
+      "atOnce": 1,
+      "how": "XCUITest driver 13.16.1 with its ready-made agent, no waiting for idle, Mocha, one session for all tests; its server and agent kept running for later runs",
+      "count": 5,
+      "versions": {
+        "tool": "4.1.0",
+        "everytest": "0.0.1"
+      },
+      "commit": "47cef05",
+      "machine": "iphone",
+      "date": "2027-01-01",
+      "run": 53163980617,
+      "same": [
+        5,
+        5
+      ],
+      "effect": false,
+      "planted": [
+        7,
+        7
+      ],
+      "total": {
+        "tool": {
+          "rounds": 7,
+          "median": 72.1542,
+          "low": 59.9886,
+          "high": 88.318
+        },
+        "everytest": {
+          "rounds": 7,
+          "median": 56.3253,
+          "low": 51.9025,
+          "high": 67.4092
+        }
+      },
+      "app": null
+    },
+    {
+      "id": "iphone-iphone-shopping-list-appium-next-1",
+      "platform": "iphone",
+      "suite": "iPhone shopping list",
+      "tool": "Appium",
+      "mode": "next",
+      "atOnce": 1,
+      "how": "XCUITest driver 13.16.1 with its ready-made agent, no waiting for idle, Mocha, one session for all tests; its server and agent kept running for later runs",
+      "count": 5,
+      "versions": {
+        "tool": "4.1.0",
+        "everytest": "0.0.1"
+      },
+      "commit": "47cef05",
+      "machine": "iphone",
+      "date": "2027-01-01",
+      "run": 53163980617,
+      "same": [
+        5,
+        5
+      ],
+      "effect": true,
+      "planted": [
+        7,
+        7
+      ],
+      "total": {
+        "tool": {
+          "rounds": 7,
+          "median": 60.4526,
+          "low": 48.6199,
+          "high": 70.8818
+        },
+        "everytest": {
+          "rounds": 7,
+          "median": 48.6164,
+          "low": 43.2341,
+          "high": 69.0056
+        }
+      },
+      "app": null
+    },
+    {
+      "id": "iphone-iphone-shopping-list-appium-failure-1",
+      "platform": "iphone",
+      "suite": "iPhone shopping list",
+      "tool": "Appium",
+      "mode": "failure",
+      "atOnce": 1,
+      "how": "XCUITest driver 13.16.1 with its ready-made agent, no waiting for idle, Mocha, one session for all tests; its server and agent kept running for later runs",
+      "count": 1,
+      "versions": {
+        "tool": "4.1.0",
+        "everytest": "0.0.1"
+      },
+      "commit": "47cef05",
+      "machine": "iphone",
+      "date": "2027-01-01",
+      "run": 53163980617,
+      "same": [
+        1,
+        1
+      ],
+      "effect": true,
+      "planted": [
+        7,
+        7
+      ],
+      "total": {
+        "tool": {
+          "rounds": 7,
+          "median": 13.5579,
+          "low": 9.9203,
+          "high": 19.3953
+        },
+        "everytest": {
+          "rounds": 7,
+          "median": 12.6109,
+          "low": 8.7202,
+          "high": 64.8284
+        }
+      },
+      "app": null
     }
   ],
   "noRival": [

@@ -1,6 +1,14 @@
 //! Runs programs.
 
-use std::{cell::RefCell, cmp::Ordering, future::poll_fn, rc::Rc, sync::Arc, task::Poll, time::Duration};
+use std::{
+    cell::{OnceCell, RefCell},
+    cmp::Ordering,
+    future::poll_fn,
+    rc::Rc,
+    sync::Arc,
+    task::Poll,
+    time::Duration,
+};
 
 use everytest_language::{
     Binary, Class, Entry, Expr, ExprKind, Function, Item, Logical, Method, MethodKind, Name, Parameter, Pattern, Stmt, StmtKind,
@@ -12,7 +20,7 @@ use super::{
     World,
     bigint::{self, Big},
     bridge::{self, Remote},
-    browser, builtins,
+    browser, builtins, counting,
     events::Blame,
     iterators::{Generator, Meeting, Steps},
     plugin::Subject,
@@ -35,6 +43,8 @@ const OWNER: &str = "\0owner";
 const CLASS: &str = "class of this";
 /// Where a generator meets whoever goes through it.
 const MEETING: &str = "yield";
+/// The class that `new` was asked of, while an object is being made in Node.
+const TARGET: &str = "new.target";
 
 /// Functions that hand on what they are given without looking into it.
 const KEEPING: &[&str] =
@@ -200,6 +210,18 @@ async fn run_function(
     if world.depth.get() > DEEPEST {
         return Err(Stop::named("RangeError", "Maximum call stack size exceeded"));
     }
+    if counting::only_looks(function, scope, &arguments) {
+        let inner = enter(world, function, scope, None, None, arguments.clone()).await?;
+        inner.limit_turns(counting::FEW);
+        match run_body(world, function, &inner).await {
+            Err(Stop::Long) => {}
+            ended => return ended,
+        }
+        // Nothing has changed yet, so it can begin again in Node.
+        if let Some(answer) = Box::pin(counting::answer(world, function, scope, &arguments)).await? {
+            return Ok(answer);
+        }
+    }
     let inner = enter(world, function, scope, this, owner, arguments).await?;
     run_body(world, function, &inner).await
 }
@@ -340,6 +362,7 @@ async fn turn(world: &Rc<World>, body: &[Stmt], scope: &Rc<Scope>) -> Flow<bool>
 
 pub async fn statement(world: &Rc<World>, statement: &Stmt, scope: &Rc<Scope>) -> Flow<()> {
     match &statement.kind {
+        StmtKind::Expr(value) if counted(world, value, scope) => Ok(()),
         StmtKind::Expr(value) => {
             let called = if let ExprKind::Wait(called) = &value.kind { called } else { value };
             if let ExprKind::Call { callee, .. } = &called.kind {
@@ -349,7 +372,7 @@ pub async fn statement(world: &Rc<World>, statement: &Stmt, scope: &Rc<Scope>) -
         }
         StmtKind::Let { pattern, value } => {
             let value = match value {
-                Some(value) => evaluate(world, value, scope).await?,
+                Some(value) => now(world, value, scope).await?,
                 None => Value::Undefined,
             };
             bind(world, scope, pattern, value).await.map_err(|stop| stop.at(|| scope.place(statement.at)))
@@ -361,8 +384,8 @@ pub async fn statement(world: &Rc<World>, statement: &Stmt, scope: &Rc<Scope>) -
             Ok(())
         }
         StmtKind::If { condition, then, otherwise } => {
-            let chosen = if evaluate(world, condition, scope).await?.is_true() { then } else { otherwise };
-            block(world, chosen, scope).await
+            let chosen = if now(world, condition, scope).await?.is_true() { then } else { otherwise };
+            if chosen.is_empty() { Ok(()) } else { block(world, chosen, scope).await }
         }
         StmtKind::ForEach { pattern, list, body } => {
             let list = evaluate(world, list, scope).await?;
@@ -384,17 +407,23 @@ pub async fn statement(world: &Rc<World>, statement: &Stmt, scope: &Rc<Scope>) -
             let mut scope = Rc::clone(scope);
             loop {
                 if let Some(condition) = condition
-                    && !evaluate(world, condition, &scope).await?.is_true()
+                    && !now(world, condition, &scope).await?.is_true()
                 {
                     return Ok(());
                 }
                 if !turn(world, body, &scope).await? {
                     return Ok(());
                 }
-                if *counts {
+                if !scope.take_turn() {
+                    return Err(Stop::Long);
+                }
+                // Without a closure or work that holds it, nobody can tell this turn's variables from the next one's.
+                if *counts && Rc::strong_count(&scope) > 1 {
                     scope = scope.next_turn();
                 }
-                if let Some(after) = after {
+                if let Some(after) = after
+                    && !counted(world, after, &scope)
+                {
                     evaluate(world, after, &scope).await?;
                 }
             }
@@ -459,13 +488,22 @@ pub async fn statement(world: &Rc<World>, statement: &Stmt, scope: &Rc<Scope>) -
 // --- classes ---
 
 async fn define_class(world: &Rc<World>, class: &Arc<Class>, scope: &Rc<Scope>) -> Flow<Value> {
+    let mut above = None;
     let (parent, error) = match &class.extends {
         Some(parent) => match evaluate(world, parent, scope).await? {
             Value::Class(parent) => {
                 let error = parent.error;
+                above = parent.in_node.get().cloned();
                 (Some(parent), error)
             }
             Value::Native(native) if builtins::ERRORS.contains(&native.name) => (None, Some(native.name)),
+            other if let Some(remote) = other.as_host::<Remote>() => {
+                if !remote.is_callable {
+                    return Err(Stop::type_error(format!("Class extends value {} is not a constructor or null", other.show())));
+                }
+                above = Some(remote);
+                (None, None)
+            }
             other => return Err(Stop::gap(format_args!("a class that extends {}", other.show()))),
         },
         None => (None, None),
@@ -479,12 +517,18 @@ async fn define_class(world: &Rc<World>, class: &Arc<Class>, scope: &Rc<Scope>) 
         scope: Rc::clone(&inner),
         statics: Rc::default(),
         decorated: Decorated::default(),
+        in_node: OnceCell::new(),
     });
     inner.declare(&class.name, Value::Class(Rc::clone(&value)));
     for method in class.methods.iter().filter(|method| method.is_static && method.kind == MethodKind::Plain) {
         value.statics.fields.borrow_mut().insert(Arc::clone(&method.name), closure(&method.function, &inner));
     }
     let made = decorate(world, &value).await?;
+    if let Some(above) = above {
+        let methods = class.methods.iter().filter(|method| !method.is_static && !method.name.starts_with('#'));
+        let members: Vec<_> = methods.map(|method| (method, method_of(&value, &method.function, &method.name))).collect();
+        above.extend(world, &value, &members).await?;
+    }
     let of_class = Scope::inside(&inner);
     of_class.declare(&THIS.into(), Value::Class(Rc::clone(&value)));
     for field in class.fields.iter().filter(|field| field.is_static) {
@@ -495,6 +539,15 @@ async fn define_class(world: &Rc<World>, class: &Arc<Class>, scope: &Rc<Scope>) 
         value.statics.fields.borrow_mut().insert(Arc::clone(&field.name), initial);
     }
     Ok(made)
+}
+
+/// A method of a class as a value, or what a decorator made of it.
+fn method_of(owner: &Rc<ClassValue>, function: &Arc<Function>, name: &str) -> Value {
+    let decorated = owner.decorated.methods.borrow().get(name).cloned();
+    decorated.unwrap_or_else(|| {
+        let (function, scope) = (Arc::clone(function), Rc::clone(&owner.scope));
+        Value::Function(Rc::new(Closure { function, scope, class: Some(Rc::clone(owner)) }))
+    })
 }
 
 /// Lets the decorators of a class change it, and answers what became of it.
@@ -584,7 +637,7 @@ fn construct<'a>(
         match (&class.class.constructor, &class.parent) {
             (Some(constructor), parent) => {
                 if parent.is_none() && class.error.is_none() {
-                    initialize(world, class, this).await?;
+                    initialize(world, class, &Value::Object(Rc::clone(this))).await?;
                 }
                 let this = Some(Value::Object(Rc::clone(this)));
 
@@ -595,16 +648,51 @@ fn construct<'a>(
             }
             (None, Some(parent)) => {
                 construct(world, parent, this, arguments).await?;
-                initialize(world, class, this).await
+                initialize(world, class, &Value::Object(Rc::clone(this))).await
             }
             (None, None) => {
                 if let Some(kind) = class.error {
                     become_error(world, this, kind, arguments).await?;
                 }
-                initialize(world, class, this).await
+                initialize(world, class, &Value::Object(Rc::clone(this))).await
             }
         }
     })
+}
+
+/// Makes an object of a class that extends one in Node, where the object lives. `target` is the class that `new` was asked of.
+fn make_in_node<'a>(
+    world: &'a Rc<World>,
+    class: &'a Rc<ClassValue>,
+    target: &'a Rc<ClassValue>,
+    arguments: Vec<Value>,
+) -> Running<'a, Value> {
+    Box::pin(async move {
+        let Some(constructor) = &class.class.constructor else {
+            let this = make_above(world, class, target, arguments).await?;
+            initialize(world, class, &this).await?;
+            return Ok(this);
+        };
+        // `super` puts the object in here, as there is none before.
+        let coming = Rc::new(Object::default());
+        coming.fields.borrow_mut().insert(TARGET.into(), Value::Class(Rc::clone(target)));
+        let this = Some(Value::Object(Rc::clone(&coming)));
+        match run_function(world, constructor, &class.scope, this, Some(class), arguments).await? {
+            Value::Undefined => {}
+            _ => return Err(Stop::gap("a constructor that returns something")),
+        }
+        let what = "Must call super constructor in derived class before accessing 'this' or returning from derived constructor";
+        coming.get(THIS).ok_or_else(|| Stop::named("ReferenceError", what.to_owned()))
+    })
+}
+
+/// What `super(...)` does in a class that extends one in Node.
+async fn make_above(world: &Rc<World>, class: &Rc<ClassValue>, target: &Rc<ClassValue>, arguments: Vec<Value>) -> Flow<Value> {
+    if let Some(parent) = &class.parent {
+        return make_in_node(world, parent, target, arguments).await;
+    }
+    let in_node = target.in_node.get().ok_or_else(|| Stop::gap("a class in Node that is not there yet"))?;
+    in_node.make(world, target, &arguments).await
 }
 
 /// Gives a new object what the errors it extends have.
@@ -618,10 +706,10 @@ async fn become_error(world: &Rc<World>, this: &Rc<Object>, kind: &'static str, 
 }
 
 /// Gives a new object the fields its class declares.
-async fn initialize(world: &Rc<World>, class: &Rc<ClassValue>, this: &Rc<Object>) -> Flow<()> {
+async fn initialize(world: &Rc<World>, class: &Rc<ClassValue>, this: &Value) -> Flow<()> {
     let scope = Scope::inside(&class.scope);
-    scope.declare(&THIS.into(), Value::Object(Rc::clone(this)));
-    let this_value = || Some(Value::Object(Rc::clone(this)));
+    scope.declare(&THIS.into(), this.clone());
+    let this_value = || Some(this.clone());
     let initializers = class.decorated.initializers.borrow().clone();
     for initializer in initializers {
         call(world, &initializer, this_value(), Vec::new()).await?;
@@ -635,7 +723,11 @@ async fn initialize(world: &Rc<World>, class: &Rc<ClassValue>, this: &Rc<Object>
         for change in changes {
             value = call(world, &change, this_value(), vec![value]).await?;
         }
-        this.fields.borrow_mut().insert(Arc::clone(&field.name), value);
+        match this {
+            Value::Object(this) => drop(this.fields.borrow_mut().insert(Arc::clone(&field.name), value)),
+            _ if let Some(remote) = this.as_host::<Remote>() => remote.set_own(world, &field.name, value, true).await?,
+            _ => {}
+        }
     }
     Ok(())
 }
@@ -708,14 +800,19 @@ pub async fn member(world: &Rc<World>, object: &Value, name: &str) -> Flow<Value
         if is_getter {
             return begin_method(world, &function, owner, Some(object.clone()), Vec::new()).await;
         }
-        let decorated = owner.decorated.methods.borrow().get(name).cloned();
-        return Ok(decorated.unwrap_or_else(|| {
-            let scope = Rc::clone(&owner.scope);
-            Value::Function(Rc::new(Closure { function, scope, class: Some(owner) }))
-        }));
+        return Ok(method_of(&owner, &function, name));
     }
     if let Some(remote) = object.as_host::<Remote>() {
-        return remote.member(world, name).await;
+        let Some(own) = remote.own.get() else { return remote.member(world, name).await };
+        let field = own.fields.borrow().get(name).cloned();
+        return match (field, inherited(&own.class, name)) {
+            (Some(field), _) => Ok(field),
+            (_, Some((owner, function, true))) => begin_method(world, &function, owner, Some(object.clone()), Vec::new()).await,
+            (_, Some((owner, function, false))) => Ok(method_of(&owner, &function, name)),
+            _ if name == "constructor" => Ok(Value::Class(Rc::clone(&own.class))),
+            _ if name.starts_with('#') => Err(Stop::gap("a private member of another class")),
+            _ => remote.member(world, name).await,
+        };
     }
     if let Value::Error(error) = object
         && let Some(own) = &error.object
@@ -738,7 +835,26 @@ pub async fn member(world: &Rc<World>, object: &Value, name: &str) -> Flow<Value
         }
         return Ok(host.get(name).unwrap_or_else(|| bound(object, name)));
     }
+    if let Value::Class(class) = object
+        && let Some(in_node) = class.in_node.get()
+        && !has_static(class, name)
+        && !matches!(name, "name" | "prototype")
+    {
+        return in_node.member(world, name).await;
+    }
     builtins::member(object, name)
+}
+
+/// Whether a class of the test has a static member, itself or from one it extends.
+fn has_static(class: &Rc<ClassValue>, name: &str) -> bool {
+    class.statics.fields.borrow().contains_key(name) || class.parent.as_ref().is_some_and(|parent| has_static(parent, name))
+}
+
+/// Whether the test has the member itself, of an object in Node that its class made.
+fn is_own(object: &Value, name: &str) -> bool {
+    object.as_host::<Remote>().is_some_and(|remote| {
+        remote.own.get().is_some_and(|own| own.fields.borrow().contains_key(name) || inherited(&own.class, name).is_some())
+    })
 }
 
 /// Whether every object has the member `name` in JavaScript.
@@ -807,6 +923,10 @@ pub fn call_member<'a>(world: &'a Rc<World>, object: &'a Value, name: &'a Name, 
             {
                 call_member(world, &Value::Object(Rc::clone(own)), name, arguments).await
             }
+            Value::Host(_) if is_own(object, name) => {
+                let function = member(world, object, name).await?;
+                call(world, &function, Some(object.clone()), arguments).await
+            }
             Value::Host(host) => {
                 // A part of a buffer is made in Node.
                 if !matches!(&**name, "slice" | "subarray") {
@@ -819,14 +939,20 @@ pub fn call_member<'a>(world: &'a Rc<World>, object: &'a Value, name: &'a Name, 
                 browser::slow_down(world, host.kind(), name).await;
                 Ok(answer)
             }
-            Value::Class(class) => {
-                let mut class = Some(class);
+            Value::Class(own_class) => {
+                let mut class = Some(own_class);
                 while let Some(here) = class {
                     let function = here.statics.fields.borrow().get(name).cloned();
                     if let Some(function) = function {
                         return call(world, &function, Some(object.clone()), arguments).await;
                     }
                     class = here.parent.as_ref();
+                }
+                if let Some(in_node) = own_class.in_node.get()
+                    && accessor(own_class, name, MethodKind::Getter, true).is_none()
+                {
+                    let found = in_node.invoke(world, name, Some(name), &arguments, false).await?;
+                    return Ok(bridge::as_promise(world, found).await);
                 }
                 let function = member(world, object, name).await?;
                 call(world, &function, Some(object.clone()), arguments).await
@@ -875,7 +1001,9 @@ pub async fn set_member(world: &Rc<World>, object: &Value, key: &Value, value: V
     if key.as_text().is_some_and(|key| &**key == "__proto__") {
         return Err(Stop::gap("changing what an object inherits from"));
     }
+    let remote = object.as_host::<Remote>();
     let (class, is_static) = match object {
+        Value::Host(_) => (remote.as_ref().and_then(|remote| Some(&remote.own.get()?.class)), false),
         Value::Object(own) => (own.class.as_ref(), false),
         Value::Class(class) => (Some(class), true),
         _ => (None, false),
@@ -886,6 +1014,7 @@ pub async fn set_member(world: &Rc<World>, object: &Value, key: &Value, value: V
     }
     match object {
         Value::Host(_) if let Some(proxy) = object.as_host::<Proxy>() => proxy.set(world, key, value).await,
+        Value::Host(_) if let Some(remote) = &remote => remote.set_own(world, &key.to_text(), value, false).await,
         Value::Object(object) => {
             let key = object.key(key.to_key());
             object.fields.borrow_mut().insert(key, value);
@@ -992,8 +1121,105 @@ fn meeting(scope: &Scope) -> Flow<Rc<Meeting>> {
     scope.get(MEETING).and_then(|value| value.as_host()).ok_or_else(|| Stop::error("nobody goes through this"))
 }
 
+/// The same as `evaluate`, without a future where none is needed.
+async fn now(world: &Rc<World>, expr: &Expr, scope: &Rc<Scope>) -> Flow<Value> {
+    match quick(world, expr, scope) {
+        Some(value) => Ok(value),
+        None => evaluate(world, expr, scope).await,
+    }
+}
+
+/// What an expression is that only looks at variables, numbers, lists and bytes: loops over pixels are made of these.
+/// It changes nothing, so whoever gets no answer can evaluate the whole expression again.
+fn quick(world: &World, expr: &Expr, scope: &Scope) -> Option<Value> {
+    match &expr.kind {
+        ExprKind::Bool(value) => Some(Value::Bool(*value)),
+        ExprKind::Number(value) => Some(Value::Number(*value)),
+        ExprKind::Name(name) => variable(world, scope, name),
+        ExprKind::Member { object, key, optional: false } => {
+            let ExprKind::Name(name) = &object.kind else { return None };
+            let object = scope.get(name)?;
+            if let ExprKind::Text(key) = &key.kind {
+                return match &object {
+                    Value::List(list) if &**key == "length" => Some(list.borrow().len().into()),
+                    Value::Host(host) if &**key == "length" => match object.as_host::<Remote>() {
+                        Some(remote) => remote.at_hand(key, None),
+                        None => object.as_host::<Bytes>().and_then(|_| host.get(key)),
+                    },
+                    _ => None,
+                };
+            }
+            let index = builtins::index(&quick(world, key, scope)?)?;
+            match &object {
+                Value::List(list) => Some(list.borrow().get(index).cloned().unwrap_or_default()),
+                other => {
+                    if let Some(remote) = other.as_host::<Remote>() {
+                        return remote.at_hand("", Some(index));
+                    }
+                    let bytes = other.as_host::<Bytes>().filter(|bytes| !bytes.is_unread())?;
+                    Some(bytes.content().get(index).map_or(Value::Undefined, |byte| f64::from(*byte).into()))
+                }
+            }
+        }
+        ExprKind::Unary(Unary::Not, value) => Some((!quick(world, value, scope)?.is_true()).into()),
+        ExprKind::Binary(operator, a, b) if is_plain(b) => {
+            let (Value::Number(a), Value::Number(b)) = (quick(world, a, scope)?, quick(world, b, scope)?) else { return None };
+            calculate(*operator, a, b)
+        }
+        ExprKind::Logical(operator, a, b) if is_plain(b) => {
+            let first = quick(world, a, scope)?;
+            let is_enough = match operator {
+                Logical::And => !first.is_true(),
+                Logical::Or => first.is_true(),
+                Logical::Default => !first.is_nothing(),
+            };
+            if is_enough { Some(first) } else { quick(world, b, scope) }
+        }
+        _ => None,
+    }
+}
+
+/// Whether it is worth looking at what stands before it.
+fn is_plain(expr: &Expr) -> bool {
+    matches!(
+        expr.kind,
+        ExprKind::Bool(_)
+            | ExprKind::Number(_)
+            | ExprKind::Name(_)
+            | ExprKind::Member { .. }
+            | ExprKind::Unary(..)
+            | ExprKind::Binary(..)
+            | ExprKind::Logical(..)
+    )
+}
+
+fn calculate(operator: Binary, a: f64, b: f64) -> Option<Value> {
+    Some(match operator {
+        Binary::Add => (a + b).into(),
+        Binary::Subtract => (a - b).into(),
+        Binary::Multiply => (a * b).into(),
+        Binary::Divide => (a / b).into(),
+        Binary::Less => (a < b).into(),
+        Binary::LessOrEqual => (a <= b).into(),
+        Binary::Greater => (a > b).into(),
+        Binary::GreaterOrEqual => (a >= b).into(),
+        Binary::Equal => (a == b).into(),
+        Binary::NotEqual => (a != b).into(),
+        _ => return None,
+    })
+}
+
+/// Changes a number in a variable, as `i++` and `sum += list[i]` do, and answers whether that was all there was to do.
+fn counted(world: &World, expr: &Expr, scope: &Scope) -> bool {
+    let ExprKind::Update { target, operator, value, .. } = &expr.kind else { return false };
+    let ExprKind::Name(name) = &target.kind else { return false };
+    let Some(Value::Number(old)) = scope.get(name) else { return false };
+    let Some(Value::Number(more)) = quick(world, value, scope) else { return false };
+    calculate(*operator, old, more).is_some_and(|new| scope.assign(name, new))
+}
+
 async fn evaluate_kind(world: &Rc<World>, expr: &Expr, scope: &Rc<Scope>) -> Flow<Value> {
-    let two = async |a, b| Flow::Ok((evaluate(world, a, scope).await?, evaluate(world, b, scope).await?));
+    let two = async |a, b| Flow::Ok((now(world, a, scope).await?, now(world, b, scope).await?));
     Ok(match &expr.kind {
         ExprKind::Undefined => Value::Undefined,
         ExprKind::Null => Value::Null,
@@ -1057,11 +1283,11 @@ async fn evaluate_kind(world: &Rc<World>, expr: &Expr, scope: &Rc<Scope>) -> Flo
             if is_super(object) {
                 return Err(Stop::gap("reading a member of `super`"));
             }
-            let object = evaluate(world, object, scope).await?;
+            let object = now(world, object, scope).await?;
             if *optional && object.is_nothing() {
                 return Err(Stop::Nothing);
             }
-            let key = evaluate(world, key, scope).await?;
+            let key = now(world, key, scope).await?;
             return match (&object, builtins::index(&key)) {
                 (Value::List(list), Some(index)) => Ok(list.borrow().get(index).cloned().unwrap_or_default()),
                 _ => member(world, &object, &key.to_key()).await,
@@ -1078,6 +1304,7 @@ async fn evaluate_kind(world: &Rc<World>, expr: &Expr, scope: &Rc<Scope>) -> Flo
             let class = evaluate(world, class, scope).await?;
             let arguments = items(world, arguments, scope).await?;
             match &class {
+                Value::Class(class) if class.in_node.get().is_some() => make_in_node(world, class, class, arguments).await?,
                 Value::Class(class) => {
                     let this = Rc::new(Object { class: Some(Rc::clone(class)), ..Object::default() });
                     construct(world, class, &this, arguments).await?;
@@ -1141,13 +1368,13 @@ async fn evaluate_kind(world: &Rc<World>, expr: &Expr, scope: &Rc<Scope>) -> Flo
             binary(*operator, &a, &b)?
         }
         ExprKind::Logical(operator, a, b) => {
-            let first = evaluate(world, a, scope).await?;
+            let first = now(world, a, scope).await?;
             let is_enough = match operator {
                 Logical::And => !first.is_true(),
                 Logical::Or => first.is_true(),
                 Logical::Default => !first.is_nothing(),
             };
-            if is_enough { first } else { evaluate(world, b, scope).await? }
+            if is_enough { first } else { now(world, b, scope).await? }
         }
         ExprKind::Conditional(parts) => {
             let [condition, then, otherwise] = &**parts;
@@ -1251,12 +1478,22 @@ async fn evaluate_call(
         let (Some(Value::Object(this)), Some(Value::Class(class))) = (scope.get(THIS), scope.get(CLASS)) else {
             return Err(Stop::error("'super' keyword unexpected here"));
         };
+        if class.in_node.get().is_some() {
+            let Some(Value::Class(target)) = this.get(TARGET) else {
+                return Err(Stop::named("ReferenceError", "Super constructor may only be called once".to_owned()));
+            };
+            let made = make_above(world, &class, &target, arguments).await?;
+            this.fields.borrow_mut().insert(THIS.into(), made.clone());
+            scope.assign(THIS, made.clone());
+            initialize(world, &class, &made).await?;
+            return Ok(Value::Undefined);
+        }
         if let Some(parent) = &class.parent {
             construct(world, parent, &this, arguments).await?;
         } else if let Some(kind) = class.error {
             become_error(world, &this, kind, arguments).await?;
         }
-        initialize(world, &class, &this).await?;
+        initialize(world, &class, &Value::Object(this)).await?;
         return Ok(Value::Undefined);
     }
     let ExprKind::Member { object, key, optional: optional_member } = &callee.kind else {
@@ -1288,6 +1525,14 @@ async fn evaluate_call(
             Some(Value::Class(parent)) => inherited(&parent, &name),
             _ => None,
         };
+        if found.is_none()
+            && let Some(Value::Class(class)) = scope.get(CLASS)
+            && let Some(in_node) = class.in_node.get()
+            && let Some(remote) = scope.get(THIS).and_then(|this| this.as_host::<Remote>())
+        {
+            let found = remote.invoke_super(world, in_node, &name, &arguments).await?;
+            return wait(bridge::as_promise(world, found).await).await;
+        }
         let Some((owner, function, _)) = found else {
             return Err(Stop::type_error(format!("(intermediate value).{name} is not a function")));
         };
@@ -1308,11 +1553,11 @@ async fn evaluate_call(
     }
     let name = key.to_key();
     *world.calling.borrow_mut() = Some(scope.place(callee.at));
-    if let Some(remote) = object.as_host::<Remote>() {
+    if let Some(remote) = object.as_host::<Remote>().filter(|_| !is_own(&object, &name)) {
         let found = remote.invoke(world, &name, Some(&name), &arguments, awaited).await?;
         return Ok(bridge::as_promise(world, found).await);
     }
-    if matches!(&object, Value::Host(host) if host.takes_time(&name)) && !awaited {
+    if matches!(&object, Value::Host(host) if host.takes_time(&name)) && !awaited && !is_own(&object, &name) {
         world.is_answer_used.set(true);
         // What takes time goes on while the test does something else.
         let (world, object) = (Rc::clone(world), object.clone());
@@ -1377,9 +1622,6 @@ impl Target {
 
     async fn set(&self, world: &Rc<World>, scope: &Rc<Scope>, value: Value) -> Flow<()> {
         match self {
-            Self::Member { object, key } if let Some(remote) = object.as_host::<Remote>() => {
-                remote.set(world, &key.to_text(), &value).await
-            }
             Self::Variable(name) => {
                 if scope.assign(name, value) {
                     Ok(())

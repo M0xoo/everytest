@@ -199,6 +199,14 @@ const numbered = () => {
   if (hasOnly) isChosen(root);
   const all = [...root.allTests()];
   all.forEach((test, index) => (test.index = index));
+  // Cypress counts the suites too.
+  let count = 0;
+  const number = (suite) => {
+    count++;
+    for (const test of suite.tests) test.number = ++count;
+    suite.suites.forEach(number);
+  };
+  number(root);
   return all;
 };
 
@@ -245,9 +253,14 @@ const run = async (runnable, context) => {
   context.test = runnable;
   let timer;
   let interrupted;
+  /** What went wrong in the page behind the first error. */
+  const later = [];
   const interrupt = new Promise((_, reject) => {
-    interrupted = reject;
-    state.interrupt = reject;
+    interrupted = (error) => {
+      interrupted = (other) => later.push(other);
+      reject(error);
+    };
+    state.interrupt = (error) => void interrupted(error);
   });
   interrupt.catch(() => {});
   try {
@@ -286,7 +299,10 @@ const run = async (runnable, context) => {
     return null;
   } catch (thrown) {
     if (thrown instanceof Skipped) throw thrown;
-    return heard(withPlace(toError(thrown)), runnable);
+    let error = heard(withPlace(toError(thrown)), runnable);
+    // A listener that lets an error pass is told of the next one too.
+    while (!error && later.length) error = heard(withPlace(toError(later.shift())), runnable);
+    return error;
   } finally {
     pristine.clearTimeout(timer);
     state.relimit = null;
@@ -457,7 +473,8 @@ class Run {
     try {
       await noted(steps, `"${hook.hookName}" hook`, 'hook', async (step) => {
         state.steps = step.steps;
-        const error = await run(hook, context);
+        state.hook = hookNumber(hook);
+        const error = await run(hook, context).finally(() => (state.hook = null));
         if (error) throw hookError(error, hook);
       });
       tellReporter('hook end', { test, hook });
@@ -598,8 +615,11 @@ const isLastIn = (outer, inner, { chosen }) => {
   return [...inner.allTests()].includes(last);
 };
 
-const attributesOf = (test) => ({ id: `r${test.index + 1}`, title: test.title, titlePath: test.titlePath(), currentRetry: test.attempt, retries: retriesOf(test), type: 'test', body: test.body });
+const attributesOf = (test) => ({ id: `r${test.number}`, title: test.title, titlePath: test.titlePath(), currentRetry: test.attempt, retries: retriesOf(test), type: 'test', body: test.body });
 
+const hooksKnown = [];
+/** Hooks are counted in the order in which they run first. */
+const hookNumber = (hook) => (hooksKnown.includes(hook) ? 0 : hooksKnown.push(hook), hooksKnown.indexOf(hook) + 1);
 const hookError = (error, hook) => {
   if (error instanceof Skipped) return error;
   const suite = hook.parent.title;

@@ -25,9 +25,9 @@ pub struct FlowArgs {
     /// What flows run on; if nothing is said, `web` for those with a `url`, and the kind of phone the app is for
     #[arg(short, long, value_parser = ["android", "ios", "web"])]
     platform: Option<String>,
-    /// The phone flows run on, by its serial number or identifier
-    #[arg(long, visible_alias = "udid", value_name = "ID")]
-    device: Option<String>,
+    /// The phone to run on, by its serial number, address or identifier; several, separated by commas, run tests side by side
+    #[arg(long, visible_alias = "udid", value_name = "ID", value_delimiter = ',', help_heading = "Options")]
+    device: Vec<String>,
     /// An app to install before the flows run
     #[arg(long, value_name = "FILE")]
     app: Option<PathBuf>,
@@ -55,6 +55,9 @@ fn tagged(tags: &[String]) -> Option<String> {
 impl FlowArgs {
     /// Turns the options into those for flows, if that is what the filters name.
     pub fn apply(mut self, options: &mut Options, directory: &Path) {
+        if !self.device.is_empty() {
+            options.env.insert("EVERYTEST_DEVICE".to_owned(), self.device.join(","));
+        }
         let found: Option<Vec<_>> = options.filters.iter().map(|filter| found(filter, directory)).collect();
         let Some(found) = found.filter(|found| !found.is_empty()) else { return };
         let mut flows = Vec::new();
@@ -84,8 +87,8 @@ impl FlowArgs {
         if let Some(app) = app {
             told["app"] = app.to_string_lossy().into();
         }
-        if let Some(device) = self.device {
-            told["device"] = device.into();
+        if let Some(device) = self.device.first() {
+            told["device"] = device.as_str().into();
         }
         options.env.insert("EVERYTEST_MAESTRO".to_owned(), told.to_string());
         // The place of a flow does not say which others make up its workspace.

@@ -53,6 +53,8 @@ pub struct Element {
     pub placeholder: String,
     pub id: String,
     pub area: Area,
+    /// Where all of it is, if `area` is only the part in sight.
+    pub whole: Option<Area>,
     pub is_visible: bool,
     pub is_enabled: bool,
     pub is_checked: Option<bool>,
@@ -256,7 +258,13 @@ pub fn find(screen: &Screen, target: &[Selected]) -> Result<Vec<usize>> {
             }
             "getByLabel" => {
                 let wanted = pattern(step, 0)?;
-                search(&|index| is_meant(&wanted, &element(index).label))
+                let labelled = search(&|index| is_meant(&wanted, &element(index).label));
+                let is_caption = |index: usize| {
+                    let is_named_so =
+                        |other: &usize| element(*other).role != "text" && element(*other).label == element(index).label;
+                    element(index).role == "text" && labelled.iter().any(is_named_so)
+                };
+                labelled.iter().copied().filter(|index| !is_caption(*index)).collect()
             }
             "getByPlaceholder" => {
                 let wanted = pattern(step, 0)?;
@@ -381,6 +389,18 @@ mod tests {
         assert_eq!(found(&[("getByRole", json!(["textbox", { "name": "your name" }]))]), [4]);
         assert_eq!(found(&[("getByTestId", json!(["save"]))]), [1]);
         assert_eq!(found(&[("getByRole", json!(["button"])), ("filter", json!([{ "hasText": "all" }]))]), [1]);
+    }
+
+    #[test]
+    fn a_label_is_that_of_the_field_and_not_its_caption() {
+        let element = |role: &str, label: &str| Element { role: role.into(), label: label.into(), ..Element::default() };
+        let elements = vec![element("text", "Host"), element("textbox", "Host"), element("text", "Hosts nearby")];
+        let screen = Screen { elements, ..Screen::default() };
+        let found = |label: &str| {
+            find(&screen, &[Selected { name: "getByLabel".into(), args: vec![json!(label), json!({ "exact": true })] }]).unwrap()
+        };
+        assert_eq!(found("Host"), [1]);
+        assert_eq!(found("Hosts nearby"), [2]);
     }
 
     #[test]

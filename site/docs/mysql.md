@@ -43,7 +43,7 @@ Every test gets a new database in which these files ran, and which is deleted af
 
 | `server` | What happens |
 |---|---|
-| `'mysql:9'`, `'mariadb:12'` or another image of them | Starts it in a container, with Docker or Podman |
+| `'mysql:9'`, `'mariadb:12'`, `'percona/percona-server:8.4'` or another image of them | Starts it in a container, with Docker or Podman |
 | `'mysql'` or `'mariadb'` | Starts the one that is installed on this computer |
 | `'mysql://user:password@host/'` | Uses a server that runs already. The user has to be allowed to create databases |
 

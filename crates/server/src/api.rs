@@ -3,7 +3,9 @@
 use std::collections::BTreeMap;
 
 use everytest_protocol::machines::{Reach, Wants};
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
+use serde_json::value::RawValue;
+use url::Url;
 
 use crate::{jobs::Running, story::Reason};
 
@@ -11,6 +13,8 @@ use crate::{jobs::Running, story::Reason};
 pub const LARGEST: usize = 4 << 20;
 /// Answers [`About`].
 pub const ABOUT: &str = "/v1";
+/// What a key opens, for programs.
+pub const OPENAPI: &str = "/v1/openapi.json";
 /// Followed by a way to sign in. Sends a browser there. With [`Leaving`] in the address it ends at the command that waits for it,
 /// otherwise at the path `page` of this server, with a cookie that it is signed in by.
 pub const SIGN_IN: &str = "/v1/sign-in/";
@@ -22,6 +26,8 @@ pub const TOKENS: &str = "/v1/tokens";
 pub const OWNER: &str = "/v1/owner";
 /// `POST` gets [`NewJob`] and answers [`JobKey`].
 pub const JOBS: &str = "/v1/jobs";
+/// Followed by what `everytest server check` left in the storage, it answers whether this server has that storage.
+pub const HERE: &str = "/v1/here";
 /// `POST` does what is due, for a server that has no clock of its own. It does nothing that is not, so anybody may.
 pub const CLOCK: &str = "/v1/clock";
 
@@ -159,6 +165,8 @@ pub struct Project {
     /// How many minutes a month it may use, if that is less than the account has.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub minutes: Option<u32>,
+    /// Whether the files of a run on a machine wait here for the next one.
+    pub keeps_files: bool,
 }
 
 #[derive(Deserialize)]
@@ -166,10 +174,17 @@ pub struct NewProject {
     pub id: String,
 }
 
-/// `PATCH /v1/accounts/{account}/projects/{id}`
+/// `PATCH /v1/accounts/{account}/projects/{id}`. What is left out stays as it is.
 #[derive(Deserialize)]
-pub struct ProjectLimit {
-    pub minutes: Option<u32>,
+pub struct ProjectChange {
+    /// `null` takes the limit away.
+    #[serde(default, deserialize_with = "told")]
+    pub minutes: Option<Option<u32>>,
+    pub keeps_files: Option<bool>,
+}
+
+fn told<'de, D: Deserializer<'de>>(from: D) -> Result<Option<Option<u32>>, D::Error> {
+    Option::deserialize(from).map(Some)
 }
 
 /// `GET` and `POST /v1/accounts/{account}/keys`
@@ -178,6 +193,8 @@ pub struct Key {
     pub id: String,
     pub name: String,
     pub project: String,
+    /// Whether it only sees runs, and can neither send nor stop one.
+    pub reads: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub minutes: Option<u32>,
     /// The minutes used with it in this month.
@@ -195,6 +212,9 @@ pub struct Key {
 pub struct NewKey {
     pub name: String,
     pub project: String,
+    /// As in [`Key`].
+    #[serde(default)]
+    pub reads: bool,
     pub minutes: Option<u32>,
     pub ends: Option<u64>,
 }
@@ -209,6 +229,7 @@ pub struct MadeKey {
 
 /// What a key is for: `GET /v1/key`, asked with it.
 #[derive(Clone, Serialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 pub struct KeyFor {
     /// Which key it is, unless it is that of a job.
     #[serde(skip)]
@@ -219,6 +240,9 @@ pub struct KeyFor {
     pub name: String,
     pub account: String,
     pub project: String,
+    /// Whether it only sees runs, and can neither send nor stop one.
+    pub reads: bool,
+    /// Milliseconds since 1970.
     pub ends: u64,
 }
 
@@ -340,6 +364,7 @@ pub struct Heard {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(rename_all = "lowercase")]
 pub enum Kind {
     Person,
@@ -348,12 +373,14 @@ pub enum Kind {
 }
 
 #[derive(Clone, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 pub struct By {
     pub name: String,
     pub kind: Kind,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(rename_all = "lowercase")]
 pub enum State {
     /// For a machine.
@@ -369,6 +396,7 @@ pub enum State {
 
 /// `GET /v1/runs/{id}`
 #[derive(Serialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 pub struct Run {
     pub id: String,
     pub number: u64,
@@ -382,7 +410,9 @@ pub struct Run {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub message: Option<String>,
     pub by: By,
+    /// Milliseconds since 1970.
     pub started: u64,
+    /// Milliseconds. Missing as long as it goes on.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub duration: Option<f64>,
     pub state: State,
@@ -394,6 +424,9 @@ pub struct Run {
     /// What it waits for, or why it was stopped or did not begin, for people to read.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub why: Option<String>,
+    /// The address of the pull request that it tests.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pull: Option<String>,
 }
 
 /// `GET /v1/accounts/{account}/usage`: what it used in this month.
@@ -438,13 +471,18 @@ pub struct Bounds {
 
 /// `GET /v1/accounts/{account}/runs?before=…&limit=…&project=…`, the newest first.
 #[derive(Serialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 pub struct Runs {
     pub runs: Vec<Run>,
     pub more: bool,
+    /// What `before` has to be for the ones before these. Missing if there are none.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub next: Option<u64>,
 }
 
 /// `GET /v1/accounts/{account}/tests?project=…&branch=…&test=…&runs=…`: how each test went in the last finished runs.
 #[derive(Serialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 pub struct Tests {
     /// The newest first.
     pub runs: Vec<Run>,
@@ -452,6 +490,7 @@ pub struct Tests {
 }
 
 #[derive(Serialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 pub struct OverTime {
     #[serde(flatten)]
     pub name: Name,
@@ -469,6 +508,7 @@ pub struct Went {
 }
 
 #[derive(Clone, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 pub struct Name {
     pub test: String,
     /// The project of the config, such as a browser.
@@ -479,6 +519,7 @@ pub struct Name {
 }
 
 #[derive(Clone, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 pub struct Outcome {
     pub verdict: Verdict,
     /// Milliseconds of its last try.
@@ -490,6 +531,7 @@ pub struct Outcome {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(rename_all = "kebab-case")]
 pub enum Verdict {
     Passed,
@@ -542,19 +584,166 @@ pub struct Tested {
     pub failing: usize,
 }
 
-/// How whoever began a run gets onto its machine.
+/// What a webhook can hear of.
+#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Happened {
+    #[serde(rename = "run.started")]
+    Started,
+    #[serde(rename = "run.passed")]
+    Passed,
+    #[serde(rename = "run.failed")]
+    Failed,
+    /// Somebody stopped it, nothing was heard of it any more, or it got no machine.
+    #[serde(rename = "run.stopped")]
+    Stopped,
+    /// It passed, and the run before it on the same branch failed.
+    #[serde(rename = "run.recovered")]
+    Recovered,
+    /// Tests failed, and passed when they were tried again.
+    #[serde(rename = "test.flaky")]
+    Flaky,
+}
+
+impl Happened {
+    pub const ALL: [Self; 6] = [Self::Started, Self::Passed, Self::Failed, Self::Stopped, Self::Recovered, Self::Flaky];
+}
+
+/// What a webhook gets.
 #[derive(Serialize)]
+pub struct Message<'a> {
+    /// The same if it is sent again.
+    pub id: &'a str,
+    #[serde(rename = "type")]
+    pub happened: Happened,
+    pub version: u32,
+    pub at: u64,
+    /// Where people see the run.
+    pub page: &'a str,
+    pub run: Run,
+    /// The run that finished before it on the same branch.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub previous: Option<&'a Previous>,
+    #[serde(skip_serializing_if = "<[_]>::is_empty")]
+    pub failures: &'a [Failure],
+    #[serde(skip_serializing_if = "<[_]>::is_empty")]
+    pub flaky: &'a [Flaky],
+}
+
+#[derive(Serialize)]
+pub struct Previous {
+    pub run: String,
+    pub state: State,
+}
+
+/// Why tests failed, in short.
+#[derive(Serialize)]
+pub struct Failure {
+    pub titles: Vec<String>,
+    pub file: String,
+    pub line: u32,
+    pub error: String,
+    /// How many failed for this reason.
+    pub tests: usize,
+}
+
+#[derive(Serialize)]
+pub struct Flaky {
+    pub titles: Vec<String>,
+    pub file: String,
+    pub line: u32,
+}
+
+/// `GET /v1/accounts/{account}/projects/{project}/webhooks`
+#[derive(Serialize)]
+pub struct Webhook {
+    pub id: String,
+    pub url: Url,
+    pub events: Vec<Happened>,
+    pub by: String,
+    pub made: u64,
+    /// What became of the newest message.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last: Option<Delivered>,
+}
+
+/// `POST` there
+#[derive(Deserialize)]
+pub struct NewWebhook {
+    pub url: Url,
+    /// All, if nothing is said.
+    pub events: Option<Vec<Happened>>,
+}
+
+/// The only answer that has the secret.
+#[derive(Serialize)]
+pub struct MadeWebhook {
+    pub secret: String,
+    #[serde(flatten)]
+    pub about: Webhook,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Delivered {
+    /// To be sent, or to be tried again.
+    Waiting,
+    Sent,
+    /// Tried too often.
+    Failed,
+}
+
+/// One time that a message was sent.
+#[derive(Clone, Serialize, Deserialize)]
+pub struct Try {
+    pub at: u64,
+    /// What was answered, if anything was.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub status: Option<u16>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+/// `GET …/webhooks/{id}/deliveries?after=…&limit=…`, the newest first. `POST …/deliveries/{id}/again` sends one again.
+#[derive(Serialize)]
+pub struct Deliveries {
+    pub deliveries: Vec<Delivery>,
+    /// What `after` has to be for the ones before these. Missing if there are none.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub next: Option<String>,
+}
+
+#[derive(Serialize)]
+pub struct Delivery {
+    pub id: String,
+    pub event: String,
+    #[serde(rename = "type")]
+    pub happened: Happened,
+    pub run: String,
+    pub at: u64,
+    pub state: Delivered,
+    /// When it is tried next.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub next: Option<u64>,
+    pub tries: Vec<Try>,
+    /// What was sent. Missing if the run was removed.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub body: Option<Box<RawValue>>,
+}
+
+/// How whoever began a run gets onto its machine.
+#[derive(Serialize, Deserialize)]
 pub struct OnMachine {
     /// Whether it can be used. If not, ask again a moment later.
     pub is_on: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub why: Option<String>,
     /// If there is none, all goes through the server.
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reach: Option<Reach>,
 }
 
 #[derive(Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 pub struct Refusal {
     /// For people to read.
     pub error: String,

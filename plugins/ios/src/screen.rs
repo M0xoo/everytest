@@ -73,6 +73,15 @@ pub fn buttons_of_alert(root: &Value) -> Vec<Point> {
     found
 }
 
+/// Whether the system asks if an app may send notifications.
+pub fn asks_for_notifications(root: &Value) -> bool {
+    fn says(told: &Value) -> bool {
+        told["label"].as_str().is_some_and(|label| label.contains("Would Like to Send You Notifications"))
+            || children(told).any(says)
+    }
+    !buttons_of_alert(root).is_empty() && says(root)
+}
+
 fn children(told: &Value) -> impl Iterator<Item = &Value> {
     told["children"].as_array().into_iter().flatten()
 }
@@ -188,6 +197,7 @@ fn add(told: &Value, window: usize, parent: Option<usize>, shown: Area, elements
         placeholder,
         id: text("id"),
         area: if seen.is_empty() { area } else { seen },
+        whole: (seen != area).then_some(area),
         is_visible: !seen.is_empty(),
         is_enabled: traits & traits::DISABLED == 0,
         is_checked: matches!(kind, kind::SWITCH | kind::TOGGLE).then_some(value == "1"),
@@ -214,13 +224,26 @@ mod tests {
     use super::*;
 
     #[test]
+    fn knows_who_asks_for_notifications() {
+        let asks = |title: &str, label: &str| {
+            let button =
+                |label: &str, left: i32| json!({ "type": kind::BUTTON, "label": label, "box": [left, 50, left + 40, 70] });
+            let alert = json!({ "type": kind::ALERT, "label": label, "box": [0, 0, 100, 100],
+                "children": [button("Don’t Allow", 0), button("Allow", 50)] });
+            asks_for_notifications(&json!({ "type": 2, "label": title, "box": [0, 0, 100, 200], "children": [alert] }))
+        };
+        assert!(asks(" ", "“Effects” Would Like to Send You Notifications"));
+        assert!(!asks(" ", "“Effects” Would Like to Access the Camera"));
+        assert!(!asks("Effects", "“Effects” Would Like to Send You Notifications"), "an alert of the app's own");
+    }
+
+    #[test]
     fn knows_what_is_out_of_sight_and_what_the_keyboard_covers() {
         let row = |top: i32, label: &str| {
             json!({ "type": 9, "traits": 1, "label": label, "box": [0, top, 100, top + 40],
                 "children": [{ "type": 48, "traits": 0x40, "label": label, "box": [10, top, 90, top + 40] }] })
         };
-        let list =
-            json!({ "type": 32, "traits": 0, "box": [0, 0, 100, 200], "children": [row(20, "General"), row(300, "Privacy")] });
+        let list = json!({ "type": 32, "traits": 0, "box": [0, 0, 100, 200], "children": [row(20, "General"), row(180, "Camera"), row(300, "Privacy")] });
         let field = json!({ "type": 49, "traits": 0, "label": "Name", "hint": "Your name", "value": "Your name", "box": [0, 0, 100, 20] });
         let keyboard = json!({ "type": 4, "box": [0, 0, 100, 200], "children":
             [{ "type": 19, "box": [0, 150, 100, 200], "children": [{ "type": 20, "label": "q" }] }] });
@@ -234,6 +257,9 @@ mod tests {
         assert_eq!(by_text("General").role, "text");
         assert!(by_text("General").is_visible);
         assert!(!by_text("Privacy").is_visible);
+        assert_eq!(by_text("General").whole, None);
+        assert_eq!(by_text("Camera").area.bottom, 200.0);
+        assert_eq!(by_text("Camera").whole.unwrap().bottom, 220.0);
         assert_eq!(screen.whole(), Some(Area { left: 0.0, top: 0.0, right: 100.0, bottom: 200.0 }));
         assert!(screen.elements.iter().any(|element| element.role == "textbox" && element.text.is_empty()));
         assert_eq!(screen.windows.len(), 2);

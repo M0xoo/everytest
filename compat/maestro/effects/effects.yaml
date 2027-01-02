@@ -502,7 +502,7 @@
   commands:
     - launchApp: {url: "http://127.0.0.1:8791/effects.html?where"}
     - setLocation: {latitude: 52.3676, longitude: 4.9041}
-    - extendedWaitUntil: {visible: Now at 52.3676 and 4.9041, timeout: 20000}
+    - extendedWaitUntil: {visible: Now at 52.36760 and 4.90410, timeout: 20000}
 - name: journey
   platforms: [web]
   reads: [place, on the way, took long]
@@ -510,4 +510,4 @@
   commands:
     - launchApp: {url: "http://127.0.0.1:8791/effects.html?where"}
     - travel: {points: ["52.3676,4.9041", "52.3696,4.9061"], speed: 0.1}
-    - extendedWaitUntil: {visible: Now at 52.3696 and 4.9061, timeout: 60000}
+    - extendedWaitUntil: {visible: Now at 52.36960 and 4.90610, timeout: 60000}

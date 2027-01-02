@@ -9,12 +9,14 @@ use std::{
 };
 
 use base64::{Engine, prelude::BASE64_STANDARD};
-use everytest_protocol::{mask::Mask, program};
-use tokio::process::Command;
+use everytest_protocol::mask::Mask;
 
 pub use everytest_protocol::event::{Annotation, Area, Attachment, Event, Listed, Problem, Run, Seen, Shown, VERSION};
 
-use crate::worker::{FromWorker, PageView, Screen, Step, StepBegan, StepEnded, SubjectView, Test, TestResult};
+use crate::{
+    git::{self, Checkout},
+    worker::{FromWorker, PageView, Screen, Step, StepBegan, StepEnded, SubjectView, Test, TestResult},
+};
 
 pub fn listed(test: &Test, project: &str) -> Listed {
     Listed {
@@ -104,28 +106,12 @@ pub fn afterwards(test: &str, result: &mut TestResult) -> Vec<Event> {
 /// What there is to say about a run of the project in `root` before it starts.
 pub async fn run(root: PathBuf, env: HashMap<String, String>) -> Run {
     let started = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default();
-    // To start a process takes a while, so each gets a thread.
-    let ask = |arguments: &'static [&str]| {
-        let root = root.clone();
-        async move { tokio::spawn(async move { git(&root, arguments).await }).await.ok().flatten() }
-    };
-    let (place, message, remote) = tokio::join!(
-        ask(&["rev-parse", "--show-prefix", "HEAD", "--symbolic-full-name", "HEAD"]),
-        ask(&["log", "-1", "--format=%s"]),
-        ask(&["config", "--get", "remote.origin.url"]),
-    );
+    let Checkout { folder, branch, commit, message, remote } = git::checkout(&root).await;
     let known = |name: &str| env.get(name).filter(|value| !value.is_empty()).cloned();
-    let mut place = place.as_deref().into_iter().flat_map(str::lines);
-    let (folder, commit) = (place.next(), place.next());
-    let branch = match place.next() {
-        Some(name) => name.strip_prefix("refs/heads/").map(ToOwned::to_owned),
-        // Nothing is committed yet.
-        None => git(&root, &["symbolic-ref", "--short", "HEAD"]).await,
-    };
-    let project = remote.as_deref().and_then(repository).map(|repository| {
-        let folder = folder.unwrap_or_default().trim_end_matches('/');
-        if folder.is_empty() { repository } else { format!("{repository}/{folder}") }
-    });
+    let project = remote
+        .as_deref()
+        .and_then(repository)
+        .map(|repository| if folder.is_empty() { repository } else { format!("{repository}/{folder}") });
     // A service checks out a commit, not a branch.
     let checked_out = || known("GITHUB_HEAD_REF").or_else(|| known("GITHUB_REF_NAME")).or_else(|| known("CI_COMMIT_REF_NAME"));
     let agents = [("CLAUDECODE", "Claude Code"), ("CURSOR_AGENT", "Cursor"), ("GEMINI_CLI", "Gemini CLI")];
@@ -138,8 +124,8 @@ pub async fn run(root: PathBuf, env: HashMap<String, String>) -> Run {
         root,
         project,
         branch: branch.or_else(checked_out),
-        message: message.filter(|message| !message.is_empty()),
-        commit: commit.map(ToOwned::to_owned),
+        message,
+        commit,
         pull: pull(known),
         machine: machine(),
         on: None,
@@ -158,12 +144,6 @@ fn pull(known: impl Fn(&str) -> Option<String>) -> Option<String> {
     let reference = known("GITHUB_REF")?;
     let number = reference.strip_prefix("refs/pull/")?.split('/').next()?;
     Some(format!("{}/{}/pull/{number}", known("GITHUB_SERVER_URL")?, known("GITHUB_REPOSITORY")?))
-}
-
-async fn git(root: &Path, arguments: &[&str]) -> Option<String> {
-    let output = program::output(Command::new("git").arg("-C").arg(root).args(arguments)).await.ok()?;
-    let said = String::from_utf8(output.stdout).ok()?;
-    output.status.success().then(|| said.trim_end().to_owned())
 }
 
 /// `github.com/owner/name` of any address git knows it by, without the password some have.
@@ -254,6 +234,7 @@ fn local(file: &Path, root: &Path) -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::git::git;
 
     #[tokio::test]
     async fn says_which_commit_of_which_branch_it_runs() {

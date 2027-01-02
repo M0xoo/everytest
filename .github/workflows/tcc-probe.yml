@@ -1,0 +1,36 @@
+name: Permissions probe
+on:
+  push:
+    branches: [tcc-probe]
+permissions:
+  contents: read
+jobs:
+  ios:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { what: group, ref: 3ca7cd38e1b9e5af51a54f44483453e1b4c93077 }
+          - { what: main, ref: 5b9bd529cbab445c843a033073846072db738aa1 }
+          - { what: mend, ref: 9a50d50fd6afbce03c8a6d5d1fbd73e2957522ee }
+    name: ${{ matrix.what }}
+    runs-on: macos-15
+    timeout-minutes: 50
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: probe
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ matrix.ref }}
+          path: tested
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: tested
+          save-if: false
+      - run: cargo build --release --locked -p everytest -p everytest-ios
+        working-directory: tested
+      - run: app/build.sh
+        working-directory: tested/examples/ios
+      - run: bash $GITHUB_WORKSPACE/probe/tcc-probe.sh
+        working-directory: tested/examples/ios

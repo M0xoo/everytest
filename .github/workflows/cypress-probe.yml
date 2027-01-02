@@ -11,7 +11,7 @@ jobs:
   cypress:
     name: cypress on a Mac
     runs-on: macos-15
-    timeout-minutes: 90
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -30,28 +30,42 @@ jobs:
           "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" --version
         working-directory: compat/cypress/conformance
       - run: |
-          code=0
-          for part in tests getby components; do
-            mkdir -p "$RUNNER_TEMP/$part"; echo "== $part"
-            PART=$part OUTPUT="$RUNNER_TEMP/$part" node compare.mjs "$GITHUB_WORKSPACE/target/debug/everytest" 2>&1 | tee "$RUNNER_TEMP/$part/compare.txt" | tail -60 || code=1
+          cat > cypress/e2e/frames.cy.js <<'EOF'
+          const count = (win, work) => new Cypress.Promise((done) => {
+            const at = [];
+            const step = (now) => { at.push(now); work?.(at.length); if (at.length > 60) done(at); else win.requestAnimationFrame(step); };
+            win.requestAnimationFrame(step);
+          });
+          const said = (at) => { const gaps = at.slice(1).map((one, n) => one - at[n]).sort((a, b) => a - b); return { all: Math.round(at.at(-1) - at[0]), middle: gaps[30].toFixed(1), worst: gaps.at(-1).toFixed(1) }; };
+          for (const round of [1, 2]) it(`frames ${round}`, { defaultCommandTimeout: 20000 }, () => {
+            cy.visit('/html?body=' + encodeURIComponent('<button id="b" style="position:absolute">x</button>'));
+            cy.window().then(async (win) => {
+              const gl = document.createElement('canvas').getContext('webgl');
+              const info = gl?.getExtension('WEBGL_debug_renderer_info');
+              const facts = { still: said(await count(win)), moving: said(await count(win, (n) => { win.b.style.left = n + 'px'; })), top: said(await count(window.top)), ratio: win.devicePixelRatio, inner: [window.top.innerWidth, window.top.innerHeight], gl: info ? gl.getParameter(info.UNMASKED_RENDERER_WEBGL) : 'none', agent: navigator.userAgent.match(/Chrome\S+/)[0] };
+              return facts;
+            }).then((facts) => cy.task('facts', { frames: facts }, { log: false }));
+          });
+          EOF
+          node --input-type=module -e 'import { serve } from "./server.mjs"; import { begin } from "./witness.mjs"; begin("/tmp/effects"); await serve([4600, 4601]); console.log("up")' & sleep 2
+          B="$GITHUB_WORKSPACE/target/debug/everytest"
+          one() { name=$1; shift; export FACTS="/tmp/facts-$name"; rm -f "$FACTS"; "$@" > "/tmp/$name.txt" 2>&1 || tail -15 "/tmp/$name.txt"; echo "== $name"; grep frames\" "$FACTS" || true; }
+          for n in 1 2; do
+            one cypress npx cypress run --browser chrome --spec cypress/e2e/frames.cy.js
+            for flags in "" "--disable-gpu" "--use-angle=swiftshader" "--use-angle=metal" "--use-angle=gl" "--disable-gpu-compositing" "--window-size=1280,720"; do
+              EVERYTEST_CHROMIUM_FLAGS="$flags" one "everytest$flags" "$B" check cypress/e2e/frames.cy.js
+            done
           done
-          exit $code
-        shell: bash -o pipefail {0}
+          ps -axo args | grep -m1 "Google Chrome --type=gpu" | cut -c1-1500 || true
+          kill %1
+        shell: bash {0}
         working-directory: compat/cypress/conformance
         env:
+          CI: true
           EVERYTEST_CHROMIUM: /Applications/Google Chrome.app/Contents/MacOS/Google Chrome
-      - if: always()
-        run: node carry.mjs "$GITHUB_WORKSPACE/target/debug/everytest" 2>&1 | tee "$RUNNER_TEMP/components/carry.txt"
-        shell: bash -o pipefail {0}
-        working-directory: compat/cypress/conformance
-        env:
-          EVERYTEST_CHROMIUM: /Applications/Google Chrome.app/Contents/MacOS/Google Chrome
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: always()
-        with:
-          name: cypress-mac
-          path: |
-            ${{ runner.temp }}/tests
-            ${{ runner.temp }}/getby
-            ${{ runner.temp }}/components
-          retention-days: 5
+      - run: |
+          cd compat/cypress/conformance
+          node --input-type=module -e 'import { serve } from "./server.mjs"; import { begin } from "./witness.mjs"; begin("/tmp/effects"); await serve([4600, 4601]);' & sleep 2
+          FACTS=/tmp/x npx cypress run --browser chrome --spec cypress/e2e/frames.cy.js > /dev/null 2>&1 & P=$!
+          for n in $(seq 40); do sleep 1; ps -axo args | grep "Google Chrome " | grep -v "type=" | grep -v grep | head -1 | tr ' ' '\n' | grep "^--" > /tmp/flags || true; [ -s /tmp/flags ] && break; done; cat /tmp/flags; wait $P; kill %1
+        shell: bash {0}

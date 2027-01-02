@@ -60,6 +60,7 @@ What users notice, newest first, in the form of [Keep a Changelog](https://keepa
 - `everytest server backup` and `restore` keep and move everything that a server has, an update makes a copy first, and
   `everytest server check` says what is wrong with a server, and what to do about it.
 - A key of a project can be made to only read: it sees the runs, and can neither send nor stop one.
+- In GitHub Actions, `--reporter=github` shows the results and what failed on the page of the job, for pull requests from forks too.
 - Webhooks: a server tells other programs when a run fails, passes again or is stopped. Messages are signed, and sent again until
   somebody takes them.
 - `everytest cloud runs`, `run`, `wait` and `stop` list, show, wait for and stop the runs on a server, with `--json` for scripts.

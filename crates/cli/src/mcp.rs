@@ -415,7 +415,8 @@ impl Server {
         answer(context, async |show| {
             let Prove { since, times, only_code, config, directory } = asked;
             let times = times.unwrap_or(TIMES).max(1);
-            let asked = Asked { directory: folder(directory)?, config, since, times, only_code, wait: Wait::Early };
+            let asked =
+                Asked { directory: folder(directory)?, config, since, times, only_code, wait: Wait::Early, hidden: Vec::new() };
             apart(&show, move || Ok(prove(&asked)?.to_string())).await
         })
         .await

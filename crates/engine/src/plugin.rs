@@ -196,8 +196,16 @@ pub fn is_ours(program: &Path) -> bool {
 
 impl Plugin {
     pub async fn start(program: &Path, name: &str) -> Result<Self> {
+        Self::start_without(program, name, &[]).await
+    }
+
+    /// Starts it without these variables of the environment, which are for another plugin.
+    pub async fn start_without(program: &Path, name: &str, kept: &[String]) -> Result<Self> {
         let failed = |problem: String| Error::Setup(format!("the plugin {name} {problem}"));
         let mut command = command(program);
+        for name in kept {
+            command.env_remove(name);
+        }
         command.stdin(Stdio::piped()).stdout(Stdio::piped());
         apart(&mut command);
         let mut process = starting::start(&mut command).map_err(|error| failed(format!("does not start: {error}")))?;
@@ -263,6 +271,7 @@ impl Plugin {
                 protocol: PROTOCOL_VERSION,
                 kinds: Vec::new(),
                 about: String::new(),
+                keeps: Vec::new(),
                 options: None,
                 actions: Vec::new(),
             },

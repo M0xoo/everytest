@@ -18,6 +18,7 @@ use everytest_protocol::{
     agent::{KIND, STEP, Step, Tools, WORK, Work, Worked},
     connection::Target,
     from_json,
+    publisher::{Proposed, State},
 };
 use serde::Serialize;
 use serde_json::{Map, Value};
@@ -26,6 +27,7 @@ use tokio::time::{Instant, timeout, timeout_at};
 use crate::{
     case::{Case, Cause, case, clean},
     copy::{Copy, git, git_names, git_text},
+    propose::{Desk, Publisher},
     prove::{Answer, Asked, Proof, Runner, TIMES, Wait, is_code, is_setting, is_snapshot, prove},
 };
 
@@ -44,6 +46,8 @@ pub struct Repairer {
     /// For all tries together.
     pub limit: Duration,
     pub tries: u32,
+    /// Who proposes a proven repair to people.
+    pub publisher: Option<Publisher>,
 }
 
 #[derive(Debug, Serialize)]
@@ -59,6 +63,9 @@ pub struct Fix {
     pub patch: Option<PathBuf>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub proof: Option<Proof>,
+    /// Where people see the repair, or why it was left.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub proposed: Option<Proposed>,
     /// The last words of the agent. They are data, and nobody checked them.
     pub said: String,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -70,8 +77,13 @@ pub struct Fix {
 
 /// Repairs the failed test that `wanted` names as for [`case`]. `show` gets what happens meanwhile, line by line.
 pub async fn fix(directory: &Path, wanted: Option<&str>, by: &Repairer, show: &dyn Fn(&str)) -> Result<Fix> {
+    let desk = match &by.publisher {
+        Some(publisher) => Some(Desk::open(publisher, directory).await?),
+        None => None,
+    };
+    let kept = desk.as_ref().map(Desk::keeps).unwrap_or_default();
     let program = locate(&by.agent, directory).ok_or_else(|| Error::Setup(format!("there is no plugin \"{}\"", by.agent)))?;
-    let plugin = Plugin::start(&program, &by.agent).await?;
+    let plugin = Plugin::start_without(&program, &by.agent, kept).await?;
     if !plugin.manifest.kinds.iter().any(|kind| kind == KIND) {
         return Err(Error::Setup(format!("the plugin {} is no agent: `{KIND}` is not among its `kinds`", by.agent)));
     }
@@ -89,6 +101,7 @@ pub async fn fix(directory: &Path, wanted: Option<&str>, by: &Repairer, show: &d
         tries: 0,
         patch: None,
         proof: None,
+        proposed: None,
         said: String::new(),
         tokens: None,
         cost: None,
@@ -153,7 +166,7 @@ pub async fn fix(directory: &Path, wanted: Option<&str>, by: &Repairer, show: &d
             }
             None => {
                 show("Proves the repair, away from the agent");
-                let proof = ground.prove(&case)?;
+                let proof = ground.prove(&case, kept)?;
                 fix.answer = proof.answer;
                 let problem = match proof.answer {
                     Answer::Refused => proof.to_string(),
@@ -161,8 +174,15 @@ pub async fn fix(directory: &Path, wanted: Option<&str>, by: &Repairer, show: &d
                         "The test that failed is not among those that this repairs".to_owned()
                     }
                     _ => {
-                        fix.proof = Some(proof);
                         fix.patch = Some(ground.keep(directory)?);
+                        if let (Some(desk), Answer::Proven) = (&desk, proof.answer) {
+                            show("Proposes the repair");
+                            let proposed = desk.propose(&ground.ours, &changed, &case, &proof, &fix.said).await;
+                            fix.proposed = Some(proposed.map_err(|error| {
+                                Error::Setup(format!("The repair is proven and in {PATCH}, and could not be proposed: {error}"))
+                            })?);
+                        }
+                        fix.proof = Some(proof);
                         fix.why = None;
                         break;
                     }
@@ -181,6 +201,9 @@ pub async fn fix(directory: &Path, wanted: Option<&str>, by: &Repairer, show: &d
     }
     plugin.tell(Method::Close, session);
     plugin.hang_up(SOON).await;
+    if let Some(desk) = desk {
+        desk.close().await;
+    }
     Ok(fix)
 }
 
@@ -276,7 +299,7 @@ impl Ground {
         Ok(Some(format!("Only files of tests may change, and these are none:{list}")))
     }
 
-    fn prove(&self, case: &Case) -> Result<Proof> {
+    fn prove(&self, case: &Case, hidden: &[String]) -> Result<Proof> {
         // What the agent left running has the ports of the project.
         Runner::new(None)?.make_way(&self.of_agent.root.join(&self.inside))?;
         prove(&Asked {
@@ -286,6 +309,7 @@ impl Ground {
             times: if matches!(case.cause, Some(Cause::Random { .. })) { MANY_TIMES } else { TIMES },
             only_code: false,
             wait: Wait::Whole,
+            hidden: hidden.to_vec(),
         })
     }
 
@@ -332,6 +356,14 @@ impl fmt::Display for Fix {
         }
         if let Some(patch) = &self.patch {
             writeln!(f, "\n  Nothing in your folder changed. This puts the repair there: git apply {}", patch.display())?;
+        }
+        if let Some(Proposed { state, url, why }) = &self.proposed {
+            let url = url.as_deref().unwrap_or_default();
+            match state {
+                State::Opened => writeln!(f, "  Proposed: {url}")?,
+                State::Renewed => writeln!(f, "  Proposed before, and renewed: {url}")?,
+                State::Left => writeln!(f, "{}", format!("  Not proposed: {why} {url}").trim_end())?,
+            }
         }
         let tokens = self.tokens.map(|tokens| format!("{tokens} tokens"));
         let used: Vec<_> = tokens.into_iter().chain(self.cost.map(|cost| format!("{cost:.2} dollars"))).collect();

@@ -6,6 +6,7 @@ mod ci;
 mod fixture;
 mod format;
 mod machines;
+mod publisher;
 mod report;
 mod sandbox;
 mod secrets;
@@ -50,7 +51,7 @@ const LINES: usize = 30;
 const BREAKS: [usize; 3] = [3, 10, 20];
 
 /// All that somebody can write a plugin for.
-const KINDS: [&str; 13] = [
+const KINDS: [&str; 14] = [
     fixture::KIND,
     format::KIND,
     report::KIND,
@@ -62,6 +63,7 @@ const KINDS: [&str; 13] = [
     ci::KIND,
     studio::KIND,
     agent::KIND,
+    publisher::KIND,
     MACHINES,
     browser::KIND,
 ];
@@ -80,6 +82,7 @@ pub fn create(kind: &str, file: &Path) -> Result<()> {
         ci::KIND => include_str!("ci.mjs"),
         studio::KIND => include_str!("studio.mjs"),
         agent::KIND => include_str!("agent.mjs"),
+        publisher::KIND => include_str!("publisher.mjs"),
         MACHINES => include_str!("machines.mjs"),
         browser::KIND => include_str!("browser.mjs"),
         _ => {
@@ -168,6 +171,14 @@ pub fn create(kind: &str, file: &Path) -> Result<()> {
         );
         println!("    everytest plugin check {shown} file=tickets.json\n\n  Then name it in the config:\n");
         println!("    studio: [{{ plugin: '{shown}', file: 'tickets.json' }}],");
+        return Ok(());
+    }
+    if kind == publisher::KIND {
+        println!(
+            "  {shown} shows people a repair: it writes each to a file in a folder. Change `propose` in it, and see whether it still works:\n"
+        );
+        println!("    everytest plugin check {shown} to=repairs\n\n  Then have it propose one:\n");
+        println!("    everytest fix --agent command --option run='your-agent' --propose {shown} --propose-option to=repairs");
         return Ok(());
     }
     if kind == agent::KIND {
@@ -319,6 +330,8 @@ pub async fn examine(name: &str, options: &[(String, String)], files: &[PathBuf]
         return studio::examine(&program, name, &Target { directory, options }, files).await;
     } else if is(agent::KIND) {
         return agent::examine(&program, name, &Target { directory, options }).await;
+    } else if is(publisher::KIND) {
+        return publisher::examine(&program, name, &Target { directory, options }).await;
     } else if is(MACHINES)
         && !(is(KIND) && is_one_machine(&plugin, &Target { directory: directory.clone(), options: options.clone() }).await)
     {

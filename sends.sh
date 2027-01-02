@@ -1,6 +1,6 @@
 # On Windows: a run on a Linux machine, for which EveryTest fetches the programs of that system. Preview 3 first, then the build under trial.
 set -euo pipefail
-export MSYS_NO_PATHCONV=1 WSL_UTF8=1
+export WSL_UTF8=1
 work=$(mktemp -d); dist=$PWD/target/dist; repo=$PWD; home=$(cygpath "$USERPROFILE")
 mkdir -p "$work/releases/download/preview" "$work/shop/tests" "$home/.ssh"
 cp "$dist"/everytest-*.tar.gz "$work/releases/download/preview"
@@ -9,7 +9,7 @@ ours=$(cygpath -w "$work/releases"); script=$(cygpath -w "$repo/install.ps1")
 
 echo '=== a Linux machine that takes ssh'
 wsl --install Ubuntu-24.04 --no-launch --web-download
-linux() { wsl -d Ubuntu-24.04 -u root -- "$@"; }
+linux() { MSYS_NO_PATHCONV=1 wsl -d Ubuntu-24.04 -u root -- "$@"; }
 ssh-keygen -qt ed25519 -N '' -f "$home/.ssh/box"
 linux sh -ec 'apt-get -qq update; apt-get -qq install -y openssh-server >/dev/null; mkdir -p /run/sshd; useradd -m -s /bin/bash ada; usermod -p "*" ada; install -d -o ada -m 700 /home/ada/.ssh'
 linux sh -c 'cat >/home/ada/.ssh/authorized_keys; chown ada /home/ada/.ssh/authorized_keys' <"$home/.ssh/box.pub"

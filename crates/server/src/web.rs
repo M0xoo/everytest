@@ -34,6 +34,7 @@ pub fn answer(path: &str) -> Option<Answer> {
         Some("run.js") => (JAVASCRIPT, include_bytes!("../web/run.js")),
         Some("runs.js") => (JAVASCRIPT, include_bytes!("../web/runs.js")),
         Some("sign-in.js") => (JAVASCRIPT, include_bytes!("../web/sign-in.js")),
+        Some("webhooks.js") => (JAVASCRIPT, include_bytes!("../web/webhooks.js")),
         Some("words.js") => (JAVASCRIPT, include_bytes!("../web/words.js")),
         Some("inter.woff2") => (FONT, include_bytes!("../web/fonts/inter.woff2")),
         Some("geist-mono.woff2") => (FONT, include_bytes!("../web/fonts/geist-mono.woff2")),

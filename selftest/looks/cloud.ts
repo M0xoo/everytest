@@ -95,6 +95,9 @@ const members = (count: number) => Array.from({ length: count }, (_, at) => ({ i
 const keys = (count: number) => Array.from({ length: count }, (_, at) => ({ id: `k${at}`, name: (texts[at] ?? `CI ${at}`).slice(0, 60), project: 'averyveryveryveryverylongprojectname-1', by: texts[at % 6].slice(0, 200), made: now, ends: now + 90 * 1440 * MINUTE, last: at % 2 ? now : undefined }));
 const projects = (count: number) => Array.from({ length: count }, (_, at) => ({ id: `averyveryveryveryverylongprojectname-${at}`, tests: 1_234_567, failing: at }));
 
+const EVENTS = ['run.started', 'run.passed', 'run.failed', 'run.stopped', 'run.recovered', 'test.flaky'];
+const BECAME = ['sent', 'waiting', 'failed'];
+
 /** What the server says, at its worst. A state changes some of it. */
 export const ANSWERS: Record<string, unknown> = {
   '/v1': { version: '0.0.0', signIn: [{ id: 'github', name: 'GitHub' }, { id: 'own', name: WORDS.word }, { id: 'google', name: WORDS.long }], minutes: { proven: 200, start: 50 } },
@@ -112,9 +115,14 @@ export const ANSWERS: Record<string, unknown> = {
   keys: keys(6),
   usage: { used: 1_234_567, of: 200, renews: now, stored: 1.2e15, limits: { minutes: 60, processors: 4, memory: 16, runs: 1000, days: 90 }, by: texts.map(name => ({ name, projects: { 'averyveryveryveryverylongprojectname-1': 1_234_567, 'tinmug-cli': 1 } })) },
   members: { members: members(6), invitations: texts.map((who, at) => ({ id: `i${at}`, who: who.slice(0, 200), how: at % 2 ? 'mail' : 'own', role: 'member', ends: now + MINUTE })) },
+  webhooks: texts.map((name, at) => ({ id: `w${at}`, url: `https://hooks.tinmug.example/${at ? encodeURIComponent(name) : WORDS.word}`, events: at % 2 ? ['run.failed'] : EVENTS, by: name, made: now, ...(at && { last: BECAME[at % 3] }) })),
+  deliveries: { next: 'more', deliveries: texts.flatMap((branch, at) => BECAME.map((state, of) => ({
+    id: `d${at}-${of}`, event: `e${at}`, type: EVENTS[(at + of) % EVENTS.length], run: 'failed', at: now - at * 400 * MINUTE, state, ...(state === 'waiting' && { next: now + 9 * MINUTE }),
+    tries: [{ at: now - MINUTE, error: branch }, { at: now, status: state === 'sent' ? 204 : 500 }], ...(at !== 1 && { body: { id: `e${at}`, run: run('failed', { branch }) } }),
+  }))) },
   invitation: { name: 'averyveryveryveryverylongnameofateam-3', by: WORDS.word, who: WORDS.word, how: 'own', role: 'member' },
 };
-const NOTHING = { fixes: { tests: 0, failing: 0, fixes: [], projects: [] }, runs: { runs: [], more: false }, projects: [], keys: [], members: { members: members(1), invitations: [] } };
+const NOTHING = { fixes: { tests: 0, failing: 0, fixes: [], projects: [] }, runs: { runs: [], more: false }, projects: [], keys: [], webhooks: [], deliveries: { deliveries: [] }, members: { members: members(1), invitations: [] } };
 const THOUSAND = { fixes: { tests: 1000, failing: 1000, fixes: Array.from({ length: 1000 }, (_, at) => fix(`adds mug ${at}`, 'lost')), projects: projects(1000) }, runs: { runs: Array.from({ length: 1000 }, (_, at) => run(`r${at}`, { started: now - at * 40 * MINUTE })), more: true }, projects: projects(1000), keys: keys(1000), members: { members: members(1000), invitations: [] } };
 
 const press = (name: string | RegExp) => (page: Page) => page.getByRole('button', { name }).first().click();
@@ -145,6 +153,14 @@ const PAGES: Record<string, { path: string; says?: Record<string, unknown>; does
   'keys, as a viewer': { path: '/look/keys' },
   'keys, the question before one ends': { path: '/acme/keys', does: press(/^Withdraw/) },
   'keys, one just made': { path: '/acme/keys', does: async page => { await page.getByLabel('New key').fill('CI'); await made(page, 'Make the key'); } },
+  'webhooks': { path: '/acme/webhooks' },
+  'webhooks, none': { path: '/acme/webhooks', says: { webhooks: [] } },
+  'webhooks, no project': { path: '/acme/webhooks', says: NOTHING },
+  'webhooks, the question before one ends': { path: '/acme/webhooks', does: press(/^Remove/) },
+  'webhooks, one just made': { path: '/acme/webhooks', does: async page => { await page.getByLabel('New webhook').fill('https://hooks.tinmug.example'); await made(page, 'Make the webhook'); } },
+  'messages': { path: '/acme/webhooks?webhook=w0' },
+  'messages, none': { path: '/acme/webhooks?webhook=w0', says: { deliveries: { deliveries: [] } } },
+  'messages, all open': { path: '/acme/webhooks?webhook=w0', does: page => page.evaluate(() => { for (const one of document.querySelectorAll<HTMLDetailsElement>('.messages details')) one.open = true; }) },
   'people': { path: '/acme/people' },
   'people, one': { path: '/acme/people', says: NOTHING },
   'people, 1000': { path: '/acme/people', says: THOUSAND },
@@ -179,8 +195,8 @@ export async function open(page: Page, name: string) {
     if (!pathname.startsWith('/v1')) return route.fulfill({ body: readFileSync(join(WEB, 'page.html')), contentType: 'text/html' });
     if (pathname in answers) return json(answers[pathname]);
     const [, kind, id, part, what] = /^\/v1\/(\w+)\/([^/]+)(?:\/(\w+))?(?:\/([^/]+))?/.exec(pathname) ?? [];
-    if (route.request().method() === 'POST') return json({ name: WORDS.long.slice(0, 60), key: WORDS.word, who: WORDS.long.slice(0, 200), link: `${HOST}/join/acme/${WORDS.word}` });
-    if (kind === 'accounts') return json(answers[part]);
+    if (route.request().method() === 'POST') return json({ secret: `whsec_${WORDS.word}`, name: WORDS.long.slice(0, 60), key: WORDS.word, who: WORDS.long.slice(0, 200), link: `${HOST}/join/acme/${WORDS.word}` });
+    if (kind === 'accounts') return json(answers[/\/(webhooks|deliveries)$/.exec(pathname)?.[1] ?? part]);
     if (kind === 'invitations') return json(answers.invitation);
     const recording = RECORDINGS[id];
     if (kind !== 'runs' || !recording) return json(undefined);

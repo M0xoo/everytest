@@ -44,6 +44,20 @@ test('a key with a limit says how much of it is used', async ({ visit }) => {
   await expect(page.getByText('shop-web, by keys-omar, 0 of 50 minutes')).toBeVisible();
 });
 
+test('a key that only reads says so, and cannot send a run', async ({ visit, server, request }) => {
+  const page = await visit('keys-nora', '/keys-nora/keys');
+  await makeProject(page, 'shop-web');
+  await page.getByLabel('It may').selectOption('only read runs');
+  const key = await makeKey(page, 'board');
+  await expect(page.getByText('shop-web, only reads, by keys-nora')).toBeVisible();
+  expect(await status(request, server.address, key)).toBe(200);
+  const sent = await request.post(`${server.address}/v1/runs`, { headers: { authorization: `Bearer ${key}` }, data: { id: 'one', person: 'Nora' } });
+  expect(sent.status()).toBe(403);
+  // So the way to a first run does not ask for this key.
+  await page.goto(`${server.address}/keys-nora`);
+  await expect(page.getByRole('button', { name: 'Make its key' })).toBeVisible();
+});
+
 test('a key works until the end of the day that is chosen', async ({ visit }) => {
   const page = await visit('keys-lena', '/keys-lena/keys');
   await makeProject(page, 'shop-web');
@@ -121,6 +135,7 @@ test('a name of any length stays in its place, and one that is too long says so'
   await makeProject(page, long);
   await makeKey(page, long);
   await page.reload();
+  await expect(title(page)).toHaveText('1 project, 1 key');
   for (const [width, height] of [[1440, 1024], [390, 844]]) {
     await page.setViewportSize({ width, height });
     await looksGood(page, 'long-keys');

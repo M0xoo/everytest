@@ -98,6 +98,24 @@ export const doing = work => async event => {
   }
 };
 
+/** Sends a form, and says below it what is wrong. */
+export function form(send, ...parts) {
+  const wrong = h('p', { class: 'bad', role: 'alert' });
+  const all = h('form', { class: 'fill', onsubmit: async event => {
+    event.preventDefault();
+    const button = $('button', all);
+    button.disabled = true;
+    wrong.textContent = '';
+    try {
+      await send(new FormData(all));
+    } catch (error) {
+      wrong.textContent = error.message;
+    }
+    button.disabled = false;
+  } }, parts);
+  return [all, wrong];
+}
+
 /** Asks before something that cannot be taken back. `work` runs when somebody says yes. `stops` are the keys that stop with it. */
 export function sure(title, text, yes, work, stops = []) {
   const dialog = h('dialog', { 'aria-labelledby': 'sure', onclose: () => dialog.remove() }, h('h2', { id: 'sure' }, title), h('p', {}, text),
@@ -179,7 +197,7 @@ export function side(me, account, projects, here, project) {
       h('b', {}, name),
       h('small', {}, [own ? 'only you' : `${people} ${people === 1 ? 'person' : 'people'}`, of && `${number(used)} of ${number(of)} minutes`].filter(Boolean).join(', ')), id === account.id && icon('tick'));
   const menu = h('details', { class: 'switch' },
-    h('summary', { title: [account.name, project].filter(Boolean).join(' / '), 'aria-label': `Your account and teams. Now: ${account.name}` }, h('span', {}, account.name, h('span', { class: 'open' }, ` / ${project || { runs: 'All runs', keys: 'Projects and keys', machines: 'Machines', people: 'Team' }[here] || 'New team'}`))),
+    h('summary', { title: [account.name, project].filter(Boolean).join(' / '), 'aria-label': `Your account and teams. Now: ${account.name}` }, h('span', {}, account.name, h('span', { class: 'open' }, ` / ${project || { runs: 'All runs', keys: 'Projects and keys', webhooks: 'Webhooks', machines: 'Machines', people: 'Team' }[here] || 'New team'}`))),
     h('div', {}, me.accounts.map(other),
       me.canMakeTeam && h('a', { href: '/new-team' }, 'Make a team'),
       h('button', { onclick: doing(async () => { await ask('/tokens', { method: 'DELETE' }); location.href = '/sign-in'; }) }, 'Sign out')));
@@ -191,7 +209,7 @@ export function side(me, account, projects, here, project) {
   });
   const part = (id, name) => h('a', { href: `/${account.id}/${id}`, 'aria-current': id === here && 'page' }, name);
   return h('header', { class: 'side' }, h('div', { class: 'brand' }, logo('/'), menu), projectLinks(account, projects, project),
-    h('nav', { class: 'rest', 'aria-label': 'Main' }, part('keys', 'Projects and keys'), part('machines', 'Machines'), !account.own && part('people', 'Team')));
+    h('nav', { class: 'rest', 'aria-label': 'Main' }, part('keys', 'Projects and keys'), account.role === 'owner' && part('webhooks', 'Webhooks'), part('machines', 'Machines'), !account.own && part('people', 'Team')));
 }
 
 /** The right of it: a line on top, and what the page is about. */

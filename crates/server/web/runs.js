@@ -79,7 +79,7 @@ function first(account, project, projects, keys) {
   const asks = h('p', {});
   /** A key that was made before is not shown again, so the command has a gap for it. */
   function tell() {
-    const has = keys.some(key => key.project === form.elements.project.value && key.ends > Date.now());
+    const has = keys.some(key => !key.reads && key.project === form.elements.project.value && key.ends > Date.now());
     asks.textContent = has ? 'This project has a key. Put it where the command says YOUR_KEY. If it is lost, make another.' : known.length ? 'A key lets your tests send their runs to a project.' : 'Name the project that your tests are of. Its key lets them send their runs.';
     $('button', form).textContent = has ? 'Make another key' : 'Make its key';
     way.replaceChildren(...(has ? steps('YOUR_KEY') : []));

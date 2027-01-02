@@ -1,5 +1,5 @@
 // The projects of an account, and the keys for what cannot sign in.
-import { $, ask, command, count, date, day, h, hour, NAME, number, panel, projectLinks, projectsOf, say, show, side, sure } from './page.js';
+import { $, ask, command, count, date, day, form, h, hour, NAME, number, panel, projectLinks, projectsOf, say, show, side, sure } from './page.js';
 
 /** What a field for a day wants, in the time of whoever looks. */
 function field(days) {
@@ -35,8 +35,8 @@ export async function keys(server, me, account, places) {
       await gone(`${id} is deleted`);
     }, keys.filter(key => key.project === id)) }, 'Delete'));
 
-  const key = ({ id, name, project, by, made, ends, last, minutes, used }) => h('li', {},
-    h('p', { title: `Made by ${by}, ${date(made)}` }, h('b', {}, name), ' ', h('small', {}, `${project}, by ${by}${minutes === undefined ? '' : `, ${number(used)} of ${number(minutes)} minutes`}`)),
+  const key = ({ id, name, project, reads, by, made, ends, last, minutes, used }) => h('li', {},
+    h('p', { title: `Made by ${by}, ${date(made)}` }, h('b', {}, name), ' ', h('small', {}, `${project}, ${reads ? 'only reads, ' : ''}by ${by}${minutes === undefined ? '' : `, ${number(used)} of ${number(minutes)} minutes`}`)),
     h('span', {}, last === undefined ? 'never used' : `used ${day(last)}, ${hour(last)}`), h('span', {}, `ends ${date(ends)}`),
     // Members end their own keys. If another person has the same name, the server still refuses it.
     (isOwner || by === me.name) && h('button', { class: 'link', 'aria-label': `Withdraw ${name}`, onclick: () => sure(`Withdraw ${name}?`, 'It stops working at once, wherever it is used.', 'Withdraw', async () => {
@@ -44,29 +44,12 @@ export async function keys(server, me, account, places) {
       await gone(`${name} does not work any more`);
     }) }, 'Withdraw'));
 
-  /** Sends a form, and says below it what is wrong. */
-  function form(send, ...parts) {
-    const wrong = h('p', { class: 'bad', role: 'alert' });
-    const all = h('form', { class: 'fill', onsubmit: async event => {
-      event.preventDefault();
-      const button = $('button', all);
-      button.disabled = true;
-      wrong.textContent = '';
-      try {
-        await send(new FormData(all));
-      } catch (error) {
-        wrong.textContent = error.message;
-      }
-      button.disabled = false;
-    } }, parts);
-    return [all, wrong];
-  }
-
   const newProject = form(async given => {
     const { id } = await ask(`${path}/projects`, { method: 'POST', body: { id: given.get('id') } });
+    // Before the list, as somebody may type the next one by then.
+    $('input[name=id]').value = '';
     await redraw();
     choice.value = id;
-    $('input[name=id]').value = '';
     say(`${id} is made`);
   }, h('label', {}, 'New project', h('input', { name: 'id', size: 20, ...NAME })),
   h('button', { class: 'button' }, 'Make the project'));
@@ -74,7 +57,7 @@ export async function keys(server, me, account, places) {
   const newKey = h('div', {}, form(async given => {
     // It works until the end of that day.
     const ends = new Date(`${given.get('ends')}T23:59:59`).getTime();
-    const { key, name } = await ask(`${path}/keys`, { method: 'POST', body: { name: given.get('name'), project: given.get('project'), ends } });
+    const { key, name } = await ask(`${path}/keys`, { method: 'POST', body: { name: given.get('name'), project: given.get('project'), reads: given.get('may') === 'read', ends } });
     made.replaceChildren(h('p', { tabindex: -1 }, 'This is the key ', h('b', {}, name), '. Copy it now, it is shown once.'), h('div', { class: 'plainly' }, command(key)),
       h('p', { class: 'soft' }, 'Keep it with the secrets of the place that uses it, never in a file of your project.'));
     made.hidden = false;
@@ -82,6 +65,7 @@ export async function keys(server, me, account, places) {
     await redraw();
     $('p', made).focus();
   }, h('label', {}, 'New key', h('input', { name: 'name', required: true, maxlength: 60, size: 16, autocomplete: 'off' })), h('label', {}, 'Its project', choice),
+    h('label', {}, 'It may', h('select', { name: 'may' }, h('option', { value: 'send' }, 'send and read runs'), h('option', { value: 'read' }, 'only read runs'))),
     h('label', {}, 'Last day', h('input', { name: 'ends', type: 'date', required: true, min: field(1), value: field(90) })),
   h('button', { class: 'button' }, 'Make the key')));
   const first = h('p', { class: 'soft' }, 'A key is for one project. Make a project first.');

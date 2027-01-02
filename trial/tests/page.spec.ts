@@ -110,14 +110,15 @@ test.describe('with a finger', () => {
   test('taps', async ({ page, at }) => {
     await page.goto(at);
     expect(await page.evaluate(() => ['ontouchstart' in window, navigator.maxTouchPoints])).toEqual([true, 1]);
-    await page.evaluate(() => { window.ontouchstart = () => void (document.body.dataset.touched = 'yes'); });
+    await page.evaluate(() => { window.ontouchstart = () => void (document.body.dataset.touched = 'yes'); addEventListener('click', () => { document.body.dataset.clicks = (document.body.dataset.clicks ?? '') + 1; }); });
     await page.locator('button').tap();
     await expect(page).toHaveTitle('pressed');
     await expect(page.locator('body')).toHaveAttribute('data-touched', 'yes');
+    await expect(page.locator('body')).toHaveAttribute('data-clicks', '1');
   });
   test('taps what handles it', async ({ page }) => {
     await page.setContent('<button onclick="this.textContent += 1">b</button>');
-    await page.evaluate(() => document.querySelector('button')!.addEventListener('touchend', (event) => { event.preventDefault(); (event.target as Element).textContent += 2; console.log(event.cancelable, event.defaultPrevented); }));
+    await page.evaluate(() => document.querySelector('button')!.addEventListener('touchend', (event) => { event.preventDefault(); (event.target as Element).textContent += 2; }));
     await page.locator('button').tap();
     await expect(page.locator('button')).toHaveText('b2');
   });

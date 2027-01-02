@@ -25,12 +25,6 @@ jobs:
       - name: every test
         working-directory: trial
         run: timeout -k 5 60 "$EVERYTEST" check --no-session --retries 0 > /tmp/page.txt || cat /tmp/page.txt
-      - name: a closer look
-        if: ${{ !cancelled() }}
-        working-directory: trial
-        run: |
-          EVERYTEST_WEBKIT_TRACE=/tmp/trace.txt timeout -k 5 40 "$EVERYTEST" check --retries 0 --no-session -g 'taps what handles it' page.spec > /dev/null || true
-          grep -vE "INJECTED|<l" /tmp/trace.txt | cut -c1-600 | grep -A60 '=> tap' | head -90
       - name: the comparison's tests
         working-directory: compat/playwright/conformance
         env:
@@ -42,3 +36,9 @@ jobs:
           timeout -k 5 400 "$EVERYTEST" check --retries 0 --no-session --reporter list 2>&1 | cut -c1-900
           kill %1; cat /tmp/memory.txt
           sleep 1; echo "left: $(pgrep -fc 'everytest-webkit|WebKit')"
+      - name: what a phone is to Playwright
+        if: ${{ !cancelled() }}
+        working-directory: compat/playwright/conformance
+        run: |
+          npx playwright install --with-deps webkit > /dev/null 2>&1
+          timeout -k 5 60 node ../../../trial/phone.mjs

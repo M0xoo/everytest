@@ -18,6 +18,7 @@ const TEXT: u8 = 1;
 const CLOSE: u8 = 8;
 const PING: u8 = 9;
 const PONG: u8 = 10;
+const MASK: u8 = 1;
 
 /// Asks for the page at `request` to become a socket. Answers what came instead if it does not.
 pub async fn open(request: RequestBuilder) -> reqwest::Result<Result<Upgraded, Response>> {
@@ -118,9 +119,9 @@ fn frame(kind: u8, content: &[u8]) -> Vec<u8> {
             frame.extend((length as u64).to_be_bytes());
         }
     }
-    // A mask of zeros, which leaves everything as it is.
-    frame.extend([0; 4]);
-    frame.extend(content);
+    // Firefox hangs up at a mask of zeros.
+    frame.extend([MASK; 4]);
+    frame.extend(content.iter().map(|byte| byte ^ MASK));
     frame
 }
 

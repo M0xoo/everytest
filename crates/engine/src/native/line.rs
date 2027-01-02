@@ -8,6 +8,7 @@ use std::{
     time::Duration,
 };
 
+use everytest_language::Name;
 use everytest_protocol::{Json, Method, Phase, PluginError, SessionId, to_json};
 use tokio::{sync::oneshot, time::Instant};
 
@@ -37,10 +38,12 @@ pub struct Line {
     pub outbox: Outbox,
     pub next: Cell<u64>,
     pub waiting: RefCell<HashMap<u64, Waiting>>,
-    pub browser: Rc<Browser>,
-    pub contexts: RefCell<HashMap<SessionId, Weak<Context>>>,
+    /// The browsers that tests share, by their names.
+    pub browsers: RefCell<HashMap<Name, Rc<Browser>>>,
+    /// By the plugin and the number that it gave them.
+    pub contexts: RefCell<HashMap<(Name, SessionId), Weak<Context>>>,
     /// Who holds a browser that others use too.
-    pub holders: RefCell<HashMap<SessionId, Weak<dyn Holder>>>,
+    pub holders: RefCell<HashMap<(Name, SessionId), Weak<dyn Holder>>>,
 }
 
 impl Line {
@@ -80,12 +83,13 @@ impl Line {
         }
     }
 
-    pub fn tell(&self, world: &Rc<World>, session: SessionId, event: &str, data: Option<&Json>) {
-        let context = self.contexts.borrow().get(&session).and_then(Weak::upgrade);
+    pub fn tell(&self, world: &Rc<World>, plugin: &str, session: SessionId, event: &str, data: Option<&Json>) {
+        let teller = (plugin.into(), session);
+        let context = self.contexts.borrow().get(&teller).and_then(Weak::upgrade);
         if let Some(context) = context {
             context.hear(world, event, data);
         }
-        let holder = self.holders.borrow().get(&session).and_then(Weak::upgrade);
+        let holder = self.holders.borrow().get(&teller).and_then(Weak::upgrade);
         if let Some(holder) = holder.filter(|_| event == "browser_gone") {
             holder.lose(world);
         }

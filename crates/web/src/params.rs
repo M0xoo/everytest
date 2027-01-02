@@ -186,7 +186,7 @@ pub struct Viewport {
     pub height: u32,
 }
 
-#[derive(Clone, PartialEq, Deserialize)]
+#[derive(Clone, Default, PartialEq, Deserialize)]
 pub struct Media {
     /// `screen` or `print`; as it is when missing.
     pub r#type: Option<String>,

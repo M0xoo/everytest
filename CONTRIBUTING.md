@@ -27,6 +27,7 @@ Then run what can break from your change:
 | You changed | Run | In |
 |---|---|---|
 | How tests run | `node compare.mjs <everytest>`, again with `EVERYTEST_RUNTIME=node` | `compat/playwright/conformance` |
+| The Firefox plugin | `npx playwright install firefox`, then `COMPARED_DEVICE='Desktop Firefox' node compare.mjs <everytest>` | `compat/playwright/conformance` |
 | A feature of Playwright | `node features.mjs <everytest>` | `compat/playwright/conformance` |
 | The command line, reports, carrying on or the MCP server | `node selftest/run.mjs core` | the root |
 | The pages of the server | `node selftest/run.mjs pages` | the root |

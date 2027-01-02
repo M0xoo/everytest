@@ -75,7 +75,7 @@ cd your-project
 everytest check
 ```
 
-Web tests use the Chromium that Playwright downloaded, or an installed Chrome or Chromium.
+Web tests use the Chromium that Playwright downloaded, or an installed Chrome or Chromium. Projects for Firefox use the Firefox you have installed.
 
 Or let a coding agent do it. Paste this in the project you want to test:
 
@@ -88,7 +88,7 @@ Then run this project's tests with it, or write a first one if there are none.
 
 | A test asks for | and gets | Needs |
 |---|---|---|
-| `page` | [A web page](site/docs/web.md), with the API of Playwright | Chrome or Chromium |
+| `page` | [A web page](site/docs/web.md), with the API of Playwright | Chrome, Chromium or Firefox |
 | `request` | [An HTTP API](examples/api), without a page | |
 | `terminal` | [A command line program](site/docs/terminal.md), full-screen ones too | |
 | `android` | [An Android app](site/docs/android.md), on emulators it starts itself | The Android SDK |
@@ -213,7 +213,8 @@ and `doubleTapOn` clicks twice, which is no double click for the page, as with M
 
 EveryTest is early: version 0.0.1, with no release yet. Options and the plugin protocol may still change. What is missing:
 
-- Firefox and WebKit. Projects of a config that use them are left out, and the run says so.
+- WebKit. Projects of a config that use it are left out, and the run says so.
+- [Some parts of Playwright in Firefox](site/docs/web.md#firefox), such as traces and videos.
 - iPhones on Windows.
 - Some parts of Playwright in Rust. Files that use them run in Node.
 

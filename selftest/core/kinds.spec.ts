@@ -7,7 +7,8 @@ const example = (project: Project, name: string) => project.copy(join(__dirname,
 const isWindows = process.platform === 'win32';
 
 for (const [name, count] of [
-  ['pages', 2],
+  // the plugin for Firefox is not for Windows yet
+  ['pages', isWindows ? 2 : 4],
   ['database', isWindows ? 5 : 6],
   ['terminal', 11],
 ] as const) {

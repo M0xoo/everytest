@@ -13,6 +13,7 @@ import { KEPT_BACK, walk, wouldTake } from './files.mjs';
 import { FixturePool, areShared, defaultsOf, parameterNames, resolveFixtures } from './fixtures.mjs';
 import { Chance, Journal, withChance } from './journal.mjs';
 import { collect, Skipped, Suite } from './registry.mjs';
+import { browserOf } from './page.mjs';
 import { pack } from './values.mjs';
 
 enableCompileCache();
@@ -189,6 +190,7 @@ async function collectAll({ projects, filters, ...given }) {
             annotations: [...test.suite.path.flatMap((suite) => suite.annotations), ...test.annotations],
             suites: test.suite.path.slice(1).map(({ title, line, column }) => ({ title, line, column })),
             timeout: inherited(test, 'timeout') ?? project.timeout,
+            plugins: [{ plugin: browserOf(project.use) }],
             group: `${projectIndex}:${path}:${key}:${round}`, is_divisible: divisible, serial: serial && `${serial}:${round}`, retries: inherited(test, 'retries') ?? project.retries,
           });
         }
@@ -818,7 +820,7 @@ const HANDLERS = {
         plugins: config.source.plugins ?? {}, secrets: config.source.secrets ?? null, studio: config.source.studio ?? null, formats: config.source.formats ?? null,
         global_setup: globalSetup.length > 0, global_teardown: globalTeardown.length > 0, web_servers: webServers,
         projects: projects.map(({ name, dependencies, teardown, use, workers }) => ({
-          name, dependencies, teardown, browser: use.browserName ?? use.defaultBrowserType ?? 'chromium', workers: workers === undefined ? null : String(workers),
+          name, dependencies, teardown, browser: browserOf(use), workers: workers === undefined ? null : String(workers),
         })),
         settled: pack(config.source),
       },

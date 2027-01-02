@@ -50,8 +50,6 @@ use super::{
 };
 use crate::worker::PageView;
 
-pub const PLUGIN: &str = "chromium";
-
 pub type Reply = Result<Option<Json>, PluginError>;
 
 /// Turns a refused request into the error a test sees.
@@ -144,7 +142,7 @@ impl Context {
         if world.modules.awaits_quiet.get() {
             config["settings"]["followsRequests"] = true.into();
         }
-        let work = world.line.request(world, PLUGIN, Method::Open, None, None, &config);
+        let work = world.line.request(world, &browser.kind, Method::Open, None, None, &config);
         let opened = perform(world, || format!("open {about}"), false, None, work).await.unwrap_or_else(|_| Err(diverged()));
         let session =
             opened.and_then(|session| parsed(session.as_ref())).map_err(|error| failed("opening a browser context", &error))?;
@@ -185,7 +183,7 @@ impl Context {
             videos: RefCell::default(),
             tracing: Tracing::of_context(this),
         });
-        world.line.contexts.borrow_mut().insert(session, Rc::downgrade(&context));
+        world.line.contexts.borrow_mut().insert((Name::clone(&browser.kind), session), Rc::downgrade(&context));
         browser.note(&context);
         if let Some(test) = world.test() {
             test.contexts.borrow_mut().push(Rc::clone(&context));
@@ -395,7 +393,7 @@ impl Context {
 
     /// Straight to the plugin, as no part of what the test does.
     pub async fn ask(&self, world: &World, action: &str, params: &serde_json::Value) -> Reply {
-        world.line.request(world, PLUGIN, Method::Call, Some(self.session), Some(action), params).await
+        world.line.request(world, &self.browser.kind, Method::Call, Some(self.session), Some(action), params).await
     }
 
     /// For requests that share the cookies of the pages.
@@ -670,6 +668,11 @@ impl Context {
         self.options.get(name).cloned().unwrap_or_default()
     }
 
+    /// What Playwright calls its browser.
+    pub fn browser_name(&self) -> &str {
+        &self.browser.kind
+    }
+
     pub fn session(&self) -> SessionId {
         self.session
     }
@@ -706,14 +709,14 @@ impl Context {
             video.end();
         }
         self.is_closed.set(true);
-        world.line.contexts.borrow_mut().remove(&self.session);
+        world.line.contexts.borrow_mut().remove(&(Name::clone(&self.browser.kind), self.session));
         // Its pages know it and it knows them.
         self.pages.borrow().iter().for_each(|page| page.history.forget());
         self.pages.borrow_mut().clear();
         self.services.borrow_mut().clear();
         self.main.take();
         self.downloads.take().iter().for_each(|download| download.forget());
-        let closed = world.line.request(world, PLUGIN, Method::Close, Some(self.session), None, &json!(null)).await;
+        let closed = world.line.request(world, &self.browser.kind, Method::Close, Some(self.session), None, &json!(null)).await;
         if self.is_whole {
             self.browser.lose(world);
         }

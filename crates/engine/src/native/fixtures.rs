@@ -129,6 +129,8 @@ pub fn are_shared(table: &Table, names: &[Name]) -> bool {
 #[derive(Default)]
 pub struct Tables {
     built_in: Option<Table>,
+    /// What names the browser of a device, by its name.
+    browsers: HashMap<Name, Value>,
     extended: HashMap<(usize, usize, Kind), (Table, Value, Table)>,
 }
 
@@ -279,6 +281,14 @@ impl Tables {
         })?;
         for layer in uses {
             table = self.extend(&table, layer, Kind::Use, declare)?;
+        }
+        let is_named = table.get("browserName").is_none_or(|browser| browser.previous.is_some());
+        if let Value::Text(browser) = Pool::option(&table, "defaultBrowserType")
+            && !is_named
+        {
+            let named = || Value::object(Fields::from_iter([("browserName".into(), Value::Text(Arc::clone(&browser)))]));
+            let layer = self.browsers.entry(Arc::clone(&browser)).or_insert_with(named).clone();
+            table = self.extend(&table, &layer, Kind::Use, declare)?;
         }
         Ok(table)
     }
@@ -450,7 +460,7 @@ impl Pool {
                     add_context_options(&mut options, table, &more);
                     let video = options.shift_remove("video").unwrap_or_default();
                     artifacts::film(world, &video, &mut options);
-                    let context = Context::open(&world.line.browser, world, options, false).await?;
+                    let context = Context::open(&world.browser(), world, options, false).await?;
                     (Value::Host(Rc::clone(&context) as _), Ending::Context(context))
                 }
                 Source::Page => {
@@ -468,18 +478,17 @@ impl Pool {
                     let (connection, subject) = Connection::open(world, &item.name, &options).await?;
                     (subject, Ending::Connection(connection))
                 }
-                Source::Browser => (Value::Host(Rc::clone(&world.line.browser) as _), Ending::None),
+                Source::Browser => (Value::Host(world.browser() as _), Ending::None),
                 Source::Playwright => {
                     let factory = [
                         (Name::from("request"), Value::Host(Rc::new(RequestFactory)) as Value),
-                        ("chromium".into(), Value::Host(Rc::new(BrowserType))),
                         ("devices".into(), Value::clone(&world.devices)),
                     ];
-                    (Value::object(factory.into_iter().collect()), Ending::None)
+                    (Value::object(factory.into_iter().chain(BrowserType::all()).collect()), Ending::None)
                 }
                 Source::Value(function) => {
-                    let work = run(world, &item.name, function, Value::object(needs), info);
                     let shown = of_fixture(&item.name);
+                    let work = run(world, &item.name, function, Value::object(needs), info);
                     let work = steps::spend(world, phase::CODE, Some(&shown), work);
                     let of_worker = || world.project.borrow().as_ref().map(|project| project.timeout);
                     let own = item.timeout.or_else(|| of_worker().filter(|_| item.scope == Scope::Worker));
@@ -540,19 +549,27 @@ pub fn add_context_options(options: &mut Fields, table: &Table, more: &Value) {
     }
 }
 
+/// The browser that the pages of a test are of, which is also the name of the plugin that drives it.
+pub fn browser_of(table: &Table) -> Name {
+    Pool::option(table, "browserName").as_text().map_or_else(|| BROWSER.into(), Arc::clone)
+}
+
 type Local2<'a, T> = std::pin::Pin<Box<dyn Future<Output = T> + 'a>>;
 
 /// The plugins that fixtures cannot be set up without.
 pub fn plugins(table: &Table, names: &[Name]) -> Flow<BTreeSet<Need>> {
-    fn add(definition: &Rc<Definition>, table: &Table, seen: &mut HashSet<usize>, plugins: &mut BTreeSet<Name>) {
+    fn add(definition: &Rc<Definition>, table: &Table, browser: &Name, seen: &mut HashSet<usize>, plugins: &mut BTreeSet<Name>) {
         if !seen.insert(address(definition)) {
             return;
         }
         match definition.source {
-            Source::Context | Source::Page | Source::Browser => drop(plugins.insert(BROWSER.into())),
+            Source::Context | Source::Page | Source::Browser => drop(plugins.insert(browser.clone())),
             Source::Plugin => {
                 plugins.insert(definition.name.clone());
-                table.get(&plugin::option_of(&definition.name)).iter().for_each(|options| add(options, table, seen, plugins));
+                table
+                    .get(&plugin::option_of(&definition.name))
+                    .iter()
+                    .for_each(|options| add(options, table, browser, seen, plugins));
             }
             Source::Value(_) | Source::Request | Source::Playwright => {}
         }
@@ -561,16 +578,17 @@ pub fn plugins(table: &Table, names: &[Name]) -> Flow<BTreeSet<Need>> {
                 Some(previous) if *name == definition.name => Some(Rc::clone(previous)),
                 _ => find(table, name).ok(),
             };
-            needed.iter().for_each(|needed| add(needed, table, seen, plugins));
+            needed.iter().for_each(|needed| add(needed, table, browser, seen, plugins));
         }
     }
+    let browser = browser_of(table);
     let (mut seen, mut plugins) = (HashSet::new(), BTreeSet::new());
     let automatic = table.values().filter(|definition| definition.is_auto).cloned();
     for definition in names.iter().filter_map(|name| find(table, name).ok()).chain(automatic) {
-        add(&definition, table, &mut seen, &mut plugins);
+        add(&definition, table, &browser, &mut seen, &mut plugins);
     }
     let need = |plugin: Name| {
-        let is_browser = &*plugin == BROWSER;
+        let is_browser = plugin == browser;
         let launch = if is_browser { settings::launch(|name| Pool::option(table, name))? } else { None };
         let config = launch.map(|launch| serde_json::json!({ "launch": launch }).to_string());
         Ok(Need { plugin: plugin.to_string(), config })

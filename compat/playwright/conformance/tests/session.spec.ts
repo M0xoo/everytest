@@ -56,6 +56,14 @@ test('is not left for the next test', async ({ page }) => {
   await expect(page.locator('#seen')).toHaveText('none');
   expect(await page.evaluate(() => localStorage.length)).toBe(0);
 });
+for (const round of [1, 2, 3]) test(`the mouse is not left for the next test either ${round}`, async ({ page }) => {
+  await page.setContent('<style>body:hover { color: red }</style><p style="height: 500px">Here</p>');
+  const colour = () => page.evaluate(() => getComputedStyle(document.body).color);
+  await page.evaluate(() => new Promise((drawn) => requestAnimationFrame(() => requestAnimationFrame(drawn))));
+  expect(await colour()).toBe('rgb(0, 0, 0)');
+  await page.locator('p').hover();
+  expect(await colour()).toBe('rgb(255, 0, 0)');
+});
 test.describe('extra headers', () => {
   test.use({ extraHTTPHeaders: { 'x-extra': 'from options' } });
   test('are sent', async ({ page, context }) => {

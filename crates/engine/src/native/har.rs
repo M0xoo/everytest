@@ -337,7 +337,7 @@ impl Recorder {
         }
         let mut log = json!({
             "version": "1.2", "creator": { "name": "EveryTest", "version": env!("CARGO_PKG_VERSION") },
-            "browser": { "name": "chromium", "version": "" }, "entries": entries,
+            "browser": { "name": context.browser_name(), "version": "" }, "entries": entries,
         });
         if !self.is_minimal {
             let visits = self.visits.borrow();

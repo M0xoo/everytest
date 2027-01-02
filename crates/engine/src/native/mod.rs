@@ -75,7 +75,7 @@ use std::{
     time::Duration,
 };
 
-use everytest_language::Expr;
+use everytest_language::{Expr, Name};
 use everytest_protocol::mask::{Mask, names_a_secret};
 use tokio::{
     sync::{mpsc, oneshot},
@@ -85,11 +85,12 @@ use tokio::{
 use crate::{
     output::Console,
     plugins::Plugins,
-    worker::{FromWorker, Inbox, Notice, Outbox, ToWorker, Work, WorkerId},
+    worker::{BROWSER, FromWorker, Inbox, Notice, Outbox, ToWorker, Work, WorkerId},
 };
 use declare::{Suite, TestFunction};
-use fixtures::{Pool, Table, Tables};
+use fixtures::{Pool, Table, Tables, browser_of};
 use journal::{Journal, Kind, draw};
+use launched::Browser;
 use line::Line;
 use modules::Modules;
 use steps::{Limit, RunningTest};
@@ -219,6 +220,13 @@ impl World {
         self.table.borrow().as_ref().map(|table| Pool::option(table, name)).unwrap_or_default()
     }
 
+    /// The browser that the running test shares with others.
+    fn browser(&self) -> Rc<Browser> {
+        let kind = self.table.borrow().as_ref().map_or_else(|| BROWSER.into(), browser_of);
+        let mut browsers = self.line.browsers.borrow_mut();
+        Rc::clone(browsers.entry(Name::clone(&kind)).or_insert_with(|| Browser::shared(kind)))
+    }
+
     /// What `test.setTimeout()` does. Answers whether there is anything to limit.
     fn set_limit(&self, time: Duration) -> bool {
         if let Some(limit) = &*self.limit.borrow() {
@@ -295,7 +303,7 @@ pub fn launch(
             outbox: own,
             next: Cell::default(),
             waiting: RefCell::default(),
-            browser: Rc::default(),
+            browsers: RefCell::default(),
             contexts: RefCell::default(),
             holders: RefCell::default(),
         };
@@ -337,8 +345,8 @@ async fn work(
             Some(ToWorker::Reply { id, result, error, phases }) => {
                 world.line.answer(id, error.map_or(Ok(result), Err), phases);
             }
-            Some(ToWorker::Event { session, event, data, .. }) => {
-                world.line.tell(&world, session, &event, data.as_ref());
+            Some(ToWorker::Event { plugin, session, event, data }) => {
+                world.line.tell(&world, &plugin, session, &event, data.as_ref());
                 if event == "url"
                     && let Some(journal) = &*world.journal.borrow()
                 {

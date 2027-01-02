@@ -26,7 +26,7 @@ curl -fsSL https://everytest.dev/install.sh | sh
 
 To build it from source: `git clone https://github.com/M0xoo/everytest`, outside the project you test, and `cargo build --release` in it. Ask before you install Rust. `everytest` and its plugins are then in `target/release`. Keep them together.
 
-- **Web:** uses the Chromium that Playwright downloaded, or an installed Chrome or Chromium. If there is none: `npx playwright install chromium-headless-shell`, on Linux with `--with-deps`, which uses `sudo`. `EVERYTEST_CHROMIUM=/path` names another one.
+- **Web:** uses the Chromium that Playwright downloaded, or an installed Chrome or Chromium. If there is none: `npx playwright install chromium-headless-shell`, on Linux with `--with-deps`, which uses `sudo`. `EVERYTEST_CHROMIUM=/path` names another one. Projects for Firefox use the installed Firefox, or the one of `EVERYTEST_FIREFOX=/path`.
 - **Android:** needs the Android SDK and a virtual device.
 - **iPhone, iPad:** needs a Mac with Xcode, and an app built for the simulator.
 
@@ -48,7 +48,7 @@ Most options of `playwright test` are there, with the same names; `everytest che
 
 - A Playwright suite needs no changes. Do not rewrite its imports or its config.
 - If the project needs an install, an app and variables before tests can run, describe them in `everytest.yml`: https://github.com/M0xoo/everytest/blob/main/site/docs/everytest-yml.md has the steps for a project you do not know. `everytest sandbox` checks the file and starts nothing.
-- It drives Chromium, Chrome and Edge. Projects for Firefox and WebKit are left out, and the run says so.
+- It drives Chromium, Chrome, Edge and Firefox. Projects for WebKit are left out, and the run says so. Traces, videos and `page.pdf()` do not work in Firefox yet.
 - A run names the first five files that needed Node, with the line and the reason. Those tests still count. They need Node 22.15 or newer.
 - `--reporter=html` writes a page for people, with pictures and videos. For a program, use `json` or `junit`. `blob` is for `playwright merge-reports`.
 - A session stays in the background so that the next run does not start a browser again, and ends by itself after ten minutes. `everytest stop` ends the one of this folder. Leave `everytest stop --all` alone: it ends those of other projects too.

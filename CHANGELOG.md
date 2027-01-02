@@ -9,6 +9,7 @@ What users notice, newest first, in the form of [Keep a Changelog](https://keepa
 - Playwright test files run too. Their TypeScript is translated and runs in Rust; files that cannot be translated yet run in
   Node, and the run says why.
 - Tests of web pages in Chromium, with frames, network routes, web sockets, workers, downloads, screenshots, videos and traces.
+- Projects for Firefox run in the Firefox you have installed.
 - Tests of command line programs in a terminal, full-screen ones too.
 - Tests of Android apps, on emulators that EveryTest starts itself or on a phone you name by its serial number or address.
   A phone that is connected but not named is left alone, and one that is named is left as it was, also when the run is killed.

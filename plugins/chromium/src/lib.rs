@@ -43,6 +43,7 @@ pub use everytest_web::params::LoadState;
 use everytest_web::{
     params::{Button, Call, ClickOptions, Credentials, Decision, Elements, Point, Settings, Topic, one},
     picture::Area,
+    whole,
 };
 use film::Film;
 pub use page::Page;
@@ -932,23 +933,6 @@ impl Plugin for Chromium {
         for desk in owned.chain(shared).chain(retired) {
             desk.stop().await;
         }
-    }
-}
-
-/// What the time of an action goes on if nothing more exact is known.
-fn whole(action: &str) -> &'static str {
-    match action {
-        "goto" | "reload" | "wait_for_load" | "traverse" => phases::LOAD,
-        "click" | "hover" | "drag" | "mouse_move" | "mouse_down" | "mouse_up" | "wheel" | "key_down" | "key_up" | "fill"
-        | "insert_text" | "press" | "focus" | "blur" | "select_text" | "scroll_into_view" | "select" | "dispatch_event"
-        | "set_files" | "tap" | "tap_at" => phases::INPUT,
-        "evaluate" => phases::HANDLE,
-        "wait_for_function" => phases::CONDITION,
-        "rest" => phases::SLEEP,
-        "screenshot" | "pdf" | "trace" | "film" | "save_film" => phases::EVIDENCE,
-        "new_page" | "begin_page" => phases::START,
-        "close_page" => phases::CLOSE,
-        _ => phases::ENGINE,
     }
 }
 

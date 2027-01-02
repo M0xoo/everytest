@@ -707,6 +707,7 @@
     return new Promise((resolve, reject) => {
       let reason;
       let queued = false;
+      let isLooking = false;
       /** What was waited for, and since when. */
       const waits = [];
       let looked = 0;
@@ -714,15 +715,18 @@
       let isOver = false;
       const check = () => {
         queued = false;
-        // What the attempt did itself, like the events it sent, queued one more.
-        if (isOver) return;
+        // What the attempt did itself, like the events it sent, queued one more. Firefox runs it while a dialog holds the attempt.
+        if (isOver || isLooking) return;
         let result;
         hindrance = ['condition'];
+        isLooking = true;
         try {
           result = attempt();
         } catch (error) {
           stop();
           return reject(error);
+        } finally {
+          isLooking = false;
         }
         if (typeof result === 'object') {
           stop();
@@ -913,6 +917,17 @@
       return true;
     }
     return false;
+  }
+
+  function reveal(element) {
+    if (element.scrollIntoViewIfNeeded) return element.scrollIntoViewIfNeeded(true);
+    const { left, top, right, bottom } = element.getBoundingClientRect();
+    const holds = (box) => left >= box.left && top >= box.top && right <= box.right && bottom <= box.bottom;
+    let isSeen = holds({ left: 0, top: 0, right: innerWidth, bottom: innerHeight });
+    for (let node = parentOf(element); isSeen && node && node !== document.documentElement; node = parentOf(node)) {
+      if (node instanceof Element && getComputedStyle(node).overflow !== 'visible') isSeen = holds(node.getBoundingClientRect());
+    }
+    if (!isSeen) element.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' });
   }
 
   function placeOf(element) {
@@ -1849,7 +1864,7 @@
         if (!element) return 'no element matches';
         if (!isVisible(element)) return `${describe(element)} is not visible`;
         if (isMoving(element) || !stoodStill(element)) return `${describe(element)} is still moving`;
-        holderOf(drawnOf(element), element).scrollIntoViewIfNeeded(true);
+        reveal(holderOf(drawnOf(element), element));
         return { value: null };
       }, timeout),
 
@@ -1902,7 +1917,7 @@
         if (!element) return 'no element matches';
         if (!isVisible(element)) return `${describe(element)} is not visible`;
         if (isMoving(element) || !stoodStill(element)) return `${describe(element)} is still moving`;
-        element.scrollIntoViewIfNeeded(true);
+        reveal(element);
         const { x, y, width, height } = element.getBoundingClientRect();
         return { value: { x, y, width, height } };
       }, timeout),

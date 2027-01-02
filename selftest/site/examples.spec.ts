@@ -51,7 +51,7 @@ for (const file of FILES) {
         shop.write('everytest.lock', JSON.stringify({ programs: { [plugin]: { sha256 } } }));
       }
       const { exitCode, said } = await shop.run(['everytest', 'check', ...(needsMore ? ['--list'] : ['--continue', 'never'])], plugin && { env: { CI: '1' } });
-      expect(said).toMatch(/^ {2}1 (tests|passed)/m);
+      expect(said).toMatch(/^ {2}[12] (tests|passed)/m);
       expect(exitCode).toBe(0);
     });
   }

@@ -1,10 +1,10 @@
 {
   "plugins": [
     {
-      "id": "web", "picture": "page", "name": "Web pages", "program": "everytest-chromium", "fixture": "page", "guide": "web", "tags": ["browser", "chromium", "playwright", "chrome"],
-      "summary": "Pages in Chromium, with the API of Playwright.",
-      "about": "Drives Chromium with the test API you know from Playwright. Test files that import @playwright/test run too.",
-      "needs": "macOS, Windows or Linux, with Chromium, Chrome or Edge",
+      "id": "web", "picture": "page", "name": "Web pages", "program": "everytest-chromium", "fixture": "page", "guide": "web", "tags": ["browser", "chromium", "firefox", "playwright", "chrome"],
+      "summary": "Pages in Chromium and Firefox, with the API of Playwright.",
+      "about": "Drives Chromium and Firefox with the test API you know from Playwright. Test files that import @playwright/test run too.",
+      "needs": "macOS, Windows or Linux, with Chromium, Chrome or Edge, or Firefox on macOS or Linux",
       "example": ["import { test, expect } from 'everytest';", "", "test('places an order', async ({ page }) => {", "  await page.goto('/cart');", "  await page.getByRole('button', { name: 'Place order' }).click();", "  await expect(page.getByText('Order placed')).toBeVisible();", "});"],
       "options": { "list": [["baseURL", "What addresses like <code>/cart</code> begin with"], ["isolate", "<code>false</code> lets tests share a browser context that is reset in between"], ["video, screenshot, trace", "What to keep of a run, as in Playwright"]] },
       "areas": [["Fixtures", [["page", "A page in a browser context of its own"], ["context", "Cookies, permissions, routes and more pages"], ["browser", "More contexts, for tests with several people"], ["request", "Requests without a page"]]], ["Check", [["expect(locator)", "Waits until an element is as you say"], ["expect(page)", "Checks the address, the title or a picture of the page"], ["expect(response)", "Checks the answer to a request"]]]]

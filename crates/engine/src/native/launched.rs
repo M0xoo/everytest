@@ -18,7 +18,7 @@ use serde_json::{Value as Json, json};
 
 use super::{
     World,
-    browser::{Context, PLUGIN, Page, argument, diverged, failed, options, parsed},
+    browser::{Context, Page, argument, diverged, failed, options, parsed},
     cdp::CdpSession,
     events::{self, Emitter, Listeners},
     fixtures::{OPTIONS, UNSUPPORTED_OPTIONS, add_context_options},
@@ -29,14 +29,16 @@ use super::{
 
 #[derive(Default)]
 pub struct Browser {
+    /// What Playwright calls it, and the plugin that drives it.
+    pub kind: Name,
     /// How the test wants it started; without that it is the one of the project.
     launch: Option<Fields>,
     /// Tells it from others that are started the same way.
     start: Option<u64>,
     /// What tells the plugin that the whole browser is for the test alone, and which one it is.
     alone: Option<Json>,
-    /// Which ones of the projects run.
-    started: RefCell<HashSet<String>>,
+    /// Which ones of the projects run, and for how many contexts at once.
+    started: RefCell<HashSet<(String, usize)>>,
     contexts: RefCell<Vec<Weak<Context>>>,
     is_closed: Cell<bool>,
     listeners: Listeners,
@@ -45,26 +47,29 @@ pub struct Browser {
 }
 
 /// A session that is there for the browser itself, not for a context.
-struct Hold(SessionId);
+struct Hold(Name, SessionId);
 
 impl Hold {
-    async fn open(world: &World, title: &str, launch: &Json) -> Flow<Self> {
+    async fn open(world: &World, kind: &Name, title: &str, launch: &Json) -> Flow<Self> {
         // It ends with the attempt that has it.
         world.cannot_repeat();
         let config = json!({ "whole": true, "launch": launch });
-        let work = world.line.request(world, PLUGIN, Method::Open, None, None, &config);
+        let work = world.line.request(world, kind, Method::Open, None, None, &config);
         let opened = perform(world, || format!("{title} {config}"), false, None, work).await.unwrap_or_else(|_| Err(diverged()));
-        opened.and_then(|session| parsed(session.as_ref())).map(Self).map_err(|error| failed(title, &error))
+        opened
+            .and_then(|session| parsed(session.as_ref()))
+            .map(|session| Self(Name::clone(kind), session))
+            .map_err(|error| failed(title, &error))
     }
 
     /// Has `holder` hear when the browser goes.
     fn tell(&self, world: &World, holder: Weak<dyn Holder>) {
-        world.line.holders.borrow_mut().insert(self.0, holder);
+        world.line.holders.borrow_mut().insert((Name::clone(&self.0), self.1), holder);
     }
 
     async fn end(&self, world: &World) -> Flow<()> {
-        world.line.holders.borrow_mut().remove(&self.0);
-        let closed = world.line.request(world, PLUGIN, Method::Close, Some(self.0), None, &Json::Null).await;
+        world.line.holders.borrow_mut().remove(&(Name::clone(&self.0), self.1));
+        let closed = world.line.request(world, &self.0, Method::Close, Some(self.1), None, &Json::Null).await;
         closed.map(drop).map_err(|error| failed("closing the browser", &error))
     }
 }
@@ -100,6 +105,11 @@ impl Starts {
 }
 
 impl Browser {
+    /// The one that the tests of a project share.
+    pub fn shared(kind: Name) -> Rc<Self> {
+        Rc::new(Self { kind, ..Self::default() })
+    }
+
     /// An option of the project, or what the test said instead.
     pub fn option(&self, world: &World, name: &str) -> Value {
         let known = world.option(name);
@@ -129,15 +139,15 @@ impl Browser {
         Ok(Some(launch))
     }
 
-    /// Waits until the browser of the project runs. The test does not pay for that, only for what it starts itself.
+    /// Waits until the browser of the project runs for one more context. The test does not pay for that, only for what it starts itself.
     pub async fn start(&self, world: &World) -> Flow<()> {
         let Some(test) = world.test().filter(|_| self.launch.is_none()) else { return Ok(()) };
         let mut forecast = json!({ "sessions": 0, "at_once": 0 });
         if let Some(launch) = self.config(world)? {
             forecast["config"] = json!({ "launch": launch });
         }
-        if self.started.borrow_mut().insert(forecast.to_string()) {
-            let work = world.line.request(world, PLUGIN, Method::Prepare, None, None, &forecast);
+        if self.started.borrow_mut().insert((forecast.to_string(), self.known().len())) {
+            let work = world.line.request(world, &self.kind, Method::Prepare, None, None, &forecast);
             // If it cannot start, opening a context says why.
             let _ = test.apart("browser".into(), Duration::ZERO, work).await;
         }
@@ -149,11 +159,17 @@ impl Browser {
     }
 
     /// A browser that nothing else uses, with the context it has from the start.
-    pub async fn take(world: &Rc<World>, launch: Fields, mut alone: Json, options: Fields) -> Flow<(Rc<Self>, Rc<Context>)> {
+    pub async fn take(
+        world: &Rc<World>,
+        kind: Name,
+        launch: Fields,
+        mut alone: Json,
+        options: Fields,
+    ) -> Flow<(Rc<Self>, Rc<Context>)> {
         // It ends with the attempt that has it.
         world.cannot_repeat();
         alone["number"] = next_number().into();
-        let browser = Rc::new(Self { launch: Some(launch), alone: Some(alone), ..Self::default() });
+        let browser = Rc::new(Self { kind, launch: Some(launch), alone: Some(alone), ..Self::default() });
         let context = Context::open(&browser, world, options, true).await?;
         Ok((browser, context))
     }
@@ -273,7 +289,7 @@ impl Host for Browser {
                 }
                 "version" => self.version(&world).await?,
                 "isConnected" => (!self.is_closed.get()).into(),
-                "browserType" => Value::Host(Rc::new(BrowserType)),
+                "browserType" => Value::Host(Rc::new(BrowserType(Name::clone(&self.kind)))),
                 "close" => {
                     self.close(&world).await?;
                     Value::Undefined
@@ -287,8 +303,17 @@ impl Host for Browser {
     }
 }
 
-/// `chromium`, which starts browsers.
-pub struct BrowserType;
+/// `chromium` and the others, which start browsers.
+pub struct BrowserType(Name);
+
+impl BrowserType {
+    pub fn all() -> impl Iterator<Item = (Name, Value)> {
+        ["chromium", "firefox", "webkit"].map(Name::from).into_iter().map(|kind| {
+            let starts = Value::Host(Rc::new(Self(Name::clone(&kind))));
+            (kind, starts)
+        })
+    }
+}
 
 impl Host for BrowserType {
     fn kind(&self) -> &'static str {
@@ -302,33 +327,35 @@ impl Host for BrowserType {
     fn call(self: Rc<Self>, world: Rc<World>, method: Name, arguments: Vec<Value>) -> Local<Flow<Value>> {
         Box::pin(async move {
             let (first, second) = (argument(&arguments, 0), argument(&arguments, 1));
+            let kind = Name::clone(&self.0);
             Ok(match &*method {
-                "launch" => Value::Host(launch(&world, options(Some(&first))).await?),
-                "launchPersistentContext" => Value::Host(keep_profile(&world, &first, options(Some(&second))).await?),
-                "connectOverCDP" => Value::Host(join(&world, &first, &second).await?),
-                "launchServer" => Value::Host(BrowserServer::start(&world, options(Some(&first))).await?),
-                "connect" => Value::Host(connect(&world, &first, &second).await?),
-                "name" => "chromium".into(),
-                _ => return Err(Stop::gap(format_args!("chromium.{method}()"))),
+                "launch" => Value::Host(launch(&world, kind, options(Some(&first))).await?),
+                "launchPersistentContext" => Value::Host(keep_profile(&world, kind, &first, options(Some(&second))).await?),
+                "connectOverCDP" => Value::Host(join(&world, kind, &first, &second).await?),
+                "launchServer" => Value::Host(BrowserServer::start(&world, kind, options(Some(&first))).await?),
+                "connect" => Value::Host(connect(&world, kind, &first, &second).await?),
+                "name" => Value::Text(kind),
+                _ => return Err(Stop::gap(format_args!("{kind}.{method}()"))),
             })
         })
     }
 
     fn is_equal(&self, other: &Value) -> bool {
-        other.as_host::<Self>().is_some()
+        other.as_host::<Self>().is_some_and(|other| other.0 == self.0)
     }
 }
 
 /// Starts a browser with its first context, which nobody has asked for yet.
-async fn launch(world: &World, given: Fields) -> Flow<Rc<Browser>> {
-    let mut browser = Browser { launch: Some(given), ..Browser::default() };
+async fn launch(world: &World, kind: Name, given: Fields) -> Flow<Rc<Browser>> {
+    let mut browser = Browser { kind, launch: Some(given), ..Browser::default() };
     let config = browser.config(world)?;
-    if config != settings::launch(|name| world.option(name))? {
-        let name = json!(config).to_string();
+    let is_shared = world.browser().kind == browser.kind && config == settings::launch(|name| world.option(name))?;
+    if !is_shared {
+        let name = json!([&*browser.kind, config]).to_string();
         let start = STARTS.lock().unwrap().entry(name.clone()).or_default().take();
         browser.start = Some(start);
         let forecast = json!({ "sessions": 1, "at_once": 1, "config": { "launch": browser.config(world)? } });
-        let work = world.line.request(world, PLUGIN, Method::Prepare, None, None, &forecast);
+        let work = world.line.request(world, &browser.kind, Method::Prepare, None, None, &forecast);
         let started = perform(world, || format!("launch {forecast}"), false, None, work).await;
         started.unwrap_or_else(|_| Err(diverged())).map_err(|error| failed("browserType.launch", &error))?;
         STARTS.lock().unwrap().entry(name).or_default().ready = Some(start);
@@ -337,7 +364,7 @@ async fn launch(world: &World, given: Fields) -> Flow<Rc<Browser>> {
 }
 
 /// A browser that keeps in `folder` what sites store.
-async fn keep_profile(world: &Rc<World>, folder: &Value, mut given: Fields) -> Flow<Rc<Context>> {
+async fn keep_profile(world: &Rc<World>, kind: Name, folder: &Value, mut given: Fields) -> Flow<Rc<Context>> {
     let folder = folder.to_text();
     let alone = if folder.is_empty() {
         json!({})
@@ -350,18 +377,18 @@ async fn keep_profile(world: &Rc<World>, folder: &Value, mut given: Fields) -> F
     // The browser as a whole goes through it.
     given.shift_remove("proxy");
     let options = Browser::all_options(world, given)?;
-    Ok(Browser::take(world, launch, alone, options).await?.1)
+    Ok(Browser::take(world, kind, launch, alone, options).await?.1)
 }
 
 /// A browser that runs already.
-async fn join(world: &Rc<World>, first: &Value, second: &Value) -> Flow<Rc<Browser>> {
+async fn join(world: &Rc<World>, kind: Name, first: &Value, second: &Value) -> Flow<Rc<Browser>> {
     let (address, given) = match first {
         Value::Text(address) => (address.to_string(), second),
         _ => (first.field("endpointURL").to_text(), first),
     };
     let alone = remote(address, given);
     let options = Fields::from_iter([("viewport".into(), Value::Null)]);
-    Ok(Browser::take(world, Fields::default(), alone, options).await?.0)
+    Ok(Browser::take(world, kind, Fields::default(), alone, options).await?.0)
 }
 
 /// Where a browser runs already, and what it wants to hear.
@@ -372,7 +399,7 @@ fn remote(address: String, given: &Value) -> Json {
 }
 
 /// A server that this or another run started, whose contexts are its own.
-async fn connect(world: &Rc<World>, first: &Value, second: &Value) -> Flow<Rc<Browser>> {
+async fn connect(world: &Rc<World>, kind: Name, first: &Value, second: &Value) -> Flow<Rc<Browser>> {
     let (address, given) = match first {
         Value::Text(address) => (address.to_string(), second),
         _ => (first.field("wsEndpoint").to_text(), first),
@@ -386,9 +413,9 @@ async fn connect(world: &Rc<World>, first: &Value, second: &Value) -> Flow<Rc<Br
     let mut alone = remote(address, given);
     alone["is_public"] = true.into();
     alone["number"] = next_number().into();
-    let hold = Hold::open(world, "browserType.connect", &alone).await?;
+    let hold = Hold::open(world, &kind, "browserType.connect", &alone).await?;
     let browser =
-        Rc::new(Browser { launch: Some(Fields::default()), alone: Some(alone), hold: Some(hold), ..Browser::default() });
+        Rc::new(Browser { kind, launch: Some(Fields::default()), alone: Some(alone), hold: Some(hold), ..Browser::default() });
     let holder: Weak<dyn Holder> = Rc::downgrade(&(Rc::clone(&browser) as Rc<dyn Holder>));
     browser.hold.iter().for_each(|hold| hold.tell(world, Weak::clone(&holder)));
     Ok(browser)
@@ -404,7 +431,7 @@ struct BrowserServer {
 }
 
 impl BrowserServer {
-    async fn start(world: &Rc<World>, mut given: Fields) -> Flow<Rc<Self>> {
+    async fn start(world: &Rc<World>, kind: Name, mut given: Fields) -> Flow<Rc<Self>> {
         #[derive(Deserialize)]
         struct Endpoint {
             address: String,
@@ -415,16 +442,16 @@ impl BrowserServer {
             return Err(Stop::gap(format_args!("the option \"{name}\" of browserType.launchServer()")));
         }
         let port = given.shift_remove("port").and_then(|port| port.as_number()).unwrap_or_default();
-        let wanted = Browser { launch: Some(given), alone: Some(json!({})), ..Browser::default() };
+        let wanted = Browser { kind, launch: Some(given), alone: Some(json!({})), ..Browser::default() };
         let mut launch = wanted.config(world)?.unwrap_or_else(|| json!({}));
         let mut flags = launch["args"].as_array().cloned().unwrap_or_default();
         flags.push(format!("--remote-debugging-port={port}").into());
         launch["args"] = flags.into();
         launch["is_public"] = true.into();
         launch["number"] = next_number().into();
-        let hold = Hold::open(world, "browserType.launchServer", &launch).await?;
+        let hold = Hold::open(world, &wanted.kind, "browserType.launchServer", &launch).await?;
         let nothing = json!({});
-        let work = world.line.request(world, PLUGIN, Method::Call, Some(hold.0), Some("endpoint"), &nothing);
+        let work = world.line.request(world, &hold.0, Method::Call, Some(hold.1), Some("endpoint"), &nothing);
         let told = perform(world, || "endpoint".to_owned(), false, None, work).await.unwrap_or_else(|_| Err(diverged()));
         let Endpoint { address, pid } =
             told.and_then(|told| parsed(told.as_ref())).map_err(|error| failed("browserType.launchServer", &error))?;

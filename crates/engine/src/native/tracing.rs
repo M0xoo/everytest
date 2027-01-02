@@ -537,7 +537,7 @@ impl Tracing {
             |name: &str| context.as_ref().and_then(|context| context.option(name).to_json()).unwrap_or_default();
         let first = json!({
             "version": VERSION, "type": "context-options", "origin": if self.context.is_some() { "library" } else { "testRunner" },
-            "browserName": if self.context.is_some() { "chromium" } else { "" },
+            "browserName": context.as_ref().map_or("", |context| context.browser_name()),
             "options": { "viewport": context_options("viewport"), "isMobile": context_options("isMobile") == json!(true) },
             "platform": super::process::platform(), "wallTime": chunk.began, "monotonicTime": chunk.began,
             "sdkLanguage": "javascript", "testIdAttributeName": world.option("testIdAttribute").as_text().map_or("data-testid", |name| name),

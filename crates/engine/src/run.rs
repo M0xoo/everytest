@@ -22,7 +22,7 @@ use crate::{
     output::{Console, Output},
     pages,
     parts::{self, Given},
-    plugins::{Need, Plugins},
+    plugins::{self, Need, Plugins},
     processors,
     report::{self, Chosen, LAST_RUN, Report, Reporters, Run as Tried, Told, describe, live, load_errors, with_added},
     runtime,
@@ -1221,7 +1221,7 @@ fn start_servers(servers: &[WebServer], console: &Console, options: &Options) ->
     servers.iter().cloned().map(|server| server.start(console.clone(), options.color, on.cloned())).collect()
 }
 
-/// The tests found, without those for browsers that are not driven yet.
+/// The tests found, without those for browsers that no plugin drives.
 fn usable(collected: Collected, config: &Config, console: &Console) -> Result<Vec<Test>> {
     if !collected.errors.is_empty() {
         let errors = load_errors(&collected.errors, &config.root);
@@ -1231,13 +1231,15 @@ fn usable(collected: Collected, config: &Config, console: &Console) -> Result<Ve
     let mut tests = collected.tests;
     tests.retain(|test| {
         let project = &config.projects[test.project];
-        if project.browser != BROWSER {
+        // Tests that open no page run without that of the usual browser, too.
+        let is_driven = project.browser == BROWSER || plugins::exists(&project.browser);
+        if !is_driven {
             unsupported.insert((&project.name, &project.browser));
         }
-        project.browser == BROWSER
+        is_driven
     });
     for (name, browser) in unsupported {
-        console.error_line(format_args!("  ! the project \"{name}\" was left out: EveryTest does not drive {browser} yet"));
+        console.error_line(format_args!("  ! the project \"{name}\" was left out: there is no plugin everytest-{browser}"));
     }
     Ok(tests)
 }

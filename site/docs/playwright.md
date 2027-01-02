@@ -67,7 +67,7 @@ These are our own tests, with Playwright 1.66.1 and its Chromium on Ubuntu 24.04
 
 ## What does not run yet
 
-- **Browsers:** only Chromium, Chrome and Edge. Projects for Firefox and WebKit are left out, and the run says so.
+- **Browsers:** Chromium, Chrome, Edge and [Firefox](/docs/web/#firefox). Projects for WebKit are left out, and the run says so.
 - **Reports:** `html` is a page of our own, which opens without a server, so `host` and `port` do nothing. For Playwright's, write a `blob` and give it to `playwright merge-reports`. See [what there is](/docs/reports/).
 - **Commands:** `codegen` is Playwright's own. `everytest show-report` opens the page of the last run and ends, as nothing has to serve it.
 - **UI mode:** `--ui` opens [Studio](/docs/studio/). That is an app, so `--ui-host` and `--ui-port` only open it too.

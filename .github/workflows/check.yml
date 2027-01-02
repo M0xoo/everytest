@@ -87,6 +87,11 @@ jobs:
             run: |
               xvfb-run -a -s '-screen 0 1280x1024x24 -noreset' node compare.mjs "$EVERYTEST"
               EVERYTEST_CHROMIUM_FLAGS=--site-per-process node compare.mjs "$EVERYTEST"
+          # the same tests in the Firefox of this system, next to the one that Playwright changed for itself
+          - name: verdicts in Firefox
+            run: |
+              npx playwright install --with-deps firefox
+              COMPARED_DEVICE='Desktop Firefox' node compare.mjs "$EVERYTEST"
           # the project's own reporters, merged shards and the page, which Playwright writes, and
           # what suites of real projects need, one small project each;
           # an old Node is no matter to what runs in Rust, and is said once where Node is needed

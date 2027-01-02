@@ -21,7 +21,7 @@ const BUILT_IN = {
   isolate: option(true),
   locale: option('en-US'),
   viewport: option({ width: 1280, height: 720 }),
-  browserName: option('chromium'),
+  browserName: [({ defaultBrowserType }, use) => use(defaultBrowserType), { option: true }],
   defaultBrowserType: option('chromium'),
 
   browser: [async ({}, use) => use(new Browser({ locale: 'en-US', viewport: { width: 1280, height: 720 }, ...current.project.use })), { scope: 'worker' }],

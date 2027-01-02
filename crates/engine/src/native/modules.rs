@@ -884,7 +884,6 @@ fn playwright(world: &World) -> Exports {
         ("mergeTests", merge),
         ("mergeExpects", Value::pure("mergeExpects", expect::merge)),
         ("request", Value::Host(Rc::new(RequestFactory))),
-        ("chromium", Value::Host(Rc::new(BrowserType))),
         ("_electron", Value::Host(Rc::new(Electron))),
     ]
     .into_iter()
@@ -893,6 +892,7 @@ fn playwright(world: &World) -> Exports {
             .map(|name| (name, Value::Host(Rc::new(Untranslated(name)) as _))),
     )
     .map(|(name, value)| (Name::from(name), value))
+    .chain(BrowserType::all())
     .collect();
     let late = HashMap::from([("devices".into(), Rc::clone(&world.devices))]);
     Exports { values: RefCell::new(values), late, ..Exports::default() }

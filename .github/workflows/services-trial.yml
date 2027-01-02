@@ -1,0 +1,70 @@
+name: Undefined trial
+on:
+  push:
+    branches: [undefined-trial]
+permissions:
+  contents: read
+concurrency:
+  group: undefined-trial
+  cancel-in-progress: true
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: false
+          shared-key: services
+      - run: cargo build --release --locked -p everytest -p everytest-terminal -p everytest-folder -p everytest-chromium -p everytest-database -p everytest-redis -p everytest-mongodb -p everytest-rabbitmq -p everytest-kafka -p everytest-mail -p everytest-s3
+      - run: tar -czf programs.tar.gz --exclude='*.d' target/release/everytest*
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: programs
+          path: programs.tar.gz
+          retention-days: 1
+  # the build that judges the others
+  runner:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - id: known
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: target/selftest
+          key: services-runner-${{ hashFiles('selftest/runner') }}
+      - if: steps.known.outputs.cache-hit != 'true'
+        run: |
+          commit=$(cat selftest/runner)
+          git fetch --depth=1 origin "$commit"
+          git worktree add --detach /tmp/runner "$commit"
+          (cd /tmp/runner && cargo build --release --locked -p everytest -p everytest-terminal)
+          mkdir -p "target/selftest/$commit"
+          cp /tmp/runner/target/release/everytest /tmp/runner/target/release/everytest-terminal "target/selftest/$commit"
+      # Not from the cache, which may lose it before the last job has begun.
+      - run: tar -czf runner.tar.gz target/selftest
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: runner
+          path: runner.tar.gz
+  planted:
+    needs: [build, runner]
+    name: planted (${{ matrix.service }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    strategy:
+      fail-fast: false
+      matrix:
+        service: [postgres, mysql, redis, mongodb, rabbitmq, kafka, mail, s3]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          merge-multiple: true
+      - run: tar -xzf programs.tar.gz && tar -xzf runner.tar.gz
+      - run: node selftest/run.mjs services -- ${{ matrix.service }} -g 'fails what is not so'

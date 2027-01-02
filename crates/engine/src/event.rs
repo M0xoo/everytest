@@ -12,7 +12,9 @@ use base64::{Engine, prelude::BASE64_STANDARD};
 use everytest_protocol::mask::Mask;
 use tokio::process::Command;
 
-pub use everytest_protocol::event::{Annotation, Area, Attachment, Event, Listed, Problem, Run, Seen, Shown, VERSION};
+pub use everytest_protocol::event::{
+    Annotation, Area, Attachment, Event, Listed, NO_PICTURE, Problem, Run, Seen, Shown, VERSION,
+};
 
 use crate::worker::{FromWorker, PageView, Screen, Step, StepBegan, StepEnded, SubjectView, Test, TestResult};
 

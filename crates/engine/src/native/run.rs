@@ -1284,7 +1284,8 @@ impl Attempt<'_> {
 
     /// What the test says about itself, and why its failure has no picture.
     fn annotations(&self) -> Vec<serde_json::Value> {
-        let lacks = self.running.lacks_picture.get().map(|why| serde_json::json!({ "type": "no picture", "description": why }));
+        let lacks =
+            self.running.lacks_picture.get().map(|why| serde_json::json!({ "type": event::NO_PICTURE, "description": why }));
         self.told("annotations").into_iter().chain(lacks).collect()
     }
 

@@ -1,4 +1,5 @@
 // The reports for other programs are the files that Playwright writes, and those for people say what an agent has to know.
+import { mkdirSync, symlinkSync } from 'node:fs';
 import { join } from 'node:path';
 import { run } from './playwright';
 import { expect, everytest, Project, test } from '../project';
@@ -46,7 +47,7 @@ function junit(text: string) {
 function github(text: string) {
   const errors = text.split('\n').filter((line) => line.startsWith('::error'));
   // Without a place in the code, Playwright says only the file, and EveryTest where the test is.
-  const places = errors.map((line) => line.split('::')[1].replace(/(takes too long|should fail),line=.*/, '$1'));
+  const places = errors.map((line) => line.split('::')[1].replaceAll('\\', '/').replace(/(takes too long|should fail),line=.*/, '$1'));
   return [...new Set(places)].sort().join('\n');
 }
 
@@ -69,7 +70,7 @@ test.describe('for other programs', () => {
     test(name, async ({ project }) => {
       const { stdout, exitCode } = await run(project, [`--reporter=${reporter}`], { CI: '1', GITHUB_WORKSPACE: project.directory, ...env });
       expect(exitCode).toBe(1);
-      const said = read(stdout).replaceAll(project.directory, '<project>');
+      const said = read(stdout).replaceAll(JSON.stringify(project.directory).slice(1, -1), '<project>').replaceAll(/(<project>|file="tests)[^"]*/g, (path) => path.replaceAll(/\\+/g, '/'));
       expect(`${said}\n`).toMatchSnapshot(['reporters', `${name.replaceAll(' ', '-')}.txt`]);
     });
   }
@@ -113,3 +114,37 @@ test('fails', () => { throw new Error('first'); });` });
     expect(tests.map(({ verdict }) => verdict)).toEqual(['interrupted', 'failed']);
   });
 }
+
+test.describe('what Playwright has to write', () => {
+  /** A Playwright that does as much of `merge-reports` as EveryTest sees. */
+  const install = (project: Project, cli: string) =>
+    project.write({
+      'a.spec.ts': "import { test } from 'everytest';\ntest('passes', () => {});\n",
+      'node_modules/@playwright/test/package.json': '{ "name": "@playwright/test", "version": "1.0.0" }',
+      'node_modules/@playwright/test/cli.js': cli,
+    });
+
+  test('is there when the cache is behind a link', async ({ project }) => {
+    install(project, `const { pathToFileURL } = require('node:url');
+    import(pathToFileURL(process.argv[process.argv.indexOf('--config') + 1])).then(async config => {
+      require('node:fs').writeFileSync('written', process.argv[2]);
+      const [last] = config.default.reporter.at(-1);
+      new (await import(pathToFileURL(last))).default().onEnd();
+    });`);
+    mkdirSync(project.at('real'));
+    symlinkSync(project.at('real'), project.at('linked'));
+    project.env.XDG_CACHE_HOME = project.at('linked');
+    const { said, exitCode } = await project.check('--reporter=perfetto');
+    expect(project.has('written'), said).toBe(true);
+    expect(project.read('written')).toBe('merge-reports');
+    expect(said).not.toContain('!');
+    expect(exitCode).toBe(0);
+  });
+
+  test('fails the command when it is not written, and says so', async ({ project }) => {
+    install(project, '');
+    const { said, exitCode } = await project.check('--reporter=perfetto');
+    expect(said).toContain('! no perfetto report: Playwright ended before it was written');
+    expect(exitCode).toBe(1);
+  });
+});

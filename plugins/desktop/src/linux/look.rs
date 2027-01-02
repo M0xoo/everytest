@@ -234,6 +234,7 @@ impl Look {
             is_editable,
             is_secret: node.role == role::PASSWORD,
             is_scrollable: is_scrollable || (node.toolkit == Toolkit::Qt && matches!(role, "listbox" | "table" | "tree")),
+            ..Element::default()
         };
         let narrows = matches!(role, "window" | "dialog" | "menu" | "listbox" | "tree" | "table") || is_scrollable;
         place.clip = Some(if narrows && !area.is_empty() { area } else { clip });

@@ -7,7 +7,7 @@ use std::{
 };
 
 use everytest_engine::{Error, Result};
-use everytest_maestro::yaml::{self, Kind, Node};
+use everytest_maestro::yaml::{self, Node};
 use serde_json::{Map, Value};
 
 pub const FILE: &str = "machines.yml";
@@ -23,6 +23,13 @@ pub enum Connection {
     },
     /// This computer. Programs there see only these variables.
     Here(HashMap<String, String>),
+    /// A sandbox that a plugin starts on another machine, which `file` names.
+    Afar {
+        plugin: String,
+        options: Map<String, Value>,
+        on: Box<Machine>,
+        file: Option<PathBuf>,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -139,7 +146,7 @@ fn read(text: &str, on: &str) -> std::result::Result<Vec<Machine>, String> {
 /// The only document in `text`, as JSON has it. An error begins with its line.
 pub fn read_yaml(text: &str) -> std::result::Result<Value, String> {
     let documents = yaml::read(text).map_err(|error| format!(":{}: {}", error.at.line, error.message))?;
-    Ok(documents.first().map_or(Value::Null, |document| json(document, "{name}")))
+    Ok(documents.first().map_or(Value::Null, |document| document.value(&str::to_owned)))
 }
 
 /// Reads a `connection` for the machine called `name`.
@@ -152,27 +159,9 @@ fn reach(connection: &Node, name: &str) -> std::result::Result<Connection, Strin
         return Err(format!(":{}: a connection has to be like `{{ command: \"…\" }}` or `{{ plugin: … }}`", connection.at.line));
     };
     let options = connection.entries().iter().filter_map(|(key, value)| Some((key.text()?, value)));
-    let options = options.filter(|(key, _)| *key != "plugin").map(|(key, value)| (key.to_owned(), json(value, name))).collect();
+    let options =
+        options.filter(|(key, _)| *key != "plugin").map(|(key, value)| (key.to_owned(), value.value(&filled))).collect();
     Ok(Connection::Plugin { plugin: plugin.to_owned(), options })
-}
-
-fn json(node: &Node, name: &str) -> Value {
-    match &node.kind {
-        Kind::Scalar(text, is_plain) => match text.as_str() {
-            _ if node.is_nothing() => Value::Null,
-            "true" if *is_plain => true.into(),
-            "false" if *is_plain => false.into(),
-            number if *is_plain && number.parse::<serde_json::Number>().is_ok() => {
-                number.parse::<serde_json::Number>().map_or(Value::Null, Value::Number)
-            }
-            text => text.replace("{name}", name).into(),
-        },
-        Kind::List(items) => items.iter().map(|item| json(item, name)).collect(),
-        Kind::Map(entries) => {
-            let entries = entries.iter().filter_map(|(key, value)| Some((key.text()?.to_owned(), json(value, name))));
-            Value::Object(entries.collect())
-        }
-    }
 }
 
 #[cfg(test)]

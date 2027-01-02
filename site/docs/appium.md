@@ -46,20 +46,20 @@ driver.quit()
 
 | What | Same result | Same effect |
 |---|---|---|
-| Commands that change something | 73 of 73 | 73 of 73 |
+| Commands that change something | 73 of 73 | 72 of 73 |
 | Commands in web views that change something | 16 of 16 | 16 of 16 |
 | A finger on the sensor, known and unknown | 2 of 2 | 2 of 2 |
 | Commands that have to leave the app alone | 2 of 2 | 2 of 2 |
-| Reading the screen, the phone and web views, and tests that have to fail | 113 of 113 | nothing to change |
+| Reading the screen, the phone and web views, and tests that have to fail | 203 of 203 | nothing to change |
 
-Appium 4.1.0 with its UiAutomator2 driver 10.13.0, both servers driven by Appium's Python client 5.2.4, on one Android 14 emulator on GitHub's Ubuntu 24.04, on 30 December 2026: [the commands](https://github.com/M0xoo/everytest/actions/runs/52806172373), and [the rest](https://github.com/M0xoo/everytest/actions/runs/52794713559). Clients in other languages send the same requests, but were not compared.
+Appium 4.1.0 with its UiAutomator2 driver 10.13.0, both servers driven by Appium's Python client 5.2.4, on one Android 14 emulator on GitHub's Ubuntu 24.04, on 31 December 2026: [the run](https://github.com/M0xoo/everytest/actions/runs/52885513111). Clients in other languages send the same requests, but were not compared.
 
 - **Same result:** a test passes with both or fails with both, and what the server answered is the same.
 - **Same effect:** the log of the app, its files and permissions, what is in front, the rotation, the keyboard and the network are the same afterwards, read with `adb` and not through the server. Each command runs twice, and a server that says "done" and does nothing is caught.
 - **Left out:** with `mobile: type`, Appium's Shift and its text reach the app in any order, so we do not compare which came first. And in the switch of keyboards Android now and then loses the usual one. EveryTest brings it back; with Appium we do not count that as a difference.
-- **Not the same each time with Appium itself:** after `mobile: scrollGesture` the list rested at row 4 in one run and at row 10 in another. It counts as the same in six rounds in turns; in a single round Appium went four rows further once.
+- **The one that differs:** after `mobile: scrollGesture`, Appium's list rolls on by up to seven rows, by chance. With EveryTest it stays where the finger left it, each time. A test that scrolls a fixed number of times this way gets less far, so scroll until the element is there.
 
-We also counted the calls in the tests of 35 open source projects. All 67 different ones are proven this way. We have not run those projects themselves yet.
+We also counted the calls in the tests of 35 open source projects. Of the 67 different ones, 66 are proven this way, all but `mobile: scrollGesture`, and 32 of the projects use no other. We have not run those projects themselves yet.
 
 ## What does not run yet
 

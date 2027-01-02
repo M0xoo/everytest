@@ -123,7 +123,6 @@ def test_ui_selector(driver, tell, selector):
 PREDICATE, CHAIN = "-android predicate string", "-android class chain"
 NEWER = [
     (PREDICATE, "text == 'Add'"),
-    (PREDICATE, "'Add' = name"),
     (PREDICATE, "text CONTAINS 'Item' AND text <> 'Item 2'"),
     (PREDICATE, "text CONTAINS 'item'"),
     (PREDICATE, "text CONTAINS[c] 'item' && NOT text ENDSWITH '1'"),
@@ -132,7 +131,6 @@ NEWER = [
     (PREDICATE, "text LIKE[c] '*DD'"),
     (PREDICATE, "text MATCHES 'Item [12]'"),
     (PREDICATE, "text MATCHES 'tem'"),
-    (PREDICATE, r"text MATCHES 'Item \d'"),
     (PREDICATE, r"text MATCHES 'Item \\d'"),
     (PREDICATE, r"text == '\u0041dd'"),
     (PREDICATE, "text IN {'Add', 'Slow'}"),
@@ -177,7 +175,7 @@ def test_predicates_and_chains(driver, tell, using, value):
     tell(found=[(element.get_attribute("class"), element.get_attribute("resource-id"), element.text) for element in found])
 
 
-@pytest.mark.parametrize("using, value", [(PREDICATE, "text == 'Add"), (PREDICATE, "txet == 'Add'"), (PREDICATE, "bounds == 'a'"), (PREDICATE, "text IN 'Add'"), (PREDICATE, "text == 'Add' text"), (PREDICATE, "contains == 'a'"), (PREDICATE, "text MATCHES '('"), (CHAIN, "**/android.widget.Button[0]"), (CHAIN, "**/android.widget.Button[a]"), (CHAIN, "**/..[1]"), (CHAIN, "**/android.widget.Button[``]"), (CHAIN, "**/android.widget.Button/")])
+@pytest.mark.parametrize("using, value", [(PREDICATE, "text == 'Add"), (PREDICATE, "txet == 'Add'"), (PREDICATE, "bounds == 'a'"), (PREDICATE, "text IN 'Add'"), (PREDICATE, "text == 'Add' text"), (PREDICATE, "contains == 'a'"), (PREDICATE, "text MATCHES '('"), (PREDICATE, r"text MATCHES 'Item \d'"), (PREDICATE, "'Add' = name"), (CHAIN, "**/android.widget.Button[0]"), (CHAIN, "**/android.widget.Button[a]"), (CHAIN, "**/..[1]"), (CHAIN, "**/android.widget.Button[``]"), (CHAIN, "**/android.widget.Button/")])
 def test_says_that_a_predicate_or_a_chain_is_wrong(driver, tell, using, value):
     with pytest.raises(WebDriverException) as raised:
         driver.find_element(using, value)
@@ -372,6 +370,7 @@ def test_an_element_of_a_page_that_is_gone(driver, tell):
     row = driver.find_elements(AppiumBy.ID, f"{SHOP}:id/row")[0]
     field = by_id(driver, "item")
     by_id(driver, "next").click()
+    comes(driver, "title", "Page 1")
     for name, element in {"one of many": row, "alone": field}.items():
         with pytest.raises(WebDriverException) as raised:
             element.text
@@ -572,13 +571,15 @@ def test_reads_about_the_device(driver, tell):
         # A phone changes these from one moment to the next.
         for name in ["linkDownBandwidthKbps", "linkUpstreamBandwidthKbps", "signalStrength"]:
             network["capabilities"][name] = type(network["capabilities"][name]).__name__
-    # Android gives every app that asks another one.
-    tell(**{**about, "androidId": len(about["androidId"])})
+    # Android gives every app that asks another one, and leaves out zeros at its beginning.
+    tell(**{**about, "androidId": bool(re.fullmatch("[0-9a-f]{8,16}", about["androidId"]))})
 
 
 def test_lists_the_apps(driver, tell):
     apps = driver.execute_script("mobile: listApps", {})
-    tell(count=len(apps), shop=apps[SHOP])
+    # Each tool has put its own on the phone.
+    others = [name for name in apps if not name.startswith(("io.appium.", "org.everytest.companion"))]
+    tell(others=sorted(others), shop=apps[SHOP])
 
 
 def test_reads_the_notifications(driver, tell):

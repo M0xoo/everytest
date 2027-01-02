@@ -18,7 +18,7 @@ If it took a second or more to get to the step that fails, the test waits there,
 ```
 
 1. Fix the test or the app.
-2. Run the command after `Run it again:`. If you ran the test with options such as `--timeout`, add them again, or it starts over. The steps already done are not done again.
+2. Run the command after `Run it again:`. It has the options you ran the test with, such as `--timeout`. The steps already done are not done again.
 3. Once the rest passes, the whole test runs once from the start. That run is the one that counts.
 
 Pictures, videos and traces that the test asks for are written when it stops, and again when it was carried on.

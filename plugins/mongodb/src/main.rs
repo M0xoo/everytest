@@ -5,7 +5,8 @@ mod server;
 use std::time::Duration;
 
 use everytest_plugin_sdk::{
-    Action, ActionKind, Events, Json, Plugin, PluginError, Result, Setup, Usage, VIEW, View, from_json, serve, to_json,
+    Action, ActionKind, Events, Json, Plugin, PluginError, Result, Setting, Setup, Usage, VIEW, View, from_json, serve, settings,
+    to_json,
 };
 use everytest_service_sdk::is_same;
 use mongodb::bson::{Bson, Document, doc};
@@ -61,6 +62,14 @@ impl Plugin for Mongodb {
 
     fn version(&self) -> &str {
         env!("CARGO_PKG_VERSION")
+    }
+
+    fn options(&self) -> Option<Vec<Setting>> {
+        settings(&[
+            ("server", "The address of a server, an image to start one from, or `mongodb` for the one that is installed"),
+            ("url", "The address of the one database that all tests use"),
+            ("fresh", "Whether all documents at the url from before are deleted first"),
+        ])
     }
 
     fn actions(&self) -> Vec<Action> {

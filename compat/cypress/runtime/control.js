@@ -23,7 +23,8 @@ action('spread', function (subject, ...given) {
 /** Runs the commands that a callback has added before anything after it. */
 const runNested = async (command, body, isLast = false) => {
   const from = command.nested.length;
-  let result = body();
+  let result = ['each', 'within'].includes(command.name) ? journal.runAgain(body) : body();
+  if (isPromise(result) && command.name !== 'session') journal.cannotRepeat = true;
   if (isPromise(result)) result = await result;
   const added = command.nested.slice(from);
   if (isLast) added.behind = command.nested.behind;

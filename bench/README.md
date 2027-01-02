@@ -29,7 +29,8 @@ The bar is met when EveryTest is faster and its own time is at most half. The ti
 tests themselves ask for, such as `waitForTimeout`: a row has them as `app` and `own`.
 
 The app's time is measured in a run of its own, `appRun`, with one test at a time: recording it takes time too. Tests that run at once have none,
-as their app times overlap. A wait for a change of colour is the app's time.
+as their app times overlap. A wait for a change of colour is the app's time. On Android it is how long the system says that the app's screens
+took to open, read after each run; the shorter one of the two tools counts.
 
 ## The kinds of run
 
@@ -59,6 +60,10 @@ server look up, in runs that do not count for time, which program opened its pag
 
 `android-appium` runs the same tests, written for Appium, against its server and against `everytest appium`; `android-appium-usual` does so with
 Appium's usual settings, where it waits until the app is idle.
+
+Web suites also run EveryTest with `--isolate false`: all tests of a worker share one browser context, as tests of tools without contexts do. The
+table shows it as "shared browser" beside the default, never instead of it, and a row has it as `shared`. It counts only if every test ends
+as in the other tool in all rounds, and in three more runs in a random order (`--shuffle`) that are not timed. If not, the table names the tests that need a clean browser and shows no time.
 
 On a phone a long suite takes minutes a run, so it is only measured from the start, without a session.
 

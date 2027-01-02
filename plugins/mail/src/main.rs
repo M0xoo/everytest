@@ -10,7 +10,8 @@ use std::{
 };
 
 use everytest_plugin_sdk::{
-    Action, ActionKind, Events, Json, Pattern, Plugin, PluginError, Result, Setup, Usage, VIEW, View, from_json, serve, to_json,
+    Action, ActionKind, Events, Json, Pattern, Plugin, PluginError, Result, Setting, Setup, Usage, VIEW, View, from_json, serve,
+    settings, to_json,
 };
 use everytest_service_sdk::{Changes, Message, check, shown};
 use serde::Deserialize;
@@ -71,6 +72,10 @@ impl Plugin for Mails {
 
     fn version(&self) -> &str {
         env!("CARGO_PKG_VERSION")
+    }
+
+    fn options(&self) -> Option<Vec<Setting>> {
+        settings(&[("port", "Where to listen, for an app that was started before the test. All tests share it then")])
     }
 
     fn actions(&self) -> Vec<Action> {

@@ -297,7 +297,7 @@ export class APIRequestContext {
       const listed = typeof params === 'string' || params instanceof URLSearchParams ? params : Object.entries(params).filter(([, value]) => value !== undefined);
       for (const [name, value] of new URLSearchParams(listed)) url.searchParams.append(name, value);
     }
-    let headers = withHeaders({ 'user-agent': userAgent ?? 'EveryTest', accept: '*/*', 'accept-encoding': 'gzip,deflate,br' }, extraHTTPHeaders);
+    let headers = withHeaders({ 'user-agent': userAgent ?? (await this.#jar.userAgent?.()) ?? 'EveryTest', accept: '*/*', 'accept-encoding': 'gzip,deflate,br' }, extraHTTPHeaders);
     headers = withHeaders(headers, options.headers);
     let { type, body } = await encodeBody(options, headers);
     if (body && !has(headers, 'content-type')) headers['content-type'] = type;

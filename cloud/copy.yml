@@ -1,0 +1,146 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: One copy of EveryTest Cloud. deploy.sh puts versions of the server into it, and this file is not needed for that.
+Parameters:
+  Copy: { Type: String, AllowedValues: [test, live] }
+  Builds: { Type: String, Description: The bucket with the first code }
+  First: { Type: String, Description: The first code }
+  ClientId: { Type: String, Default: '', Description: Of the application at GitHub that people sign in with }
+  ClientSecret: { Type: String, Default: none, NoEcho: true }
+  Budget: { Type: Number, Default: 0, Description: What the machines may cost in a month in dollars }
+Conditions:
+  IsLive: !Equals [!Ref Copy, live]
+  HasClient: !Not [!Equals [!Ref ClientId, '']]
+Resources:
+  Table:
+    Type: AWS::DynamoDB::Table
+    DeletionPolicy: Delete
+    UpdateReplacePolicy: Retain
+    Properties:
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions: [{ AttributeName: group, AttributeType: S }, { AttributeName: name, AttributeType: S }]
+      KeySchema: [{ AttributeName: group, KeyType: HASH }, { AttributeName: name, KeyType: RANGE }]
+      DeletionProtectionEnabled: !If [IsLive, true, false]
+      PointInTimeRecoverySpecification:
+        !If [IsLive, { PointInTimeRecoveryEnabled: true, RecoveryPeriodInDays: 35 }, { PointInTimeRecoveryEnabled: false }]
+  Files:
+    Type: AWS::S3::Bucket
+    DeletionPolicy: Delete
+    UpdateReplacePolicy: Retain
+    Properties:
+      PublicAccessBlockConfiguration:
+        { BlockPublicAcls: true, BlockPublicPolicy: true, IgnorePublicAcls: true, RestrictPublicBuckets: true }
+      VersioningConfiguration: { Status: Enabled }
+      LifecycleConfiguration:
+        Rules:
+          # Two days more than the server keeps runs, and what was deleted for a week.
+          - Id: old
+            Status: Enabled
+            ExpirationInDays: 32
+            NoncurrentVersionExpiration: { NoncurrentDays: 7 }
+            AbortIncompleteMultipartUpload: { DaysAfterInitiation: 1 }
+          - { Id: marks, Status: Enabled, ExpiredObjectDeleteMarker: true }
+
+  Logs:
+    Type: AWS::Logs::LogGroup
+    Properties: { LogGroupName: !Sub '/everytest/${Copy}', RetentionInDays: 14 }
+  Rights:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement: [{ Effect: Allow, Principal: { Service: lambda.amazonaws.com }, Action: 'sts:AssumeRole' }]
+      Policies:
+        - PolicyName: server
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - { Effect: Allow, Action: ['logs:CreateLogStream', 'logs:PutLogEvents'], Resource: !GetAtt Logs.Arn }
+              - Effect: Allow
+                Action:
+                  - dynamodb:GetItem
+                  - dynamodb:Query
+                  - dynamodb:PutItem
+                  - dynamodb:UpdateItem
+                  - dynamodb:DeleteItem
+                  - dynamodb:ConditionCheckItem
+                Resource: !GetAtt Table.Arn
+              - { Effect: Allow, Action: ['s3:GetObject', 's3:PutObject', 's3:DeleteObject'], Resource: !Sub '${Files.Arn}/*' }
+              - { Effect: Allow, Action: 's3:ListBucket', Resource: !GetAtt Files.Arn }
+              - Effect: Allow
+                Action: ['lambda:RunMicrovm', 'lambda:GetMicrovm', 'lambda:TerminateMicrovm', 'lambda:CreateMicrovmAuthToken']
+                Resource: !Sub 'arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:microvm-image:everytest*'
+              # AWS knows no narrower resource for it.
+              - Effect: Allow
+                Action: lambda:PassNetworkConnector
+                Resource: '*'
+  Server:
+    Type: AWS::Lambda::Function
+    Properties:
+      FunctionName: !Sub 'everytest-${Copy}'
+      Runtime: provided.al2023
+      Architectures: [arm64]
+      Handler: bootstrap
+      Code: { S3Bucket: !Ref Builds, S3Key: !Ref First }
+      Role: !GetAtt Rights.Arn
+      MemorySize: 512
+      # The live view of a run is one answer that takes up to a minute.
+      Timeout: 90
+      LoggingConfig: { LogGroup: !Ref Logs }
+      # AWS's own, which hands requests to a web server: https://github.com/awslabs/aws-lambda-web-adapter, version 1.1.0
+      Layers: [!Sub 'arn:aws:lambda:${AWS::Region}:753240598075:layer:LambdaAdapterLayerArm64:30']
+      Environment:
+        Variables:
+          AWS_LWA_PORT: '8080'
+          AWS_LWA_READINESS_CHECK_PATH: /v1
+          AWS_LWA_INVOKE_MODE: response_stream
+          AWS_LWA_PASS_THROUGH_PATH: /v1/clock
+          SIGN_IN_SECRET: !Ref ClientSecret
+  FirstVersion:
+    Type: AWS::Lambda::Version
+    Properties: { FunctionName: !Ref Server, Description: nothing yet }
+  # What people reach. deploy.sh moves it to another version.
+  Current:
+    Type: AWS::Lambda::Alias
+    Properties: { FunctionName: !Ref Server, FunctionVersion: !GetAtt FirstVersion.Version, Name: current }
+  Address:
+    Type: AWS::Lambda::Url
+    DependsOn: Current
+    Properties: { TargetFunctionArn: !Ref Server, Qualifier: current, AuthType: NONE, InvokeMode: RESPONSE_STREAM }
+  AnybodyMayAsk:
+    Type: AWS::Lambda::Permission
+    Properties: { FunctionName: !Ref Current, Action: lambda:InvokeFunctionUrl, Principal: '*', FunctionUrlAuthType: NONE }
+  AnybodyMayAskByAddress:
+    Type: AWS::Lambda::Permission
+    Properties: { FunctionName: !Ref Current, Action: lambda:InvokeFunction, Principal: '*', InvokedViaFunctionUrl: true }
+
+  Clock:
+    Type: AWS::Scheduler::Schedule
+    Properties:
+      ScheduleExpression: rate(1 minute)
+      FlexibleTimeWindow: { Mode: 'OFF' }
+      Target:
+        Arn: !Ref Current
+        RoleArn: !GetAtt ClockRights.Arn
+        Input: '{}'
+        RetryPolicy: { MaximumRetryAttempts: 0 }
+  ClockRights:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal: { Service: scheduler.amazonaws.com }
+            Action: sts:AssumeRole
+            Condition: { StringEquals: { 'aws:SourceAccount': !Ref AWS::AccountId } }
+      Policies:
+        - PolicyName: clock
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement: [{ Effect: Allow, Action: 'lambda:InvokeFunction', Resource: !Ref Current }]
+Outputs:
+  Address: { Value: !GetAtt Address.FunctionUrl }
+  Table: { Value: !Ref Table }
+  Files: { Value: !Ref Files }
+  ClientId: { Value: !If [HasClient, !Ref ClientId, none] }
+  Budget: { Value: !Ref Budget }

@@ -2,7 +2,7 @@
 import { existsSync, readdirSync } from 'node:fs';
 import { expect, test } from '../project';
 import { ONCE, STEPS, TWICE, checkWithout, provesSteps } from './outside';
-import { ALONE, HOLDS, config, containers, has, killed, leaks } from './shared';
+import { ALONE, HOLDS, config, containers, gone, has, killed, leaks } from './shared';
 
 const address = process.env.SELFTEST_MYSQL;
 const image = process.env.SELFTEST_MYSQL_IMAGE ?? 'mysql:9';
@@ -82,12 +82,12 @@ for (const [name, server] of [['an installed program', 'mysql'], ['a container',
       const data = () => readdirSync('/tmp').filter((file) => file.startsWith('everytest-mysql-')).join();
       const there = () => (server === image ? containers(project) : data());
       // That of the test before may still be going away.
-      await expect.poll(there, { timeout: 30_000 }).toBe('');
+      await gone(project, there, 30_000);
       project.write({ 'a.spec.ts': HOLDS });
       const run = killed(project);
       await expect.poll(there, { timeout: 60_000 }).not.toBe('');
       expect((await run).said).toContain('the database plugin failed');
-      await expect.poll(there, { timeout: 30_000 }).toBe('');
+      await gone(project, there, 30_000);
     });
   });
 }

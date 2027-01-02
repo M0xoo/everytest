@@ -1,3 +1,1 @@
-# Git for Windows would give them line ends that sh cannot read.
-*.sh text eol=lf
-npm/everytest/bin/everytest text eol=lf
+* text=auto eol=lf

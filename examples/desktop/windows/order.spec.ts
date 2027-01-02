@@ -43,4 +43,20 @@ test('scrolls a list that only makes what can be seen', async ({ desktop }) => {
   await desktop.getByText('Part 90').scrollIntoView();
   await desktop.getByText('Part 90').click();
   await expect(desktop.getByRole('option', { name: 'Part 90' })).toBeSelected();
+  await desktop.press('ArrowDown');
+  await expect(desktop.getByRole('option', { name: 'Part 91' })).toBeSelected();
+});
+
+test.describe('an app that does not rest', () => {
+  test.use({ desktopOptions: { app: 'build/Order.exe', args: ['--restless'] } });
+
+  test('has done one click before the next', async ({ desktop }) => {
+    const customer = desktop.getByRole('textbox', { name: 'Customer' });
+    await customer.fill('Ada');
+    await customer.press('End');
+    await desktop.getByRole('button', { name: 'Order' }).click();
+    await desktop.getByRole('checkbox', { name: 'Express' }).click();
+    await expect(desktop.getByRole('checkbox', { name: 'Express' })).toBeChecked();
+    await expect(desktop.getByTestId('status')).toHaveText('1 Oak for Ada');
+  });
 });

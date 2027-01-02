@@ -5,6 +5,7 @@ use rune::{Cursor, El, ScrollSpec, SurfaceFit, col, el, text};
 
 use crate::{
     model::{Look, Status, Test},
+    recorder,
     state::State,
     ui::{BODY, MONO, Paint, SMALL, label},
     words,
@@ -17,11 +18,15 @@ pub fn view(state: &State, paint: Paint, test: &Test, wide: f32, high: f32) -> E
     let first = last.filter(|_| state.opened.is_none()).map(|_| 0);
     let Some(at) = state.at.map_or(last, |at| test.frame_at(at).or(first)) else {
         let said = match test.status {
+            Status::New if state.opened.is_some() => "It did not run",
             Status::New => "Run it to see what it does",
             Status::Waiting | Status::Running => "Starting…",
+            Status::Stopped => "The run was stopped here",
             Status::Skipped => "It was skipped",
-            Status::Passed | Status::Failed if state.opened.is_some() => "No picture of it was kept",
-            Status::Passed | Status::Failed => "It shows nothing on a screen",
+            Status::Passed | Status::Failed | Status::Aside if state.opened.is_some() && !test.steps.is_empty() => {
+                "No picture of it was kept"
+            }
+            Status::Passed | Status::Failed | Status::Aside => "It shows nothing on a screen",
         };
         return stage.child(label(said, BODY, paint.faint));
     };
@@ -47,7 +52,10 @@ pub fn view(state: &State, paint: Paint, test: &Test, wide: f32, high: f32) -> E
             }
             screen = screen.child(el().size(w, h).absolute(0.0, 0.0).radius(radius).border(1.0, paint.line).a11y_hidden());
             if let Some(seen) = test.seen.as_ref().filter(|_| is_last) {
-                screen = marks(state, paint, test, seen, screen, w, wide - 24.0);
+                screen = match &state.recording {
+                    Some(recording) => recorder::marks(paint, recording, seen, screen, w, wide - 24.0),
+                    None => marks(state, paint, test, seen, screen, w, wide - 24.0),
+                };
             }
             stage.child(screen)
         }

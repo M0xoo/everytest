@@ -41,3 +41,23 @@ test('never runs', ({ ${name} }) => {});`,
     });
   }
 }
+
+test('a file whose test comes from another file can use what plugins bring', async ({ project }) => {
+  project.write({
+    'base.ts': `import { test as base, expect } from 'everytest';
+export const test = base.extend({ orders: async ({ database }, use) => {
+  await database.run('CREATE TABLE orders (id INTEGER)');
+  await use(database.table('orders'));
+} });
+export { expect };`,
+    'a.spec.ts': `import { test, expect } from './base';
+test('is empty', async ({ database, orders }) => {
+  await expect(orders).toBeEmpty();
+  await expect(database.table('orders')).toBeEmpty();
+});`,
+  });
+  const { said, exitCode } = await project.check();
+  expect(said).not.toContain('Node runs');
+  expect(said).toMatch(/^ {2}1 passed/m);
+  expect(exitCode).toBe(0);
+});

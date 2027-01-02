@@ -85,14 +85,16 @@ test('looks again which frame matches', async ({ page }) => {
   const shown = page.frameLocator('.shown');
   await page.setContent(`<iframe id="old" class="shown" srcdoc="<p>old</p>"></iframe>
     <iframe id="new" srcdoc="<button onclick='this.textContent += 1'>New</button>"></iframe>`);
-  const swap = () => page.evaluate(() => setTimeout(() => {
+  const swap = (after: number) => page.evaluate((after) => setTimeout(() => {
     for (const frame of document.querySelectorAll('iframe')) frame.classList.toggle('shown');
-  }, 700));
-  await swap();
+  }, after), after);
+  await swap(700);
   await shown.getByRole('button').click();
   await expect(shown.getByRole('button')).toHaveText('New1');
-  await swap();
-  await expect(shown.locator('p')).toHaveText('old');
+  // The check is there first, and has time enough on a busy machine.
+  const check = expect(shown.locator('p')).toHaveText('old', { timeout: 10_000 });
+  await swap(200);
+  await check;
 });
 
 test('hears about frames', async ({ page }) => {

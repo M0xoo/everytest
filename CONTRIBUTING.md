@@ -29,6 +29,7 @@ Then run what can break from your change:
 | How tests run | `node compare.mjs <everytest>`, again with `EVERYTEST_RUNTIME=node` | `compat/playwright/conformance` |
 | A feature of Playwright | `node features.mjs <everytest>` | `compat/playwright/conformance` |
 | The command line, reports, carrying on or the MCP server | `node selftest/run.mjs core` | the root |
+| The pages of the server | `node selftest/run.mjs pages` | the root |
 | A plugin | `everytest check` | its folder in `examples` |
 | The site or its docs | `npm ci && npm run build` | `site` |
 | Links in Markdown | `node .github/check-links.mjs` | the root |

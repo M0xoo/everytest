@@ -67,7 +67,10 @@ test('waits', async () => {
   });
   await office.here('git add -f test-results/kept.txt');
   const run = office.run(AFAR, { CI: '1' });
-  await expect.poll(() => office.there('cat new.txt').catch(() => ''), { timeout: 60_000 }).toBe('new');
+  await Promise.race([
+    expect.poll(() => office.there('cat new.txt').catch(() => ''), { timeout: 60_000 }).toBe('new'),
+    run.then(({ stderr }) => Promise.reject(new Error(`the run ended before its test began:\n${stderr}`))),
+  ]);
   office.write({ 'mine.txt': '3', 'other.txt': '3', 'upper.txt': '3', 'test-results/kept.txt': '3' });
   const { exitCode, stderr } = await run;
   expect(exitCode, stderr).toBe(0);
@@ -101,7 +104,7 @@ for (const runtime of ['native', 'node']) {
     office.write({
       '.gitignore': 'made/\n',
       'everytest.config.ts': `import { defineConfig } from 'everytest';
-export default defineConfig({ testDir: 'tests', outputDir: 'made/results', reporter: [['json', { outputFile: 'made/all.json' }]] });
+export default defineConfig({ testDir: 'tests', outputDir: 'made/results', reporter: [['json', { outputFile: 'made/all.json' }], ['html', { outputFolder: 'made/page', open: 'never' }]] });
 `,
       'tests/sums.spec.ts': `import { writeFileSync } from 'node:fs';
 import { test } from 'everytest';
@@ -115,6 +118,7 @@ test('writes', async ({}, info) => {
     expect(exitCode, stderr).toBe(0);
     expect(await office.here('cat made/results/*/seen.txt')).toBe('seen');
     expect(office.read('made/all.json')).toContain('"writes"');
+    expect(office.read('made/page/index.html')).toContain('writes');
 
     // To look at it again takes nothing back that was changed since.
     office.write({ 'count.txt': '2' });

@@ -1,6 +1,8 @@
 // What a run on another machine gives, next to the same run here.
-import { writeFileSync } from 'node:fs';
+import { spawn } from 'node:child_process';
+import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { createInterface } from 'node:readline';
 import { counting, expect, test, type Office } from './office';
 
 const AFAR = ['check', '--on', 'office'];
@@ -77,7 +79,7 @@ test('reads', () => {
 });
 `,
   });
-  const { stdout, stderr, exitCode } = await office.run(AFAR, { SHOP_TOKEN: 'abc' });
+  const { stdout, stderr, exitCode } = await office.run(AFAR, { SHOP_TOKEN: 'x-y-z' });
   expect(exitCode).toBe(1);
   expect(await office.there('ls -a; ls tls 2>/dev/null || true')).not.toMatch(/^(\.env|local\.json|server\.key)$/m);
   // Nor can others who use the machine read what did go there.
@@ -85,7 +87,7 @@ test('reads', () => {
   expect(stderr).toMatch(/local\.json stays on this computer, as Git ignores it\. If tests need it, copy it to .*shop on box/);
   expect(stderr).toMatch(/Not sent, as they look like secrets and are not in Git: tls\/server\.key\. If tests need one, copy it to .*shop on box/);
   expect(stderr).toContain('the project reads it: SHOP_TOKEN');
-  expect(stdout + stderr).not.toContain('abc');
+  expect(stdout + stderr).not.toContain('x-y-z');
 });
 
 test('brings back what tests change, unless it was changed here too', async ({ office }) => {
@@ -110,6 +112,29 @@ test('writes', async () => {
   expect(exitCode).toBe(0);
   expect([office.read('new.txt'), office.read('count.txt'), office.read('mine.txt')]).toEqual(['new', '2', '3']);
   expect(stderr).toContain('mine.txt was changed here and by the tests; yours was kept');
+});
+
+test('sees a variable that was set there after the last run', async ({ office }) => {
+  office.write({ 'tests/sums.spec.ts': `import { test } from 'everytest';\ntest('looks', () => console.log('it is ' + process.env.OFFICE_COLOUR));\n` });
+  expect((await office.run(AFAR)).stdout).toContain('it is undefined');
+  // Which of them counts depends on the shell of the user.
+  const profiles = ['.zprofile', '.bash_profile', '.profile'].map(name => `~/${name}`);
+  await office.there(`for file in ${profiles.join(' ')}; do echo "export OFFICE_COLOUR=green" >> "$file"; done`);
+  expect((await office.run(AFAR)).stdout).toContain('it is green');
+  await office.there(`for file in ${profiles.join(' ')}; do sed "/OFFICE_COLOUR/d" "$file" > ~/kept; mv ~/kept "$file"; done`);
+});
+
+test('has one folder there for all jobs of a repository in CI', async ({ office }) => {
+  const job = async (name: string) => {
+    await office.here(`git remote remove origin; git remote add origin https://${name}@git.example/team/shop.git`);
+    // An empty computer, as in every job.
+    const { exitCode } = await office.run(AFAR, { CI: '1', XDG_CACHE_HOME: `${office.folder}/${name}` });
+    expect(exitCode).toBe(0);
+  };
+  await job('one');
+  await office.there('mkdir -p node_modules && echo kept > node_modules/kept');
+  await job('two');
+  expect((await office.there('cat node_modules/kept; ls -d ~/everytest/*/shop | wc -l')).split(/\s+/)).toEqual(['kept', '1', '']);
 });
 
 test('removes there what tests made and what is deleted here since', async ({ office }) => {
@@ -164,6 +189,42 @@ for (const runtime of ['native', 'node']) {
     expect(sent.stdout).toContain('made.spec.ts');
   });
 }
+
+test('runs there for an agent that names the machine', async ({ office }) => {
+  office.write({
+    'data/a.txt': 'a',
+    'tests/where.spec.ts': `import { readFileSync, writeFileSync } from 'node:fs';\nimport { test } from 'everytest';
+test('writes', () => writeFileSync('data/a.txt', 'from ' + process.cwd()));\ntest('fails', () => { readFileSync('local.json'); });\n`,
+    'local.json': '{}',
+  });
+  await office.here('git add -A');
+  const ask = async (on: string) => {
+    const call = { name: 'run_tests', arguments: { on } };
+    const hello = { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'check', version: '1' } };
+    const messages = [{ id: 1, method: 'initialize', params: hello }, { method: 'notifications/initialized' }, { id: 2, method: 'tools/call', params: call }];
+    const input = messages.map(message => `${JSON.stringify({ jsonrpc: '2.0', ...message })}\n`).join('');
+    const { CI, ...env } = process.env;
+    const server = spawn(office.everytest, ['mcp'], { cwd: office.project, env: { ...env, ...office.env }, stdio: ['pipe', 'pipe', 'inherit'] });
+    server.stdin.write(input);
+    // It gives up what it is asked 5 s after its input has ended.
+    for await (const line of createInterface({ input: server.stdout })) {
+      const { id, result } = JSON.parse(line);
+      if (id !== 2) continue;
+      server.stdin.end();
+      return { text: result.content[0].text, isError: result.isError ?? false };
+    }
+    throw new Error('the server ended without an answer');
+  };
+  const { text, isError } = await ask('office');
+  expect(isError, text).toBe(false);
+  expect(text).toMatch(/where\.spec\.ts:4[^]*1 failed[^]*2 passed/);
+  // What the command line says beside the run is for the agent too.
+  expect(text).toContain('local.json stays on this computer, as Git ignores it');
+  expect(office.read('data/a.txt')).toBe(`from ${(await office.there('pwd -P')).trim()}`);
+  const unknown = await ask('nowhere');
+  expect(unknown.isError).toBe(true);
+  expect(unknown.text).toContain('nowhere');
+});
 
 test('says what is wrong in a test file', async ({ office }) => {
   office.write({ 'tests/broken.spec.ts': `import { test } from 'everytest';\ntest('broken', () => {\n  const = 1;\n});\n` });
@@ -291,6 +352,22 @@ test.describe('a machine', () => {
     for (const file of ['.zprofile', '.profile']) writeFileSync(join(home(office), file), `printf '\\033]0;box\\007Loading... '\n`);
     expect((await office.run(AFAR)).exitCode).toBe(0);
   });
+
+  for (const isNamed of [false, true]) {
+    test(isNamed ? 'may name another Node than its own' : 'may have a Node that is too old', async ({ office }) => {
+      const old = join(office.folder, 'old');
+      mkdirSync(old);
+      const node = (await office.here('node -p process.execPath')).trim();
+      writeFileSync(join(old, 'node'), '#!/bin/sh\n[ "$1" = --version ] && echo v18.19.1 && exit\necho "node: bad option: $1" >&2\nexit 9\n', { mode: 0o755 });
+      const login = `export PATH='${old}':"$PATH" EVERYTEST_NODE='${isNamed ? node : ''}'\n`;
+      for (const file of ['.zprofile', '.profile']) writeFileSync(join(home(office), file), login);
+      const { exitCode, stderr } = await office.run(AFAR, { EVERYTEST_RUNTIME: 'node', EVERYTEST_NODE: node });
+      expect(exitCode, stderr).toBe(isNamed ? 0 : 1);
+      if (isNamed) return;
+      expect(stderr).toContain('`node` is 18.19.1');
+      expect(stderr).toContain('That is Node on box. EVERYTEST_NODE is not sent: set it there, in the profile of the login shell');
+    });
+  }
 
   test('may have a shell that takes no -lc', async ({ office }) => {
     const shell = join(office.folder, 'tcsh');

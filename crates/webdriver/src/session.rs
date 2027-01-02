@@ -53,6 +53,14 @@ struct Known {
     how: Option<How>,
 }
 
+/// Where an element was when the test found it.
+struct Spot {
+    node: Node,
+    middle: (f64, f64),
+    /// What the helper had counted by then, if nothing may have changed since.
+    since: Option<u64>,
+}
+
 pub struct Session {
     pub plugin: Arc<Plugin>,
     pub phone: SessionId,
@@ -66,6 +74,8 @@ pub struct Session {
     pub activity: Option<String>,
     implicit: Duration,
     elements: HashMap<String, Known>,
+    /// The elements that were found last, until something is done.
+    spots: HashMap<String, Spot>,
     /// When something was last done.
     did: Option<Instant>,
     /// The web view that commands are for, instead of the app.
@@ -103,6 +113,7 @@ impl Session {
             activity: None,
             implicit: Duration::ZERO,
             elements: HashMap::new(),
+            spots: HashMap::new(),
             did: None,
             web: None,
             browser: None,
@@ -199,6 +210,7 @@ impl Session {
     /// Notes that something was just done. The app may need a moment before it shows the first sign of it.
     pub fn did(&mut self) {
         self.did = Some(Instant::now());
+        self.spots.clear();
     }
 
     /// How long to wait for an app to be quiet, as a test sets it for Appium too.
@@ -227,6 +239,18 @@ impl Session {
         json!({ ELEMENT: id })
     }
 
+    /// Remembers an element, and where it is.
+    fn spot(&mut self, seen: &Seen, node: usize, how: Option<How>) -> Value {
+        let (middle, node) = (seen.visible(node).middle(), &seen.whole.nodes[node]);
+        let told = self.remember(node, how);
+        let is_waited_for = self.patience() > 0;
+        if let (Some(id), true) = (told[ELEMENT].as_str(), node.is("displayed") && (seen.is_quiet || !is_waited_for)) {
+            let since = is_waited_for.then_some(seen.changes);
+            self.spots.insert(id.to_owned(), Spot { node: node.clone(), middle, since });
+        }
+        told
+    }
+
     /// Finds the first element, or all of them.
     async fn find(&mut self, body: &Value, parent: Option<&str>, is_one: bool) -> Result<Value> {
         let how = How {
@@ -246,11 +270,11 @@ impl Session {
             };
             let found = seen.find(&how.using, &how.value, around, self)?;
             if !found.is_empty() {
-                let nodes: Vec<_> = found.iter().map(|node| seen.whole.nodes[*node].clone()).collect();
+                self.spots.clear();
                 if is_one {
-                    return Ok(self.remember(&nodes[0], Some(how)));
+                    return Ok(self.spot(&seen, found[0], Some(how)));
                 }
-                return Ok(nodes.iter().map(|node| self.remember(node, None)).collect());
+                return Ok(found.iter().map(|node| self.spot(&seen, *node, None)).collect());
             }
             if Instant::now() >= end {
                 break;
@@ -327,12 +351,17 @@ impl Session {
     /// Plays a gesture as soon as the system lets it, which it may not do while an app starts. Answers false, without having
     /// touched anything, if the element it is meant for is not where it was any more.
     pub async fn play(&mut self, gesture: &Gesture, on: Option<&Node>) -> Result<bool> {
+        self.play_since(gesture, on, None).await
+    }
+
+    /// The same, but it also answers false if anything has changed since then.
+    async fn play_since(&mut self, gesture: &Gesture, on: Option<&Node>, since: Option<u64>) -> Result<bool> {
         if gesture.is_empty() {
             return Ok(true);
         }
         let mut message = json!({ "do": "pointers", "events": gesture.told() });
         if let Some(Node { key, area, .. }) = on {
-            message["on"] = json!({ "key": key, "box": [area.left, area.top, area.right, area.bottom] });
+            message["on"] = json!({ "key": key, "box": [area.left, area.top, area.right, area.bottom], "since": since });
         }
         let end = Instant::now() + REFUSED_FOR;
         loop {
@@ -348,6 +377,12 @@ impl Session {
     }
 
     pub async fn tap(&mut self, id: &str) -> Result<()> {
+        // What was just found is most often still there, and needs no other look at the whole screen.
+        if let Some(Spot { node, middle, since }) = self.spots.remove(id)
+            && self.play_since(&Gesture::tap(middle, 1, 0.0), Some(&node), since).await?
+        {
+            return Ok(());
+        }
         for is_last in LAST {
             let (seen, node) = self.reach(id).await?;
             let at = seen.visible(node).middle();

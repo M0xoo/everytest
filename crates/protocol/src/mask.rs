@@ -18,7 +18,12 @@ struct Entry {
     instead: String,
     /// Whether it is known to be a secret, and not only something typed that may be one.
     is_sure: bool,
+    /// All of what is typed, as long as nobody knows where it goes.
+    typed: Option<String>,
 }
+
+/// Why something typed is hidden that may be no secret.
+const NOT_FOUND: &str = " (hidden: the field was not found)";
 
 impl Mask {
     /// Begins another run in `env`. What a kept test has typed stays hidden as long as it is there.
@@ -36,9 +41,27 @@ impl Mask {
         }
     }
 
-    /// Hides a title that has something typed in it, until [`Mask::know`] says that it is no secret.
-    pub fn hide(&mut self, title: &str, instead: &str) {
-        self.insert(title, instead, false);
+    /// Hides a title that has something typed in it, until [`Mask::know`] says that it is no secret. `typed` is all
+    /// of that, unless more of it is typed by other steps.
+    pub fn hide(&mut self, title: &str, instead: &str, typed: Option<&str>) {
+        self.insert(title, instead, false, typed);
+    }
+
+    /// Takes in where a text is about to go. What is typed twice at once, maybe into different fields, stays hidden.
+    pub fn found(&mut self, typed: &str, is_secret: bool) {
+        if is_secret {
+            self.add(typed);
+        }
+        let mut waiting = self.entries.iter().filter(|entry| entry.typed.as_deref() == Some(typed));
+        if let (Some(entry), None) = (waiting.next(), waiting.next()) {
+            let title = entry.text.clone();
+            self.know(&title, is_secret);
+        }
+    }
+
+    /// Whether that title is hidden.
+    pub fn hides(&self, title: &str) -> bool {
+        self.entries.iter().any(|entry| entry.text == title)
     }
 
     /// Whether something was typed that may turn out to be a secret.
@@ -51,7 +74,7 @@ impl Mask {
         let Some(at) = self.entries.iter().position(|entry| !entry.is_sure && entry.text == title) else { return };
         let entry = self.entries.remove(at);
         if is_secret && !self.knows(title) {
-            self.insert(title, &entry.instead, true);
+            self.insert(title, &entry.instead, true, None);
         }
     }
 
@@ -68,7 +91,7 @@ impl Mask {
         let in_page = secret.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;");
         for text in [secret, &quoted[1..quoted.len() - 1], &in_page] {
             if !self.knows(text) {
-                self.insert(text, HIDDEN, true);
+                self.insert(text, HIDDEN, true, None);
             }
         }
     }
@@ -77,15 +100,29 @@ impl Mask {
         self.entries.iter().any(|entry| entry.is_sure && entry.text == text)
     }
 
-    fn insert(&mut self, text: &str, instead: &str, is_sure: bool) {
+    fn insert(&mut self, text: &str, instead: &str, is_sure: bool, typed: Option<&str>) {
         let at = self.entries.partition_point(|entry| entry.text.len() >= text.len());
-        self.entries.insert(at, Entry { text: text.to_owned(), instead: instead.to_owned(), is_sure });
+        self.entries.insert(
+            at,
+            Entry { text: text.to_owned(), instead: instead.to_owned(), is_sure, typed: typed.map(ToOwned::to_owned) },
+        );
     }
 
-    /// Hides every secret in `said`, also as an address, JSON or a page spells it.
+    /// Hides every secret in `said`, also as an address, JSON or a page spells it, and what an address in it says by the
+    /// name of one.
     pub fn clean(&self, said: &mut String) {
-        for Entry { text, instead, .. } in &self.entries {
-            replace(said, text, instead);
+        self.clean_known(said);
+        hide_in_addresses(said);
+    }
+
+    /// Only hides the secrets that are known, for files such as scripts, which have to stay as they are otherwise.
+    pub fn clean_known(&self, said: &mut String) {
+        for Entry { text, instead, is_sure, .. } in &self.entries {
+            if *is_sure {
+                replace(said, text, instead);
+            } else {
+                replace(said, text, &format!("{instead}{NOT_FOUND}"));
+            }
         }
     }
 
@@ -94,17 +131,67 @@ impl Mask {
         match said {
             Value::String(text) => self.clean(text),
             Value::Array(items) => items.iter_mut().for_each(|item| self.clean_json(item)),
-            Value::Object(fields) => fields.values_mut().for_each(|value| self.clean_json(value)),
+            Value::Object(fields) => {
+                // So a trace lists what an address asks for.
+                if fields.get("name").and_then(Value::as_str).is_some_and(asks_with_a_secret)
+                    && let Some(Value::String(value)) = fields.get_mut("value")
+                {
+                    HIDDEN.clone_into(value);
+                }
+                fields.values_mut().for_each(|value| self.clean_json(value));
+            }
             _ => {}
         }
     }
 }
 
-fn names_a_secret(name: &str) -> bool {
-    let name = name.to_ascii_uppercase();
+/// Whether what an environment has by this name is a secret.
+pub fn names_a_secret(name: &str) -> bool {
     let last = name.rsplit('_').next().unwrap_or_default();
-    ["PASSWORD", "PASSWD", "PASSPHRASE", "SECRET", "TOKEN"].contains(&last)
-        || ["API_KEY", "ACCESS_KEY", "PRIVATE_KEY", "EVERYTEST_KEY"].iter().any(|end| name.ends_with(end))
+    let ends_with = |end: &str| {
+        let from = name.len().checked_sub(end.len());
+        from.is_some_and(|from| name.as_bytes()[from..].eq_ignore_ascii_case(end.as_bytes()))
+    };
+    ["PASSWORD", "PASSWD", "PASSPHRASE", "SECRET", "TOKEN"].iter().any(|word| last.eq_ignore_ascii_case(word))
+        || ["API_KEY", "ACCESS_KEY", "PRIVATE_KEY", "EVERYTEST_KEY"].into_iter().any(ends_with)
+}
+
+/// Whether an address says a secret by this name, such as `access_token` or `apiKey`.
+fn asks_with_a_secret(name: &str) -> bool {
+    let name = name.to_ascii_lowercase().replace('-', "_");
+    ["password", "passwd", "passphrase", "secret", "token", "_key", "apikey", "accesskey", "privatekey"]
+        .iter()
+        .any(|end| name.ends_with(end))
+        || name == "key"
+}
+
+/// Hides what comes after `?token=` and the like.
+fn hide_in_addresses(said: &mut String) {
+    let ends = |letter: char| letter.is_whitespace() || letter.is_control() || "&#\"'`\\<>".contains(letter);
+    let mut clean = String::new();
+    let mut from = 0;
+    for (at, _) in said.match_indices('=') {
+        if at < from {
+            continue;
+        }
+        let before = &said[..at];
+        let name = before
+            .rfind(|letter: char| !letter.is_ascii_alphanumeric() && !"_-".contains(letter))
+            .map_or(0, |at| at + before[at..].chars().next().map_or(0, char::len_utf8));
+        let is_asked = before[..name].ends_with(['?', '&', '#']) || before[..name].ends_with("&amp;");
+        let value = &said[at + 1..];
+        let value = &value[..value.find(ends).unwrap_or(value.len())];
+        // In the code of a test it can be a variable.
+        if is_asked && !value.is_empty() && !value.starts_with("${") && asks_with_a_secret(&before[name..]) {
+            clean += &said[from..=at];
+            clean += HIDDEN;
+            from = at + 1 + value.len();
+        }
+    }
+    if from > 0 {
+        clean += &said[from..];
+        *said = clean;
+    }
 }
 
 fn replace(said: &mut String, text: &str, instead: &str) {
@@ -183,6 +270,14 @@ mod tests {
     }
 
     #[test]
+    fn knows_secrets_by_their_names() {
+        let secret = ["TOKEN", "db_password", "Shop_Secret", "OPENAI_API_KEY", "MYACCESS_KEY", "ключ_TOKEN"];
+        assert!(secret.into_iter().all(names_a_secret));
+        let known = ["", "KEY", "TOKENS", "TOKEN_LIMIT", "MYTOKEN", "ключ", "é_KEY"];
+        assert!(!known.into_iter().any(names_a_secret));
+    }
+
+    #[test]
     fn hides_a_secret_however_it_is_spelled() {
         for spelled in ["p@ß 1!", "p%40%C3%9F%201!", "p%40%c3%9f+1%21", "p@%C3%9F%201!"] {
             let said = format!("/é?a=1+1&password={spelled}&b=%20ü");
@@ -209,6 +304,28 @@ mod tests {
     }
 
     #[test]
+    fn hides_what_an_address_says_by_the_name_of_a_secret() {
+        for (said, shown) in [
+            ("GET http://a.test/b?token=abc&page=2#top", "GET http://a.test/b?token=•••&page=2#top"),
+            ("fetch('/b?page=2&password=a%20b') failed", "fetch('/b?page=2&password=•••') failed"),
+            ("/b?apiKey=1 /b?x-api-key=2 /b?key=3", "/b?apiKey=••• /b?x-api-key=••• /b?key=•••"),
+            ("/b#access_token=ü.1&client_secret=2", "/b#access_token=•••&client_secret=•••"),
+            ("<a href=\"/b?a=1&amp;token=abc\">", "<a href=\"/b?a=1&amp;token=•••\">"),
+            (r#"{"url":"\"/b?token=abc\""}"#, r#"{"url":"\"/b?token=•••\""}"#),
+        ] {
+            assert_eq!(cleaned(&[], said), shown);
+        }
+        for said in
+            ["/b?monkey=1&keys=2&tokens=3", "token=abc", "/b?token=&page=2", "`/b?token=${token}`", "a ? token = 1 : 2", "é=1"]
+        {
+            assert_eq!(cleaned(&[], said), said);
+        }
+        let mut listed = serde_json::json!([{ "name": "token", "value": "abc" }, { "name": "page", "value": "2" }]);
+        Mask::default().clean_json(&mut listed);
+        assert_eq!(listed, serde_json::json!([{ "name": "token", "value": HIDDEN }, { "name": "page", "value": "2" }]));
+    }
+
+    #[test]
     fn hides_a_title_until_it_is_known_to_be_none() {
         let mut mask = Mask::default();
         let clean = |mask: &Mask| {
@@ -216,16 +333,36 @@ mod tests {
             mask.clean(&mut said);
             said
         };
-        mask.hide("fill('Ada')", "fill('•••')");
-        assert_eq!(clean(&mask), "fill('•••') failed");
+        mask.hide("fill('Ada')", "fill('•••')", Some("Ada"));
+        assert_eq!(clean(&mask), "fill('•••') (hidden: the field was not found) failed");
         mask.know("fill('Ada')", false);
         assert_eq!(clean(&mask), "fill('Ada') failed");
-        mask.hide("fill('Ada')", "fill('•••')");
+        mask.hide("fill('Ada')", "fill('•••')", Some("Ada"));
         mask.know("fill('Ada')", true);
         mask.begin(true, []);
         assert_eq!(clean(&mask), "fill('•••') failed");
         mask.begin(false, []);
         assert_eq!(clean(&mask), "fill('Ada') failed");
+    }
+
+    #[test]
+    fn shows_a_title_as_soon_as_its_field_is_found() {
+        let mut mask = Mask::default();
+        let clean = |mask: &Mask| {
+            let mut said = "fill('Ada'), type('Ada'), fill('hunter2')".to_owned();
+            mask.clean(&mut said);
+            said
+        };
+        mask.hide("fill('hunter2')", "fill('•••')", Some("hunter2"));
+        mask.hide("fill('Ada')", "fill('•••')", Some("Ada"));
+        mask.found("Ada", false);
+        mask.found("hunter2", true);
+        assert_eq!(clean(&mask), "fill('Ada'), type('Ada'), fill('•••')");
+        // Which of the two it was about, nobody knows.
+        mask.hide("fill('Ada')", "fill('•••')", Some("Ada"));
+        mask.hide("type('Ada')", "type('•••')", Some("Ada"));
+        mask.found("Ada", false);
+        assert!(!clean(&mask).contains("Ada"));
     }
 
     #[test]

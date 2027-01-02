@@ -14,7 +14,31 @@ pub enum Status {
     Running,
     Passed,
     Failed,
+    /// It failed, and the project says that this is fine for now.
+    Aside,
     Skipped,
+    /// It was running when its run was stopped.
+    Stopped,
+}
+
+impl Status {
+    /// What came of a test, if `event` says that it ended.
+    pub fn after(event: &Event) -> Option<Self> {
+        let Event::Ended { status, is_failure, is_aside, .. } = event else { return None };
+        Some(match &**status {
+            "skipped" => Self::Skipped,
+            "interrupted" => Self::Stopped,
+            _ if *is_aside => Self::Aside,
+            // Older versions did not say it.
+            _ if is_failure.unwrap_or(status != "passed") => Self::Failed,
+            _ => Self::Passed,
+        })
+    }
+
+    /// Whether something went wrong in the test, whatever that means for its run.
+    pub fn is_bad(self) -> bool {
+        matches!(self, Self::Failed | Self::Aside)
+    }
 }
 
 #[derive(Debug)]
@@ -39,6 +63,12 @@ pub enum Look {
     Text(String),
 }
 
+impl Look {
+    pub fn picture(bytes: Vec<u8>) -> Option<Self> {
+        Some(Self::Picture { size: size_of(&bytes)?, bytes: bytes.into(), small: OnceCell::new() })
+    }
+}
+
 pub struct Frame {
     pub at: f64,
     pub look: Look,
@@ -60,7 +90,11 @@ pub struct Test {
     pub seen: Option<Seen>,
     pub errors: Vec<Problem>,
     pub page_errors: Vec<String>,
+    /// Until when it is set aside, and why.
+    pub aside: Option<String>,
     pub duration: f64,
+    /// How often it failed before this try.
+    pub failures: u32,
     /// Whether it waits where it stopped.
     pub is_kept: bool,
     /// How far the clock of an attempt that carries on is behind.
@@ -98,7 +132,9 @@ impl Test {
             seen: None,
             errors: Vec::new(),
             page_errors: Vec::new(),
+            aside: None,
             duration: 0.0,
+            failures: 0,
             is_kept: false,
             lead: 0.0,
             heard: None,
@@ -110,6 +146,10 @@ impl Test {
         self.listed.titles.last().map_or("", String::as_str)
     }
 
+    pub fn is_flaky(&self) -> bool {
+        self.status == Status::Passed && self.failures > 0
+    }
+
     pub fn failed_step(&self) -> Option<&Step> {
         // The test may have caught the error of a step and failed for another reason.
         let is_reason = |error: &String| self.errors.is_empty() || self.errors.iter().any(|own| own.message.contains(error));
@@ -118,7 +158,7 @@ impl Test {
     }
 
     pub fn depth(&self, step: &Step) -> usize {
-        let above = |step: &Step| self.steps.iter().find(|other| other.id == step.parent && step.parent != 0);
+        let above = |step: &Step| (step.parent != 0).then(|| self.steps.iter().rfind(|other| other.id == step.parent))?;
         std::iter::successors(above(step), |step| above(step)).count()
     }
 
@@ -149,7 +189,12 @@ impl Test {
         self.listed.plugins.iter().any(|name| name == plugin)
     }
 
-    fn begin(&mut self, carries_on: bool) {
+    fn begin(&mut self, attempt: u32, carries_on: bool) {
+        if attempt == 0 {
+            self.failures = 0;
+        } else if !carries_on && self.status.is_bad() {
+            self.failures += 1;
+        }
         let stopped = self.steps.iter().rfind(|step| step.parent == 0 && step.error.is_some()).map(|step| step.start);
         self.before.clear();
         self.lead = 0.0;
@@ -175,8 +220,11 @@ impl Test {
 
     /// Takes in what `event` says about this test.
     pub fn hear(&mut self, event: Event) {
+        if let Some(status) = Status::after(&event) {
+            self.status = status;
+        }
         match event {
-            Event::Began { carries_on, .. } => self.begin(carries_on),
+            Event::Began { attempt, carries_on, .. } => self.begin(attempt, carries_on),
             Event::StepBegan { step, parent, title, start, file, line, .. } => {
                 let start = start + self.lead;
                 let line = line.filter(|_| file.as_ref() == Some(&self.listed.file));
@@ -205,8 +253,8 @@ impl Test {
                     Shown::File(_) => return,
                     Shown::Picture(picture) => {
                         let Ok(bytes) = BASE64_STANDARD.decode(picture) else { return };
-                        let Some(size) = size_of(&bytes) else { return };
-                        Look::Picture { bytes: bytes.into(), size, small: OnceCell::new() }
+                        let Some(look) = Look::picture(bytes) else { return };
+                        look
                     }
                 };
                 let at = at + self.lead;
@@ -223,12 +271,8 @@ impl Test {
                 });
             }
             Event::Seen { view, .. } => self.seen = Some(view),
-            Event::Ended { status, duration, kept, errors, page_errors, .. } => {
-                self.status = match &*status {
-                    "passed" => Status::Passed,
-                    "skipped" => Status::Skipped,
-                    _ => Status::Failed,
-                };
+            Event::Ended { duration, kept, errors, page_errors, annotations, .. } => {
+                self.aside = annotations.into_iter().find(|note| note.kind == "set aside").and_then(|note| note.description);
                 self.duration = self.duration.max(duration + self.lead);
                 (self.is_kept, self.errors, self.page_errors) = (kept, errors, page_errors);
             }

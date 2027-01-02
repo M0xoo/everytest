@@ -361,6 +361,10 @@ impl Servers {
 }
 
 impl Space {
+    pub fn management(&self) -> &str {
+        self.host.management.address.as_str()
+    }
+
     pub async fn declare(&self, queue: &str) -> Result<()> {
         let about = json!({ "durable": true });
         self.host.management.ask(Method::PUT, &["queues", &self.name, queue], Some(about)).await.map(|_| ())

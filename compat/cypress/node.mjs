@@ -1,5 +1,5 @@
 // What tests ask of Node: tasks, files, programs and requests.
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
 import { appendFile, mkdir, readFile, writeFile } from 'node:fs/promises';
 import { Agent as HttpAgent, request as httpRequest, STATUS_CODES } from 'node:http';
@@ -29,14 +29,17 @@ export const runTask = async ({ tasks, path }, { name, given, isGiven, timeout }
   return { value };
 };
 
+const IS_WINDOWS = process.platform === 'win32';
+
 export const runProgram = ({ root }, { program, env, timeout }) =>
   new Promise((done) => {
-    const child = spawn(program, { shell: process.env.SHELL || true, cwd: root, env: { ...process.env, ...env }, detached: true, stdio: ['ignore', 'pipe', 'pipe'] });
+    const child = spawn(program, { shell: process.env.SHELL || true, cwd: root, env: { ...process.env, ...env }, detached: !IS_WINDOWS, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
     const said = { stdout: '', stderr: '' };
     for (const name of ['stdout', 'stderr']) child[name].setEncoding('utf8').on('data', (text) => (said[name] += text));
     const timer = setTimeout(() => {
       try {
-        process.kill(-child.pid);
+        if (IS_WINDOWS) spawnSync('taskkill', ['/pid', String(child.pid), '/T', '/F']);
+        else process.kill(-child.pid);
       } catch {
         // It ended just now.
       }
@@ -176,7 +179,7 @@ export const request = async (jar, userAgent, given) => {
     for (const pause of given.retryOnNetworkFailure ? [0, 100, 200, 200] : [0]) {
       if (pause) await new Promise((next) => setTimeout(next, pause));
       try {
-        answer = await once(url, { method, headers, body, timeout: given.timeout });
+        answer = url.origin === given.files?.origin ? answerOf(given.files.folder, url) : await once(url, { method, headers, body, timeout: given.timeout });
         break;
       } catch (error) {
         answer = error;
@@ -216,10 +219,16 @@ export const request = async (jar, userAgent, given) => {
 };
 
 const TYPES = { '.html': 'text/html', '.htm': 'text/html', '.js': 'text/javascript', '.mjs': 'text/javascript', '.css': 'text/css', '.json': 'application/json', '.svg': 'image/svg+xml', '.png': 'image/png', '.jpg': 'image/jpeg', '.gif': 'image/gif', '.ico': 'image/x-icon', '.txt': 'text/plain', '.woff2': 'font/woff2' };
+const answerOf = (folder, url) => {
+  const { status, body, type, location } = fileFor(folder, url);
+  return { response: { statusCode: status, headers: { 'content-type': type, ...(location && { location }) } }, body };
+};
 /** Answers with files, for projects that open pages without a server. */
 export const fileFor = (folder, url) => {
-  const { pathname } = new URL(url);
+  const { pathname, search } = new URL(url);
   const path = join(folder, decodeURIComponent(pathname));
+  // A page finds what is beside it only from its own folder.
+  if (!pathname.endsWith('/') && existsSync(join(path, 'index.html'))) return { status: 301, body: Buffer.from(''), type: 'text/html', location: `${pathname}/${search}` };
   for (const one of [path, join(path, 'index.html')]) {
     try {
       return { status: 200, body: readFileSync(one), type: TYPES[extname(one).toLowerCase()] ?? 'application/octet-stream' };

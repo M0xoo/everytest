@@ -16,7 +16,7 @@ use std::{
 
 use everytest_language::{Export, Imported, Module, Name, Position};
 use everytest_maestro::{COMMANDS, SCRIPT, is_flow};
-use everytest_playwright::{GLOBAL, Obstacle, Translation, translate};
+use everytest_playwright::{GLOBAL, OF_PROCESS, Obstacle, Translation, translate, translate_from};
 
 use super::{
     STACK, World,
@@ -35,6 +35,7 @@ use super::{
     value::{Fields, Flow, Place, Scope, Stop, Value},
     windows, workers,
 };
+use crate::{formats, paths};
 
 /// The name under which a file that is no ES module, or JSON, exports all it is.
 const REQUIRED: &str = "module.exports";
@@ -123,6 +124,8 @@ pub struct Gap {
 #[derive(Default)]
 struct File {
     source: String,
+    /// What a plugin made of it.
+    code: Option<String>,
     module: Module,
     /// All there is, when it holds no code.
     json: Option<serde_json::Value>,
@@ -171,16 +174,19 @@ enum State {
     Loaded(Rc<Exports>),
 }
 
+/// The path of a file, whether it is a script, and the tsconfig for all files.
+type Reading = (PathBuf, bool, Option<PathBuf>);
+
 /// The files of a run, translated once for all its workers.
 #[derive(Default)]
 pub struct Translated {
-    files: Mutex<HashMap<(PathBuf, bool), Arc<File>>>,
+    files: Mutex<HashMap<Reading, Arc<File>>>,
     /// Those that were just read because a worker is about to ask for them.
     ahead: Mutex<HashMap<PathBuf, Arc<File>>>,
 }
 
 impl Translated {
-    fn read_ahead(&self, paths: &[&PathBuf], threads: usize) {
+    fn read_ahead(&self, paths: &[&PathBuf], threads: usize, tsconfig: &Option<PathBuf>) {
         /// Fewer are read sooner than a thread starts.
         const EACH: usize = 16;
         let threads = threads.min(paths.len() / EACH);
@@ -189,7 +195,7 @@ impl Translated {
         }
         let next = AtomicUsize::new(0);
         let work = || {
-            let aliases = Aliases::default();
+            let aliases = Aliases::with(tsconfig.clone());
             while let Some(path) = paths.get(next.fetch_add(1, Ordering::Relaxed)) {
                 if let Ok(file) = self.read(path, false, &aliases) {
                     self.ahead.lock().unwrap_or_else(PoisonError::into_inner).insert(path.to_path_buf(), file);
@@ -215,10 +221,12 @@ impl Translated {
             return Ok(file);
         }
         let source = content(path).map_err(|error| Stop::error(format!("cannot read {}: {error}", path.display())))?;
-        let key = (path.to_owned(), is_script);
+        let key = (path.to_owned(), is_script, aliases.only());
         let files = || self.files.lock().unwrap_or_else(PoisonError::into_inner);
         // A test may have written it anew.
-        if let Some(file) = files().get(&key).filter(|file| file.source == source) {
+        // What a plugin makes of it can change without it.
+        let is_claimed = formats::translated(path).is_some();
+        if let Some(file) = files().get(&key).filter(|file| !is_claimed && file.source == source) {
             return Ok(Arc::clone(file));
         }
         let file = Arc::new(self::translated(path, source, is_script, aliases)?);
@@ -315,16 +323,25 @@ static KNOWN: std::sync::LazyLock<HashSet<&str>> = std::sync::LazyLock::new(|| {
 
 /// What Node knows besides what is known here. Any other name is not defined there either.
 const OF_NODE: &[&str] = &[
+    "ArrayBuffer",
+    "AsyncDisposableStack",
     "Atomics",
     "BigInt",
     "BigInt64Array",
     "BigUint64Array",
     "BroadcastChannel",
+    "ByteLengthQueuingStrategy",
+    "CloseEvent",
     "CompressionStream",
+    "CountQueuingStrategy",
+    "Crypto",
+    "CryptoKey",
     "CustomEvent",
     "DOMException",
     "DataView",
     "DecompressionStream",
+    "DisposableStack",
+    "ErrorEvent",
     "Event",
     "EventTarget",
     "FinalizationRegistry",
@@ -332,6 +349,7 @@ const OF_NODE: &[&str] = &[
     "Intl",
     "Iterator",
     "MessageChannel",
+    "MessageEvent",
     "MessagePort",
     "Performance",
     "PerformanceObserver",
@@ -339,6 +357,9 @@ const OF_NODE: &[&str] = &[
     "ReadableStream",
     "Reflect",
     "SharedArrayBuffer",
+    "Storage",
+    "SubtleCrypto",
+    "SuppressedError",
     "Symbol",
     "TextDecoderStream",
     "TextEncoderStream",
@@ -350,6 +371,7 @@ const OF_NODE: &[&str] = &[
     "WebAssembly",
     "WebSocket",
     "WritableStream",
+    "arguments",
     "clearImmediate",
     "crypto",
     "escape",
@@ -387,7 +409,7 @@ const PLAYWRIGHT_EXPORTS: &[&str] = &[
 ];
 
 /// The commands of Maestro, which flows import. They are a part of this program.
-const MAESTRO: &str = include_str!("maestro.ts");
+const MAESTRO: &str = concat!(include_str!("maestro.ts"), include_str!("faker.ts"));
 const MAESTRO_FILE: &str = "/everytest/maestro.ts";
 
 /// Whether a file is a part of this program, which nobody wants to hear about.
@@ -396,7 +418,10 @@ pub fn is_built_in(path: &Path) -> bool {
 }
 
 fn content(path: &Path) -> std::io::Result<String> {
-    if is_built_in(path) { Ok(MAESTRO.to_owned()) } else { fs::read_to_string(path) }
+    if is_built_in(path) {
+        return Ok(MAESTRO.to_owned());
+    }
+    formats::module(path).map_or_else(|| fs::read_to_string(path), Ok)
 }
 
 /// The file an import means, trying the endings that may be left out.
@@ -425,7 +450,7 @@ pub fn complete(path: PathBuf) -> Option<PathBuf> {
     let candidates = candidates.chain(ENDINGS.map(|name| ending(format!("/index{name}"))));
     let found = candidates.into_iter().find(|candidate| candidate.is_file())?;
     // The same file must not be loaded twice under different names.
-    fs::canonicalize(found).ok()
+    paths::canonical(&found).ok()
 }
 
 impl Modules {
@@ -436,7 +461,12 @@ impl Modules {
     /// Reads the files that will be asked for next, on this many threads. What is wrong with one is told when it is asked for.
     pub fn read_ahead(&self, paths: &[PathBuf], threads: usize) {
         let unread: Vec<_> = paths.iter().filter(|path| !self.files.borrow().contains_key(*path)).collect();
-        self.translated.read_ahead(&unread, threads);
+        self.translated.read_ahead(&unread, threads, &self.aliases.only());
+    }
+
+    /// Takes names from this tsconfig, in all files that are read from now on.
+    pub fn use_tsconfig(&self, file: PathBuf) {
+        self.aliases.set_only(file);
     }
 
     /// From now on files are read when they are asked for.
@@ -489,22 +519,37 @@ impl Modules {
                 || (has_remote && !browser::MISSING_METHODS.contains(&&**name))
                 || reached.iter().any(|(_, file)| file.declared.contains(name))
         };
+        let is_ours = self.is_ours(path);
         let gaps = reached.iter().flat_map(|(path, file)| {
             // Plugins have methods of their own, which only show when a test runs.
-            let unknown = file.methods.iter().filter(|(name, _)| !file.is_ours() && !is_known(name));
+            let unknown = file.methods.iter().filter(|(name, _)| !is_ours && !is_known(name));
             let unknown = unknown.map(|(name, at)| Obstacle { at: *at, what: format!("{name}()") });
             file.obstacles.iter().cloned().chain(unknown).map(|obstacle| Gap { file: path.clone(), obstacle })
         });
         Ok(gaps.collect())
     }
 
-    /// Whether a file was written for EveryTest, so that Node cannot run it.
+    /// Whether a file, or one that it imports, was written for EveryTest, so that Node cannot run it.
     pub fn is_ours(&self, path: &Path) -> bool {
-        self.files.borrow().get(path).is_some_and(|file| file.is_ours())
+        if formats::translated(path).is_some() {
+            return true;
+        }
+        let files = self.files.borrow();
+        let mut reached = HashSet::from([path]);
+        let mut pending = vec![path];
+        while let Some(path) = pending.pop() {
+            let Some((_, file)) = files.get_key_value(path) else { continue };
+            if file.is_ours() {
+                return true;
+            }
+            pending.extend(file.files().filter(|path| reached.insert(path)));
+        }
+        false
     }
 
     /// Finds the files that have nothing to do with Playwright and need Node anyway. They run there as a whole, as do
-    /// the files they import, since a file must not run twice.
+    /// the files they import, since a file must not run twice. One that knows Playwright's types gets pages from tests,
+    /// which cannot be given to Node, so it only goes there if it cannot run here.
     fn leave_to_node(&self, read: &[(PathBuf, Arc<File>)]) {
         let reach = |start: &Path, stops: &dyn Fn(&File) -> bool| {
             let mut reached = HashSet::from([start.to_owned()]);
@@ -525,7 +570,15 @@ impl Modules {
             }
             // Whatever imports it may as well be there, as long as that is no test.
             for (importer, _) in read {
-                let uses_playwright = |file: &File| file.imports.values().any(|found| matches!(found, Found::Playwright));
+                let uses_playwright = |file: &File| {
+                    file.imports.values().any(|found| matches!(found, Found::Playwright))
+                        || (file.obstacles.is_empty()
+                            && file
+                                .module
+                                .types
+                                .iter()
+                                .any(|from| PLAYWRIGHT.contains(&&**from) || LIBRARY.contains(&&**from) || &**from == OURS))
+                };
                 if let Some(reached) = reach(importer, &uses_playwright)
                     && reached.contains(path)
                 {
@@ -560,9 +613,9 @@ impl Modules {
         files.iter().filter(is_changed).map(|(path, _)| path.clone()).collect()
     }
 
-    /// The text of a file that was read.
+    /// The code of a file that was read, where the places in it lead.
     pub fn source(&self, path: &Path) -> String {
-        self.files.borrow().get(path).map(|file| file.source.clone()).unwrap_or_default()
+        self.files.borrow().get(path).map(|file| file.code.as_ref().unwrap_or(&file.source).clone()).unwrap_or_default()
     }
 
     /// Has a file read and run anew the next time.
@@ -624,7 +677,8 @@ impl Modules {
         scope.declare(&"__dirname".into(), text(path.parent()));
         let address = url::Url::from_file_path(path).map(|address| address.to_string()).unwrap_or_default();
         let about = [("url", address.into()), ("filename", text(Some(path))), ("dirname", text(path.parent()))];
-        scope.declare(&"import.meta".into(), Value::object(about.map(|(name, value)| (name.into(), value)).into()));
+        scope
+            .declare(&"import.meta".into(), Value::object(about.into_iter().map(|(name, value)| (name.into(), value)).collect()));
         if is_built_in(path) {
             scope.declare(
                 &"waiting".into(),
@@ -659,7 +713,7 @@ impl Modules {
             }
         }
         let module = file.is_common.then(|| {
-            let all = Value::object(Fields::new());
+            let all = Value::object(Fields::default());
             exports.values.borrow_mut().insert(REQUIRED.into(), all.clone());
             let module = Value::object(Fields::from_iter([("exports".into(), all.clone())]));
             scope.declare(&"module".into(), module.clone());
@@ -700,15 +754,25 @@ fn translated(path: &Path, source: String, is_script: bool, aliases: &Aliases) -
         return Ok(File { source, ..File::default() });
     }
     let is_known = |name: &str| KNOWN.contains(name) || OF_NODE.contains(&name) || bridge::GLOBALS.contains(&name);
-    let translated = match () {
-        () if is_flow(path) => everytest_maestro::flow(&source, path, is_known),
-        () if is_script => everytest_maestro::script(&source, path, is_known),
-        () => translate(&source, path),
+    let written = formats::translated(path);
+    let translated = match &written {
+        Some(written) => translate_from(&written.code, &written.origins),
+        None if is_flow(path) => everytest_maestro::flow(&source, path, is_known),
+        None if is_script => everytest_maestro::script(&source, path, is_known),
+        None => translate(&source, path),
     };
     let translated = translated
         .map_err(|error| Stop::named("SyntaxError", error.message).at(|| Place { file: path.into(), position: error.at }))?;
-    let Translation { module, mut obstacles, globals, methods, declared } = translated;
+    let Translation { module, mut obstacles, globals, mut methods, declared } = translated;
     let mut gap = |at, what: String| obstacles.push(Obstacle { at, what });
+    // Known before anything runs: Node starts the test anew, and what it did to files until then would still be there.
+    methods.retain(|(name, at)| {
+        let of_process = name.strip_prefix(OF_PROCESS);
+        if of_process.is_some_and(|method| !process::METHODS.contains(&method)) {
+            gap(*at, format!("{name}()"));
+        }
+        of_process.is_none()
+    });
     let mut borrowed = HashSet::new();
     let is_common = module.exports.is_empty() && globals.iter().any(|(name, _)| matches!(&**name, "module" | "exports"));
     for (name, at) in globals.iter().filter(|(name, _)| !KNOWN.contains(&**name)) {
@@ -751,6 +815,8 @@ fn translated(path: &Path, source: String, is_script: bool, aliases: &Aliases) -
             imports.insert(Arc::clone(from), Found::Playwright);
         } else if &**from == COMMANDS {
             imports.insert(Arc::clone(from), Found::File(MAESTRO_FILE.into()));
+        } else if let Some(found) = from.strip_prefix("format:").and_then(|name| formats::place_of(path, name)) {
+            imports.insert(Arc::clone(from), Found::File(found));
         } else if let Some(script) = from.strip_prefix(SCRIPT) {
             let found = resolve(path, script);
             let found = found.ok_or_else(|| {
@@ -774,7 +840,8 @@ fn translated(path: &Path, source: String, is_script: bool, aliases: &Aliases) -
             imports.insert(Arc::clone(from), Found::Remote);
         }
     }
-    Ok(File { source, module, imports, declared, methods, obstacles, borrowed, is_common, json: None })
+    let code = written.map(|written| written.code.clone());
+    Ok(File { source, code, module, imports, declared, methods, obstacles, borrowed, is_common, json: None })
 }
 
 /// What `@playwright/test` exports.

@@ -1,9 +1,11 @@
 // Carries values between the test and the page as JSON, without losing what JSON cannot say.
 
 /** Runs on both sides, so it may use nothing from around it. */
-function pack(value) {
+function pack(value, hold) {
   const seen = new Map();
   const visit = (item) => {
+    const held = hold?.(item);
+    if (held) return held;
     if (item === undefined || typeof item === 'function' || typeof item === 'symbol') return { $: 'undefined' };
     if (typeof item === 'bigint') return { $: 'bigint', value: String(item) };
     if (typeof item === 'number' && (!Number.isFinite(item) || Object.is(item, -0))) return { $: 'number', value: Object.is(item, -0) ? '-0' : String(item) };
@@ -27,7 +29,7 @@ function pack(value) {
 }
 
 /** The other way round; runs on both sides too. */
-function unpack(packed) {
+function unpack(packed, handles = []) {
   const seen = [];
   const visit = (item) => {
     if (typeof item !== 'object' || item === null) return item;
@@ -39,6 +41,7 @@ function unpack(packed) {
       case 'date': return new Date(item.value);
       case 'regexp': return new RegExp(item.source, item.flags);
       case 'url': return new URL(item.value);
+      case 'handle': return handles[item.index];
       case 'error': return Object.assign(new Error(item.message), { name: item.name, stack: item.stack });
       case 'typed': return globalThis[item.kind].from(item.items, visit);
       case 'array': {
@@ -56,9 +59,16 @@ function unpack(packed) {
   return visit(packed);
 }
 
-/** The source of an expression that calls what the test passed: a function, a method, or an expression. */
+/** The source of an expression that calls what the test passed: a function, a method, an expression, or statements. */
 function callable(code) {
-  if (typeof code !== 'function') return `(() => (${code}\n))`;
+  if (typeof code !== 'function') {
+    try {
+      new Function(`(${code}\n)`);
+      return `(() => (${code}\n))`;
+    } catch {
+      return `(() => (0, eval)(${JSON.stringify(String(code))}))`;
+    }
+  }
   const source = String(code);
   for (const candidate of [source, `function ${source}`, source.replace(/^async\s+/, 'async function ')]) {
     try {
@@ -69,19 +79,32 @@ function callable(code) {
   throw new Error('the function passed to the page cannot be read from its source');
 }
 
-/** `given` are the arguments of the test's function, in terms of `argument` and the found `elements`. */
-export const inPage = (code, given = 'argument') =>
-  `async (packed, ...elements) => { const argument = (${unpack})(packed); return (${pack})(await ${callable(code)}(${given})); }`;
+/** An answer that is kept stays in the page as it is. */
+const answer = (value, keep) => (keep ? value : `(${pack})(${value})`);
 
-/** Answers once the test's function returns something truthy, or `null` when `left` milliseconds are over. */
-export const untilInPage = (code, polling) => `async (packed, left) => {
-  const argument = (${unpack})(packed);
-  const end = performance.now() + left;
-  const pause = () => new Promise((resolve) => ${typeof polling === 'number' ? `setTimeout(resolve, ${polling})` : '{ requestAnimationFrame(resolve); setTimeout(resolve, 100); }'});
+/** `given` are the arguments of the test's function, in terms of `argument`, the found `elements` and as many `handles`. */
+export const inPage = (code, given = 'argument', { handles = 0, keep = false } = {}) => `async (packed, ...elements) => {
+  const handles = elements.splice(elements.length - ${handles});
+  const argument = (${unpack})(packed, handles);
+  return ${answer(`await ${callable(code)}(${given})`, keep)};
+}`;
+
+/** Answers with what the test's function returns once that is truthy, or `null` when `left` milliseconds are over. */
+export const untilInPage = (code, polling) => `async (packed, left, ...handles) => {
+  const argument = (${unpack})(packed, handles);
+  const inPage = {
+    setTimeout: (...given) => setTimeout(...given),
+    requestAnimationFrame: (then) => requestAnimationFrame(then),
+    now: () => performance.now(),
+  };
+  // Goes on whatever the test does to the clock.
+  const real = globalThis.__everytestClock?.real ?? inPage;
+  const end = real.now() + left;
+  const pause = () => new Promise((resolve) => ${typeof polling === 'number' ? `real.setTimeout(resolve, ${polling})` : '{ real.requestAnimationFrame(resolve); real.setTimeout(resolve, 100); }'});
   for (;;) {
     const value = await ${callable(code)}(argument);
-    if (value) return (${pack})(value);
-    if (performance.now() >= end) return null;
+    if (value) return value;
+    if (real.now() >= end) return null;
     await pause();
   }
 }`;

@@ -31,8 +31,6 @@ On Windows, in PowerShell:
 irm https://everytest.dev/install.ps1 | iex
 ```
 
-The plugins for desktop apps, Android apps and databases work there. Those for web pages and terminals do not yet.
-
 The programs are not signed for Windows yet, so Windows may warn you before it starts one that you downloaded with a browser.
 
 After the release you can use npm instead in a project with a `package.json`, so that everyone who works on it has the same version. Your editor then knows the types too:
@@ -126,8 +124,15 @@ These variables go in front of `sh`, for example `curl … | EVERYTEST_VERSION=0
 To remove it, run this, and delete the line that ends in `# everytest` from the file of your shell, such as `~/.zshrc`:
 
 ```sh
-everytest stop
+everytest stop --all
 rm -rf ~/.everytest ~/.cache/everytest
+```
+
+On Windows, run this in PowerShell, and delete the entry that ends in `.everytest\bin` from your `Path`, which you find in the Start menu under “Edit environment variables for your account”:
+
+```powershell
+everytest stop --all
+Remove-Item -Recurse -Force "$env:USERPROFILE\.everytest", "$env:USERPROFILE\.cache\everytest"
 ```
 
 ## Build it from source

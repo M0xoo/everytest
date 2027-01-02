@@ -37,6 +37,8 @@ APP = str(Path(__file__).resolve().parent / "app" / "shop.apk")
 
 SHOP = "org.everytest.shop"
 FILE = "/data/local/tmp/everytest-compat.txt"
+# compare.py looks for this.
+UNPREPARED = "the preparation failed"
 
 
 def adb(*arguments):
@@ -103,10 +105,11 @@ class Outside:
         for _ in range(2):
             adb("shell", f"am force-stop {SHOP}; am start -W -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -n {SHOP}/.Main")
             self.settled()
-        # The keyboard of the test before may take its time to go.
+        # The keyboard may take its time to go.
         for _ in range(20):
             if self.settled()["keyboard"] == "mInputShown=false":
-                break
+                return
+        pytest.fail(f"{UNPREPARED}: the keyboard is there before the test begins")
 
 
 SWALLOWS = os.environ.get("SWALLOWS") == "1"
@@ -142,6 +145,13 @@ def outside(request):
 def connect(**capabilities):
     options = UiAutomator2Options().load_capabilities({"platformName": "Android", "appium:automationName": "UiAutomator2", "appium:udid": os.environ["DEVICE"], **capabilities})
     return webdriver.Remote(os.environ["SERVER"], options=options)
+
+
+@pytest.fixture(scope="session", autouse=True)
+def used_before():
+    """The first session puts Appium's own app in front for a moment, and a phone that has just started may start an app again."""
+    Outside(False).fresh()
+    connect(**{"appium:appPackage": SHOP, "appium:appActivity": ".Main"}).quit()
 
 
 @pytest.fixture(scope="session")

@@ -10,13 +10,25 @@ description: Lets a coding agent run your tests, and try steps in a page or prog
 Claude Code:
 
 ```sh
-claude mcp add everytest -- /path/to/everytest/target/release/everytest mcp
+claude mcp add everytest -- everytest mcp
 ```
 
 Codex:
 
 ```sh
-codex mcp add everytest -- /path/to/everytest/target/release/everytest mcp
+codex mcp add everytest -- everytest mcp
+```
+
+GitHub Copilot CLI:
+
+```sh
+copilot mcp add everytest -- everytest mcp
+```
+
+Gemini CLI:
+
+```sh
+gemini mcp add everytest everytest mcp
 ```
 
 Others take it in a file, such as `.cursor/mcp.json`:
@@ -24,18 +36,22 @@ Others take it in a file, such as `.cursor/mcp.json`:
 ```json
 {
   "mcpServers": {
-    "everytest": { "command": "/path/to/everytest/target/release/everytest", "args": ["mcp"] }
+    "everytest": { "command": "everytest", "args": ["mcp"] }
   }
 }
 ```
 
-It works in the folder it is started in. Every tool that runs something also takes a `directory`.
+If your agent does not find `everytest`, give it the whole path: `~/.everytest/bin/everytest`, written out. It works in the folder it is started in. Every tool that runs something also takes a `directory`.
+
+> Codex gives a tool 60 seconds. Long runs and `prove` can need more: set `tool_timeout_sec = 600` under `[mcp_servers.everytest]` in `~/.codex/config.toml`.
 
 ## Tools
 
 | Tool | What it does |
 |---|---|
-| `run_tests` | Runs tests and answers with the [failures](/docs/failures/) |
+| `run_tests` | Runs tests and answers with the [failures](/docs/failures/). `on` names [another machine](/docs/remote/) to run them on |
+| `failure` | Says all that is [known about a failed test](/docs/prove/), and with `why` what broke it |
+| `prove` | Says whether a repaired test [still checks what it did before](/docs/prove/) |
 | `list_tests` | Lists tests with their files and lines |
 | `try_steps` | Does steps in a page, terminal or app that stays open, and shows what is there then |
 | `list_plugins` | Lists the [plugins](/docs/write-a-plugin/) that are installed, and what each is for |
@@ -53,6 +69,8 @@ It works in the folder it is started in. Every tool that runs something also tak
 The answer has what the code printed, what went wrong, and the page as text. The next call goes on from there, also after a step that failed.
 
 - It uses your config: its `baseURL`, its `webServer`, and the projects it depends on.
+- In a [Cypress](/docs/cypress/) project the steps use `cy`, as in the body of an `it`. With `"component": true` they are those of a
+  component test and may begin with `import`: `import App from './src/App'; cy.mount(<App />);`, each on a line of its own.
 - `fixtures` names what the steps use, such as `["terminal"]` or `["page", "android"]`. It is `page` at first.
 - `test_from` names a file that exports a `test` with your own fixtures.
 - An action waits up to 5 seconds. Pass a `timeout` to one that needs longer.
@@ -64,4 +82,4 @@ A program called `everytest-notes` on your `PATH` is there for the agent like th
 names it, `read_docs` with the page `notes` answers its actions with their descriptions, and `try_steps` with `["notes"]` uses it.
 So the descriptions in a plugin are all that an agent knows about it.
 
-What is open closes after ten minutes without a call, when `run_tests` runs in the same folder, or on `everytest stop`.
+What is open closes after ten minutes without a call, when `run_tests`, `prove` or `failure` with `why` runs in the same folder, or on `everytest stop`.

@@ -1,0 +1,9 @@
+url: http://127.0.0.1:8791/main.html
+---
+- launchApp
+- assertVisible: "Small"
+- tapOn:
+    id: "size"
+- assertVisible: "Large"
+- tapOn: "Large"
+- assertVisible: "Chosen l"

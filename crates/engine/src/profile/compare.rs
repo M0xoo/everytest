@@ -54,8 +54,8 @@ pub fn compare(before: &Run, after: &Run) -> Comparison {
         let mut changes = BTreeMap::new();
         for (ran, sign) in [(*old, -1.0), (test, 1.0)] {
             for share in shares(ran.segments(), false) {
-                *changes.entry(share.kind.clone()).or_default() += sign * share.ms;
-                *all.entry(share.kind).or_default() += sign * share.ms;
+                *changes.entry((share.kind.clone(), share.owner)).or_default() += sign * share.ms;
+                *all.entry((share.kind, share.owner)).or_default() += sign * share.ms;
             }
         }
         let (before_ms, after_ms) = (old.duration.unwrap_or_default(), test.duration.unwrap_or_default());
@@ -77,8 +77,8 @@ pub fn compare(before: &Run, after: &Run) -> Comparison {
 }
 
 /// The largest change first, without those that are none.
-fn sorted(changes: BTreeMap<String, f64>) -> Vec<Change> {
-    let change = |(kind, ms): (String, f64)| Change { owner: Owner::of(&kind), kind, ms: (ms * 10.0).round() / 10.0 };
+fn sorted(changes: BTreeMap<(String, Owner), f64>) -> Vec<Change> {
+    let change = |((kind, owner), ms): ((String, Owner), f64)| Change { owner, kind, ms: (ms * 10.0).round() / 10.0 };
     let mut changes: Vec<_> = changes.into_iter().map(change).filter(|change| change.ms != 0.0).collect();
     changes.sort_by_key(|change| Reverse(tenths(change.ms.abs())));
     changes

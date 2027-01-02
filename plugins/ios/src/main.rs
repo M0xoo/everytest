@@ -17,18 +17,18 @@ use std::{
 
 use everytest_app_sdk::{Driver, actions, answer, film_actions, view};
 use everytest_plugin_sdk::{
-    Action, ActionKind, Events, Json, Plugin, PluginError, Result, Setup, Usage, VIEW, from_json, phases, serve, to_json,
+    Action, ActionKind, ErrorCode, Events, Json, Plugin, PluginError, Result, Setting, Setup, Usage, VIEW, from_json, phases,
+    serve, settings, to_json,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio::{
-    process::Command,
     sync::Mutex,
     time::{Instant, sleep},
 };
 
 use crate::{
-    device::{Answer, Device, Way},
+    device::{Answer, Device, Way, is_running},
     pool::{Pool, Wanted},
 };
 
@@ -51,10 +51,14 @@ const ACTIONS: &[(ActionKind, &str, &str)] = &[
     (ActionKind::Act, "setOrientation", "`portrait` or `landscape`; also `landscape-left`, `landscape-right` and `upside-down`"),
     (ActionKind::Act, "setColorScheme", "`light` or `dark`"),
     (ActionKind::Act, "setLocation", "Where the device is: { latitude, longitude }"),
+    (ActionKind::Act, "addMedia", "Put pictures and videos into the photo library; takes the paths of the files"),
     (ActionKind::Act, "notify", "Deliver a push notification to the app; takes its payload"),
     (ActionKind::Read, "colorScheme", "Which of them it is"),
     (ActionKind::Read, "logs", "What the app logged since the test began"),
 ];
+
+/// How long `simctl` gets to end an app, which it does in less than a second.
+const ENDS_WITHIN: Duration = Duration::from_secs(10);
 
 /// The system takes its time to write about a crash.
 const REPORTED_WITHIN: Duration = Duration::from_secs(20);
@@ -111,6 +115,19 @@ impl Plugin for Ios {
         env!("CARGO_PKG_VERSION")
     }
 
+    fn options(&self) -> Option<Vec<Setting>> {
+        settings(&[
+            ("udid", "A simulator of yours. Without it, tests have simulators of their own"),
+            ("device", "Like `iPhone 18 Pro`"),
+            ("devices", "How many simulators may run, for as many tests at once"),
+            ("app", "An app built for the simulator, a folder that ends in `.app`"),
+            ("bundleId", "An app that is there already"),
+            ("keepData", "Whether the app keeps what it stored in the test before"),
+            ("askPermissions", "Whether the app is asked for its permissions instead of having them"),
+            ("waits", "Whether the test starts the app itself"),
+        ])
+    }
+
     fn actions(&self) -> Vec<Action> {
         let action = |(kind, name, about): &(ActionKind, &str, &str)| Action {
             name: (*name).into(),
@@ -121,11 +138,11 @@ impl Plugin for Ios {
     }
 
     async fn open(&self, config: Option<&serde_json::value::RawValue>, events: Events) -> Result<Phone> {
+        let setup: Setup = config.map(|config| from_json(Some(config))).transpose()?.unwrap_or_default();
+        let options: Options = setup.options.map(|options| from_json(Some(&options))).transpose()?.unwrap_or_default();
         if !cfg!(target_os = "macos") {
             return Err(PluginError::invalid("iOS simulators only run on a Mac"));
         }
-        let setup: Setup = config.map(|config| from_json(Some(config))).transpose()?.unwrap_or_default();
-        let options: Options = setup.options.map(|options| from_json(Some(&options))).transpose()?.unwrap_or_default();
         let wanted =
             Wanted { udid: options.udid.as_deref(), model: options.device.as_deref(), at_most: options.devices.unwrap_or(1) };
         if let Some(app) = options.app.as_ref().map(|app| setup.directory.join(app)).filter(|app| !app.exists()) {
@@ -210,10 +227,15 @@ impl Phone {
     }
 
     async fn stop(&self) {
-        *self.running.lock().await = None;
+        let pid = self.running.lock().await.take();
         if let Some(bundle) = &self.bundle {
-            // Which fails if it does not run.
-            let _ = simctl::run(&["terminate", &self.device.udid, bundle]).await;
+            // Which fails if it does not run, and hangs at times.
+            let ended = simctl::run_within(ENDS_WITHIN, &["terminate", &self.device.udid, bundle]).await;
+            if ended.is_err_and(|error| error.code == ErrorCode::Timeout)
+                && let Some(pid) = pid
+            {
+                simctl::kill(&self.device.udid, pid);
+            }
         }
     }
 
@@ -229,10 +251,11 @@ impl Phone {
         if wanted["clear"] == true {
             self.device.clear(bundle).await?;
         }
-        self.allow(bundle, &wanted["permissions"]).await;
+        self.device.allow(bundle, &wanted["permissions"]).await?;
         let arguments = wanted["arguments"].as_object().into_iter().flatten().flat_map(|(name, value)| {
+            let is_named = value.is_boolean() || name.starts_with('-');
             let value = value.as_str().map_or_else(|| value.to_string(), ToOwned::to_owned);
-            [format!("-{name}"), value]
+            [if is_named { name.clone() } else { format!("-{name}") }, value]
         });
         let mut running = self.running.lock().await;
         *running = None;
@@ -240,32 +263,10 @@ impl Phone {
         Ok(())
     }
 
-    /// Gives an app permissions, or takes them away: `{ all: 'allow', camera: 'deny' }`.
-    async fn allow(&self, bundle: &str, wanted: &Value) {
-        for (permission, state) in wanted.as_object().into_iter().flatten() {
-            let service = match permission.as_str() {
-                "medialibrary" => "media-library",
-                other => other,
-            };
-            let (action, service) = match state.as_str() {
-                Some("deny") => ("revoke", service),
-                Some("unset") => ("reset", service),
-                Some("inuse") => ("grant", "location"),
-                Some("always") => ("grant", "location-always"),
-                Some("limited") => ("grant", "photos-add"),
-                _ => ("grant", service),
-            };
-            // There are some that the simulator has no switch for.
-            let _ = simctl::run(&["privacy", &self.device.udid, action, service, bundle]).await;
-        }
-    }
-
     /// Why the app is gone, if it crashed.
     async fn crash(&self) -> Vec<String> {
         let Some(pid) = *self.running.lock().await else { return Vec::new() };
-        // What runs in a simulator is a process of this computer.
-        let is_running = Command::new("/bin/ps").args(["-p", &pid.to_string()]).output().await.map(|said| said.status.success());
-        if is_running.unwrap_or(true) {
+        if is_running(pid).await {
             return Vec::new();
         }
         let end = Instant::now() + REPORTED_WITHIN;
@@ -322,7 +323,11 @@ impl Phone {
             "stop" => self.stop().await,
             "clearData" => self.device.clear(text()?).await?,
             "clearKeychain" => drop(simctl::run(&["keychain", udid, "reset"]).await?),
-            "allow" => self.allow(text()?, usage.args.get(1).unwrap_or(&Value::Null)).await,
+            "allow" => self.device.allow(text()?, usage.args.get(1).unwrap_or(&Value::Null)).await?,
+            // Whether to open it is up to the test then.
+            "openUrl" if usage.args.get(1).is_some_and(|given| given["asks"] == true) => {
+                simctl::run(&["openurl", udid, text()?]).await?;
+            }
             "openUrl" => self.open(text()?, Duration::from_millis(usage.timeout)).await?,
             "setOrientation" => {
                 // As `UIDeviceOrientation` counts them.
@@ -344,6 +349,12 @@ impl Phone {
                     return Err(PluginError::invalid("expected { latitude, longitude }"));
                 };
                 simctl::run(&["location", udid, "set", &format!("{latitude},{longitude}")]).await?;
+            }
+            "addMedia" => {
+                let files = first.as_array().into_iter().flatten().filter_map(Value::as_str);
+                let files: Vec<_> = files.map(|file| self.directory.join(file).to_string_lossy().into_owned()).collect();
+                let arguments: Vec<_> = ["addmedia", udid].into_iter().chain(files.iter().map(String::as_str)).collect();
+                simctl::run(&arguments).await?;
             }
             "notify" => {
                 let payload = if first.is_string() { json!({ "aps": { "alert": first } }) } else { first.clone() };
@@ -373,6 +384,7 @@ impl Phone {
             was_asked |= self.device.answer_prompt(Answer::Yes).await?;
             link.follow().await?;
             if link.way == Way::Arrived {
+                self.device.follow_pages(link);
                 return Ok(());
             }
             if Instant::now() >= end {

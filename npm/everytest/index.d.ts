@@ -105,6 +105,15 @@ export type Expect<More = {}> = ExpectPlugins & { soft: ExpectPlugins } & Playwr
 
 export const expect: Expect;
 
-export type Config<T = {}, W = {}> = PlaywrightTestConfig<Partial<PluginOptions> & T, W>;
+export type Config<T = {}, W = {}> = PlaywrightTestConfig<Partial<PluginOptions> & T, W> & {
+  /** Programs that are plugins by these names, from the folder of the config: `{ notes: './tools/notes.mjs' }`. */
+  plugins?: Record<string, string>;
+  /** Plugins for test files in other formats. */
+  formats?: (string | { plugin: string; [option: string]: unknown })[];
+  /** Plugins with pages for EveryTest Studio. */
+  studio?: (string | { plugin: string; [option: string]: unknown })[];
+  /** The plugin that knows the value of `{ secret: 'NAME' }` in the options of others. The environment does if there is none. */
+  secrets?: string | { plugin: string; [option: string]: unknown };
+};
 
 export function defineConfig<T = {}, W = {}>(config: Config<T, W>, ...configs: Config<T, W>[]): Config<T, W>;

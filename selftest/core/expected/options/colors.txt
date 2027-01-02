@@ -1,0 +1,9 @@
+{}: plain
+{"FORCE_COLOR":"1"}: in color
+{"FORCE_COLOR":"0"}: plain
+{"DEBUG_COLORS":"1"}: in color
+{"PLAYWRIGHT_FORCE_TTY":"1"}: in color
+{"PLAYWRIGHT_FORCE_TTY":"80"}: in color
+{"PLAYWRIGHT_FORCE_TTY":"false","FORCE_COLOR":"1"}: in color
+{"PLAYWRIGHT_FORCE_TTY":"1","NO_COLOR":"1"}: plain
+{"FORCE_COLOR":"1","NO_COLOR":"1"}: plain

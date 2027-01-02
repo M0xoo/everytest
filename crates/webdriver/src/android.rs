@@ -283,7 +283,9 @@ impl Seen {
             }
             "-android predicate string" => {
                 let predicate = predicate::read(value)?;
-                self.matching(around, |node| predicate.fits(node))
+                let told = self.told(around.unwrap_or(0));
+                let found = (1..told.nodes.len()).filter(|node| predicate.fits(&told.nodes[*node])).collect();
+                self.known_again(&told, found)
             }
             "-android class chain" => {
                 let told = self.told(0);
@@ -433,7 +435,7 @@ pub fn check(name: &str, arguments: &Value) -> Result<()> {
         "fingerprint" => (&["fingerprintId"], &[]),
         "replaceElementValue" => (&["elementId", ELEMENT, "text"], &[]),
         "listApps" => (&["user"], &[]),
-        "scroll" => (&["strategy", "selector", "maxSwipes"], &[]),
+        "scroll" => (&["strategy", "selector"], &["maxSwipes", "elementId", "direction", "fromStart"]),
         "pullFile" => (&["remotePath", "path"], &[]),
         "pushFile" => (&["remotePath", "path"], &["payload", "data"]),
         "setClipboard" => (&["content", "contentType", "label"], &[]),
@@ -740,7 +742,8 @@ impl Session {
     /// Moves what is in a list without flinging it. Answers whether it moved and can go on.
     async fn scroll(&mut self, before: &Seen, list: usize, finger: &str) -> Result<bool> {
         let area = before.visible(list);
-        self.play(&Gesture::slide(&[across(&inner(&area), finger, 1.0)?], 0.0, 500.0, 220.0), None).await?;
+        // More than half a second, as with Appium: an app may take a shorter touch for something else.
+        self.play(&Gesture::slide(&[across(&inner(&area), finger, 1.0)?], 0.0, 310.0, 220.0), None).await?;
         let after = self.settled().await?;
         if let Some(list) = after.whole.by_key(&before.whole.nodes[list].key) {
             let goes = after.whole.nodes[list].goes;

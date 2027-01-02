@@ -9,13 +9,15 @@ use std::{
     time::Duration,
 };
 
-use everytest_engine::{Error, Result};
+use everytest_engine::{ENOUGH_ROOM, Error, Result, room_in};
 use tokio::{
     net::{TcpListener, lookup_host},
     time::timeout,
 };
 use url::Url;
 
+#[cfg(unix)]
+use crate::service;
 use crate::{
     config::{self, Config, is_safe},
     owner::{self, GOOD_FOR},
@@ -23,18 +25,37 @@ use crate::{
 };
 
 const PORT: u16 = 4300;
-/// With less than this, in bytes, the disk is full after a few runs with pictures.
-const ENOUGH_ROOM: u64 = 1 << 30;
 
 /// What is asked for if it is missing here.
 pub struct Answers {
     pub address: Option<String>,
     pub listen: Option<SocketAddr>,
     pub name: Option<String>,
+    /// Whether it starts with the computer.
+    pub service: bool,
 }
 
 /// Writes the file `config`, and shows how to go on.
 pub async fn setup(config: &Path, answers: Answers) -> Result<()> {
+    if answers.service { write(&service_file()?, answers).await } else { write(config, answers).await }
+}
+
+/// The file of a server that starts with the computer, which has a folder of its own.
+#[cfg(unix)]
+fn service_file() -> Result<PathBuf> {
+    let config = service::config();
+    if !config.exists() {
+        service::prepare()?;
+    }
+    Ok(config)
+}
+
+#[cfg(not(unix))]
+fn service_file() -> Result<PathBuf> {
+    Err(Error::Setup("a service needs Linux with systemd. Leave --service out, and start the server yourself".into()))
+}
+
+async fn write(config: &Path, answers: Answers) -> Result<()> {
     if config.exists() {
         return Err(Error::Setup(format!(
             "{} is there already, and stays as it is. `{}` makes a new link for the owner",
@@ -60,7 +81,7 @@ pub async fn setup(config: &Path, answers: Answers) -> Result<()> {
 
     can_listen(listen, &address).await?;
     let directory = config.parent().filter(|parent| !parent.as_os_str().is_empty()).unwrap_or(Path::new("."));
-    has_room(room_in(directory), directory)?;
+    has_room(directory)?;
     let is_known = is_known(&address).await;
 
     let context = || format!("cannot write {}", config.display());
@@ -70,6 +91,8 @@ pub async fn setup(config: &Path, answers: Answers) -> Result<()> {
         Ok(()) => make_link(config, name).await,
         Err(error) => Err(error),
     };
+    #[cfg(unix)]
+    let link = link.and_then(|link| if answers.service { service::start().map(|()| link) } else { Ok(link) });
     // Nothing is left half done, so that the same command can be tried again.
     let link = link.inspect_err(|_| drop(fs::remove_file(config)))?;
 
@@ -78,7 +101,11 @@ pub async fn setup(config: &Path, answers: Answers) -> Result<()> {
         let host = address.host_str().unwrap_or_default();
         println!("  ! {host} is not known on this computer. Give it an address in your DNS, or others cannot reach the server");
     }
-    println!("\n  Start the server, and leave it running:\n\n    {}\n", command("", config));
+    if answers.service {
+        println!("  the server runs, and starts with this computer. What it says: journalctl -u everytest\n");
+    } else {
+        println!("\n  Start the server, and leave it running:\n\n    {}\n", command("", config));
+    }
     show(&link);
     Ok(())
 }
@@ -156,8 +183,8 @@ fn ask(what: &str, usual: &str) -> Result<String> {
 }
 
 fn user() -> String {
-    let name = env::var("USER").or_else(|_| env::var("USERNAME")).ok();
-    name.filter(|name| !name.is_empty()).unwrap_or_else(|| "owner".into())
+    let name = ["SUDO_USER", "USER", "USERNAME"].iter().find_map(|name| env::var(name).ok().filter(|name| !name.is_empty()));
+    name.unwrap_or_else(|| "owner".into())
 }
 
 /// With an address for others, a proxy with the certificate is in front, on this computer.
@@ -195,40 +222,19 @@ async fn is_known(address: &Url) -> bool {
     timeout(Duration::from_secs(5), lookup_host((host, 443))).await.is_ok_and(|found| found.is_ok())
 }
 
-fn has_room(room: Option<u64>, directory: &Path) -> Result<()> {
+pub fn has_room(directory: &Path) -> Result<()> {
+    is_enough(room_in(directory), directory)
+}
+
+fn is_enough(room: Option<u64>, directory: &Path) -> Result<()> {
     match room {
         Some(room) if room < ENOUGH_ROOM => Err(Error::Setup(format!(
-            "only {} MB are free in {}, and the runs of a team need 1 GB at least. Make room, or name a file on another disk: \
-             everytest server setup /path/to/server.yml",
+            "only {} MB are free in {}, and the runs of a team need 1 GB at least. Make room, or take another disk",
             room >> 20,
             directory.canonicalize().unwrap_or_else(|_| PathBuf::from(directory)).display()
         ))),
         _ => Ok(()),
     }
-}
-
-/// How many bytes are free, if this system says so.
-#[cfg(unix)]
-fn room_in(directory: &Path) -> Option<u64> {
-    use std::{ffi::CString, mem::MaybeUninit, os::unix::ffi::OsStrExt};
-
-    let directory = CString::new(directory.as_os_str().as_bytes()).ok()?;
-    let mut found = MaybeUninit::<libc::statvfs>::uninit();
-    // SAFETY: the path ends with a zero, and what is found is only read when the call has filled it in.
-    let found = unsafe {
-        if libc::statvfs(directory.as_ptr(), found.as_mut_ptr()) != 0 {
-            return None;
-        }
-        found.assume_init()
-    };
-    // Smaller numbers on a Mac than on Linux.
-    #[allow(clippy::useless_conversion)]
-    Some(u64::from(found.f_bavail) * u64::from(found.f_frsize))
-}
-
-#[cfg(not(unix))]
-fn room_in(_: &Path) -> Option<u64> {
-    None
 }
 
 #[cfg(test)]
@@ -257,9 +263,7 @@ mod tests {
 
     #[test]
     fn says_when_the_disk_is_almost_full() {
-        assert!(has_room(Some(ENOUGH_ROOM), Path::new(".")).is_ok());
-        assert!(has_room(Some(300 << 20), Path::new(".")).unwrap_err().to_string().contains("only 300 MB"));
-        #[cfg(unix)]
-        assert!(room_in(Path::new(".")).is_some_and(|room| room > 0));
+        assert!(is_enough(Some(ENOUGH_ROOM), Path::new(".")).is_ok());
+        assert!(is_enough(Some(300 << 20), Path::new(".")).unwrap_err().to_string().contains("only 300 MB"));
     }
 }

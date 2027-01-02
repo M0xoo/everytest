@@ -1,6 +1,9 @@
 //! `Buffer`, `URL` and `URLSearchParams`.
 
-use std::{cell::RefCell, rc::Rc};
+use std::{
+    cell::{Cell, Ref, RefCell},
+    rc::Rc,
+};
 
 use base64::{
     Engine as _,
@@ -11,7 +14,9 @@ use everytest_language::Name;
 use url::Url;
 
 use super::{
-    World, builtins,
+    World,
+    bridge::Remote,
+    builtins,
     value::{Fields, Flow, Host, Local, Stop, Value},
 };
 
@@ -20,7 +25,40 @@ fn argument(arguments: &[Value], at: usize) -> Value {
 }
 
 /// A `Buffer`.
-pub struct Bytes(pub Vec<u8>);
+pub struct Bytes {
+    content: RefCell<Vec<u8>>,
+    /// How many there are, also while they are only in Node.
+    length: Cell<usize>,
+    /// Whether `content` is not what it holds: Node has it, and nothing here looked at it yet.
+    is_unread: Cell<bool>,
+    /// The same one in Node, once it is known there: what Node writes into it is seen here too.
+    pub origin: RefCell<Option<Rc<Remote>>>,
+}
+
+/// An `ArrayBuffer`: what a `Buffer` keeps its bytes in.
+pub struct Memory(pub Vec<u8>);
+
+impl Host for Memory {
+    fn kind(&self) -> &'static str {
+        "ArrayBuffer"
+    }
+
+    fn get(&self, name: &str) -> Option<Value> {
+        (name == "byteLength").then(|| self.0.len().into())
+    }
+
+    fn call(self: Rc<Self>, _: Rc<World>, method: Name, _: Vec<Value>) -> Local<Flow<Value>> {
+        Box::pin(std::future::ready(Err(Stop::gap(format_args!("{method}() of an ArrayBuffer")))))
+    }
+
+    fn describe(&self) -> String {
+        "[object ArrayBuffer]".into()
+    }
+
+    fn is_equal(&self, other: &Value) -> bool {
+        other.as_host::<Self>().is_some_and(|other| other.0 == self.0)
+    }
+}
 
 const LENIENT: GeneralPurposeConfig = GeneralPurposeConfig::new().with_decode_padding_mode(DecodePaddingMode::Indifferent);
 const BASE64: GeneralPurpose = GeneralPurpose::new(&STANDARD, LENIENT);
@@ -31,6 +69,9 @@ pub fn to_base64(bytes: &[u8]) -> String {
 }
 
 pub fn from_base64(text: &str) -> Vec<u8> {
+    if let Ok(bytes) = BASE64.decode(text) {
+        return bytes;
+    }
     // Both alphabets are fine, as they are for Node.
     let text: String = text
         .chars()
@@ -46,12 +87,52 @@ pub fn from_base64(text: &str) -> Vec<u8> {
 
 impl Bytes {
     pub fn value(bytes: Vec<u8>) -> Value {
-        Value::Host(Rc::new(Self(bytes)))
+        Value::Host(Rc::new(Self::new(bytes)))
+    }
+
+    pub fn new(bytes: Vec<u8>) -> Self {
+        let length = Cell::new(bytes.len());
+        Self { content: RefCell::new(bytes), length, is_unread: Cell::default(), origin: RefCell::default() }
+    }
+
+    /// One whose content is still in Node.
+    pub fn unread(length: usize) -> Self {
+        let bytes = Self::new(Vec::new());
+        bytes.length.set(length);
+        bytes.is_unread.set(true);
+        bytes
+    }
+
+    pub fn is_unread(&self) -> bool {
+        self.is_unread.get()
+    }
+
+    /// Node wrote into it, so what is here says nothing any more.
+    pub fn forget(&self) {
+        self.content.take();
+        self.is_unread.set(true);
+    }
+
+    pub fn content(&self) -> Ref<'_, Vec<u8>> {
+        if self.is_unread() {
+            // Whoever looks here had to ask for it before, so the file goes to Node.
+            let _ = Stop::gap("looking here into a large buffer of Node");
+        }
+        self.content.borrow()
+    }
+
+    pub fn replace(&self, content: Vec<u8>) {
+        self.length.set(content.len());
+        self.is_unread.set(false);
+        *self.content.borrow_mut() = content;
     }
 
     fn from(value: &Value, encoding: &Value) -> Flow<Vec<u8>> {
         if let Some(bytes) = value.as_host::<Self>() {
-            return Ok(bytes.0.clone());
+            return Ok(bytes.content().clone());
+        }
+        if let Some(memory) = value.as_host::<Memory>() {
+            return Ok(memory.0.clone());
         }
         match value {
             Value::Text(text) => decode(text, encoding.as_text().map_or("utf8", |encoding| encoding)),
@@ -85,7 +166,8 @@ impl Bytes {
             _ => return Err(missing()),
         };
         let at = builtins::index(at).unwrap_or(0);
-        let Some(bytes) = self.0.get(at..at + bits / 8) else {
+        let content = self.content();
+        let Some(bytes) = content.get(at..at + bits / 8) else {
             return Err(Stop::named("RangeError", format!("there are not {} bytes at {at}", bits / 8)));
         };
         let push = |number: i64, byte: &u8| number << 8 | i64::from(*byte);
@@ -98,7 +180,7 @@ impl Bytes {
 
 impl Bytes {
     pub fn numbers(&self) -> Vec<Value> {
-        self.0.iter().map(|byte| f64::from(*byte).into()).collect()
+        self.content().iter().map(|byte| f64::from(*byte).into()).collect()
     }
 }
 
@@ -132,10 +214,13 @@ impl Host for Bytes {
 
     fn get(&self, name: &str) -> Option<Value> {
         if matches!(name, "length" | "byteLength") {
-            return Some(self.0.len().into());
+            return Some(self.length.get().into());
+        }
+        if name == "buffer" {
+            return Some(Value::Host(Rc::new(Memory(self.content().clone()))));
         }
         let at: usize = name.parse().ok()?;
-        Some(self.0.get(at).map_or(Value::Undefined, |byte| f64::from(*byte).into()))
+        Some(self.content().get(at).map_or(Value::Undefined, |byte| f64::from(*byte).into()))
     }
 
     fn call(self: Rc<Self>, world: Rc<World>, method: Name, arguments: Vec<Value>) -> Local<Flow<Value>> {
@@ -170,15 +255,21 @@ impl Host for Bytes {
         }
         let first = argument(&arguments, 0);
         let outcome = match &*method {
-            "toString" => encode(&self.0, first.as_text().map_or("utf8", |encoding| encoding)).map(Value::from),
-            "equals" => Ok(first.as_host::<Self>().is_some_and(|other| other.0 == self.0).into()),
+            "toString" => encode(&self.content(), first.as_text().map_or("utf8", |encoding| encoding)).map(Value::from),
+            "equals" => Ok(first.as_host::<Self>().is_some_and(|other| *other.content() == *self.content()).into()),
+            "includes" if arguments.len() > 1 => Err(Stop::gap("includes() of a buffer with a second argument")),
             "includes" => Self::from(&first, &Value::Undefined)
-                .map(|part| (part.is_empty() || self.0.windows(part.len()).any(|here| here == part)).into()),
+                .map(|part| (part.is_empty() || self.content().windows(part.len()).any(|here| here == part)).into()),
             "slice" | "subarray" => {
-                let length = self.0.len();
+                // Its parts share their bytes with it, so Node makes those of one that it may write into.
+                let origin = self.origin.borrow().clone();
+                if let Some(origin) = origin {
+                    return Box::pin(async move { origin.invoke(&world, &method, Some(&method), &arguments, false).await });
+                }
+                let length = self.content().len();
                 let from = builtins::position(&first, length, 0);
                 let to = builtins::position(&argument(&arguments, 1), length, length);
-                Ok(Self::value(self.0.get(from..to).unwrap_or_default().to_vec()))
+                Ok(Self::value(self.content().get(from..to).unwrap_or_default().to_vec()))
             }
             name if let Some(number) = name.strip_prefix("read") => self.number(number, &first, &argument(&arguments, 1)),
             _ => Err(Stop::gap(format_args!("{method}() of a buffer"))),
@@ -186,12 +277,17 @@ impl Host for Bytes {
         Box::pin(std::future::ready(outcome))
     }
 
+    /// Its methods answer at once, also where Node is asked.
+    fn takes_time(&self, _: &str) -> bool {
+        false
+    }
+
     fn describe(&self) -> String {
-        String::from_utf8_lossy(&self.0).into_owned()
+        String::from_utf8_lossy(&self.content()).into_owned()
     }
 
     fn is_equal(&self, other: &Value) -> bool {
-        other.as_host::<Self>().is_some_and(|other| other.0 == self.0)
+        other.as_host::<Self>().is_some_and(|other| *other.content() == *self.content())
     }
 }
 
@@ -215,6 +311,16 @@ pub fn buffer() -> Vec<(&'static str, Value)> {
         (
             "byteLength",
             Value::pure("byteLength", |given| Ok(Bytes::from(&argument(given, 0), &argument(given, 1))?.len().into())),
+        ),
+        (
+            "compare",
+            Value::pure("compare", |given| {
+                let (one, other) = (argument(given, 0), argument(given, 1));
+                let (Some(one), Some(other)) = (one.as_host::<Bytes>(), other.as_host::<Bytes>()) else {
+                    return Err(Stop::gap("Buffer.compare() of something else"));
+                };
+                Ok(Value::Number(f64::from(one.content().cmp(&other.content()) as i8)))
+            }),
         ),
         (
             "concat",

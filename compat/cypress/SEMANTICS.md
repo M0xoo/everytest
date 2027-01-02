@@ -23,11 +23,28 @@ they saw, and `conformance/compare.mjs` compares that with EveryTest. "16" means
 - `have.attr`, `have.prop`, `have.css` and `have.data` change the subject to the value if only a name is given. `have.property` does
   always.
 - What a `should` callback returns is ignored, and commands in it are refused.
+- After `should('not.exist')` the subject is `null` at once. What is asserted behind it in the same chain fails with "never found it".
 
 ## Finding (`queries.cy.js`)
 
 - `contains` finds the deepest element with the text, but prefers a button, a link or a label around it. Of all fields only
   `input[type=submit]` is found by its value. Space is folded, case counts, `script` and `style` are left out.
+
+## By role, text and label (`getby.cy.js`)
+
+- `getByRole` came with 16.2, `getByText` and `getByLabelText` with 16.7. Before, they are no functions.
+- A role that HTML has an element for is found by that element only, unless `native: false`. The first role of the attribute that is
+  known counts; capital letters make it unknown. Every `header` is a `banner` and every `footer` a `contentinfo`, wherever it is.
+  `search`, `summary`, `label`, `legend`, `svg` and fields for dates and passwords have no role. A link with an empty `href` is none.
+- Hidden is what has `aria-hidden="true"`, `display: none` or `visibility: hidden`, itself or from above. `inert`, `opacity: 0` and a
+  closed `details` do not hide.
+- A name comes from `aria-labelledby`, `aria-label`, what the element has for it (`label`, `alt`, `legend`, `caption`), its content if the
+  role allows it, then `title`. A placeholder gives none, nor does `::before`. What is not `inline` has spaces around it, a `br` has not.
+- `getByText` looks at the text right in an element, not in its children, and below the `body` only. The text asked for is compared as it
+  is: two spaces in it are never found. Hidden elements are found too.
+- `getByLabelText` leaves out the text of fields and buttons inside a label. `aria-labelledby` puts labels aside; `aria-label` does not.
+  Several labels count together and each alone.
+- They look below the element before them, never at itself. With `includeShadowDom` what is in a shadow comes where its host is.
 
 ## Actions (`actions.cy.js`)
 
@@ -58,10 +75,38 @@ they saw, and `conformance/compare.mjs` compares that with EveryTest. "16" means
   behind it and to what follows those.
 - Such an element itself is enough for `find`, `parent`, `first`, `within`, `screenshot` and commands of the project. `click`, `type`, `clear`,
   `focus`, `blur`, `check`, `select`, `submit`, `trigger`, `scrollIntoView`, `selectFile` and `contains` fail on it, as does `scrollTo` before 16.
+- `cy.focus` waits for nothing. A field, a list or a button that is `disabled` itself and has no `tabindex` fails at once. All else that can
+  be focused hears `focus` and `focusin` right away, also if it cannot have the focus, as it is hidden or in a disabled `fieldset`.
+  Cypress is slow to get there, though: once something it waited for holds, the next command mostly comes 40 ms later or more before 16,
+  and 20 to 30 ms later in 16. EveryTest gives the page 40 and 25 ms after `cy.wait('@alias')`, and before `cy.focus` fails on what is
+  `disabled`.
 - `cy.focus` on what has the focus already says `focus` and `focusin` again, with events of Cypress's own.
-- `{enter}` presses a button that has the focus before `keyup`, a space after it, each once.
+- `{enter}` presses a button that has the focus before `keyup`, a space after it, each once. This click does not bubble and cannot be
+  prevented: a listener on the document hears it only when it captures. Enter makes no click on a link, a checkbox or a radio.
+- `{enter}` sends the form around what has the focus, also around a link or a box: through its submit button, else with an `Event` of its own if
+  it has a single field. Only a text area and an editor keep it. A submit button that has the focus is pressed first, so its form is sent twice.
+- `click` is a `MouseEvent`, not a `PointerEvent`; only the click of a key is one. `click`, `dblclick` and `rightclick` refuse a `<select>`.
+- Enter in an editor asks with `insertParagraph` in `beforeinput`, and inserts the line as text.
 - A press on a `label` reaches its field as a second click with `detail` 0.
-- A field that is typed into says `change` when it is left within the same test. The next test knows nothing of it.
+- A field that is typed into says `change` when a command or a script takes the focus from it within the same test, also when `cy.focus`
+  gives it once more. It says none when it is removed, moved, hidden or disabled. The next test knows nothing of it.
+- `type` and `clear` press their element only if neither it nor what is under the pointer has the focus once it can be used. If the page
+  gives it the focus while they wait, or a field in the middle of the element has it, they send just the keys.
+- `contains` looks inside all of its subjects first, in the order of the page, and at the subjects themselves only if nothing is there. The
+  innermost element with the words counts, also with a selector. The nearest submit input, button, link or label around it is taken
+  instead if it is inside the subject and fits the selector.
+- `type` with `force` sends the keys to its element, whatever has the focus, and changes the text of a field that is disabled or read-only too.
+  An element that takes no keys itself is pressed, and then the command fails, also if there is a field in it.
+- A page that calls `focus()` on something visible that is disabled and has a `tabindex`, or is in a disabled `fieldset` or in what is
+  `inert`, takes the focus from what had it. The element hears `focus` and `focusin` each time, and nothing has the focus. React does
+  this to a button that its own press disables.
+- A page that calls `focus()` on its `body` changes nothing. If it gives the focus to a button while that is pressed, the button hears
+  `focus` and `focusin` twice.
+- `type` presses its element and sends the keys to what has the focus then. If the page prevents the `mousedown`, that is what had it before;
+  if nothing has it, the command fails.
+- `scrollTo` reckons its places from the content width of a box before 16, without padding and as if scroll bars took no room, and from
+  the `clientWidth` in 16; of a page from the smaller one of `html` and `body`. It scrolls to whole pixels.
+- What a press cannot focus, as something that its `mousedown` hid, hears `focus` and `focusin` all the same.
 - A press on something disabled still moves the focus, to what can have it around it. A button that its own press disables says
   `blur` and `focusout`, and the focus is on `body` then.
 - What is said about elements (`have.class`, `be.visible`, `contain` …, also with `not`) never holds for an empty list, with
@@ -94,6 +139,10 @@ they saw, and `conformance/compare.mjs` compares that with EveryTest. "16" means
   touches the page fails, naming both origins.
 - Pages are shown without `x-frame-options` and `content-security-policy`, and take themselves for the outermost window where they
   compare `top` or `window.parent` with their own, or read its `location`.
+- Without a `baseUrl` an address with no host is a file of the project (`files/`), from `fileServerFolder` and never from the page
+  before. A folder is its `index.html`, at an address that ends with `/`. A file that is missing or is no page is named as the test
+  named it. `cy.request` finds files only once a page is open, and before 16 it gets Cypress's own page instead. With the option
+  `qs` Cypress asks for an address that does not exist. EveryTest finds the file in both cases.
 - When the server sends the first visit of a test to another origin, the tests go on at that one, without `cy.origin`. The test begins
   again there, and so do the `before` hooks around it.
 - `cy.wait('@alias')` takes the first answer that was not waited for yet, and says which one never came: "the 2nd request".
@@ -111,3 +160,68 @@ they saw, and `conformance/compare.mjs` compares that with EveryTest. "16" means
 - `cy.visit` asks with `accept: text/html,*/*`; a link or a form asks as the browser does.
 - In `cy.origin` there is no `cy.intercept` and no second `cy.origin`, and `Cypress.require` needs `experimentalOriginDependencies`.
 - Names that mocha's context has cannot be aliases: `test`, `runnable`, `timeout`, `slow`, `skip`, `inspect`.
+
+## What plugins hear (`log.cy.js`)
+
+Nothing is made for the log unless somebody listens to `log:added` or `log:changed`.
+
+- Each command is an entry, without those with `{ log: false }` and without `as`, `each`, `fixture`, `spread` and `then`. A `then` that throws is one.
+- An assertion is an entry of its own, with what it is about between `**`. Of those that are tried again only the last try is told. It is a `child` behind a command and a `parent` in a callback of `then`.
+  Where Chai checks several things for one `should`, as in `have.property` with a value, only the first is told.
+- In `Cypress.log()` the name and the message that are not given are those of the command that runs. The entry ends with that command.
+- `click`, `dblclick` and `rightclick` with `multiple` are one entry for each element.
+- A stub and a spy are an entry with `instrument: 'agent'`, and each call is one. An intercept is `instrument: 'route'`.
+- Not told by EveryTest: requests of the page (`request` with `event: true`), `page load`, `new url` and `form sub`, and what is inside `session`.
+
+## What a reporter hears (`options/reporter.js`)
+
+A reporter is made for each file, with the runner and `{ reporterOptions }` alone. Those of the command line have their kinds: `yes=true` is no text.
+
+- The events are `start`, `suite`, `test`, `hook`, `hook end`, `pass`, `fail`, `pending`, `retry`, `test end`, `suite end`, `end`. The file itself is a suite without a title. A suite without tests is not told.
+- `pass` comes after the hooks of `afterEach`, `fail` and `retry` before them.
+- The last test of a suite with an `after` ends when that is over. When it fails, `fail` is told of `"after all" hook for "title"`, and there is no `pass`.
+- A test that is skipped is `pending` and then `test`, without an end. One that skips itself has both, and its hooks.
+- After a hook that fails, the tests that are left out are not told.
+- `before` and `after` run also in a suite whose tests are all skipped. A `before` that fails is the failure of the first test, also of one that is skipped or has no body. The hooks inside a `describe.skip` do not run.
+- `done` is called with 0 failures, however many there are, and the run goes on when it calls back.
+- A suite below the file has `file: null`. The file itself has its `type` only once the run has started. `isPending()` of a test is `true` or nothing.
+- `cypress-multi-reporters` with `mocha-junit-reporter` and `mochawesome` runs beside Mocha 12 too, though they call `Base` and `mocha/lib/stats-collector` as functions, which Mocha 12 alone does not allow.
+- In Cypress a reporter that asks for `mocha` gets 7.0.1 (Cypress 13) or 7.2.0 (15 and 16), whatever the project has. In EveryTest it gets the project's, so the version that mochawesome writes into its file differs.
+
+## Windows, and a window (`options/`)
+
+- On Windows `Cypress.spec.relative`, `projectRoot` and the folders are written with `\`, `absolute` and `relativeToCommonRoot` with `/`.
+  A page that is missing is named with `/` and without its drive.
+- `configFile` is what `--config-file` says, as it was typed.
+- With component tests `supportFile` is a whole path with `\`, and so is the file of a reporter's root suite, from the project on.
+- `--headed` and `--headless` together are an error. With `--headed`, `Cypress.browser` says `isHeaded`.
+
+## Tests of components (`components/`)
+
+Seen with React 18 and with Vue 3, each with Vite and with webpack 5, in 13.17, 15.21 and 16.7. React 17 and Create React App are in 13.17 alone, as Cypress 14 took both out.
+
+- The test file and the component share one window. All tests of a file share one page: what a test leaves in `window` or in the body is there in the next one. `localStorage`, `sessionStorage`, cookies and the size of the page begin anew.
+- The page is 500 by 500 pixels, unless the config says otherwise. It is `/__cypress/iframes/index.html?specPath=…`, made from `indexHtmlFile`. `baseUrl` is the server of the bundler, and its files are below `/__cypress/src/`.
+- `window` has `cy`, `Cypress`, `expect`, `assert`, `chai` and Mocha's functions, but neither `$` nor `_`.
+- A component goes away at the end of its test, behind the `afterEach` hooks, also in the last test. A second `mount` takes the first component away, `rerender` keeps its state.
+- `mount` waits for its turn in the queue. In the log it is `mount` with `<Name ... />`, or `<Unknown ... />` without a name, in Vue `<unknown ... />`.
+- React: `mount` gives `component` and `rerender`. Vue: `wrapper` and `component`. Transitions are stubs there.
+- Cypress 13 still has what version 11 took out, and each of these fails the test with its own words: `unmount`, also the one that `mount` gives, `mountHook`, Vue's `mountCallback`, the options `style`, `styles`, `stylesheet`, `stylesheets`, `cssFile` and `cssFiles`, React's option `alias`, and all that Vue's `mount` once gave besides `wrapper` and `component`.
+  Cypress 14 and later ignore these options. The `mount` that is installed with 13 takes the words from `Cypress.utils.throwErrByPath`.
+- `makeMountFn` takes a `render` and a `reactDom` as its last argument and fails without them. It calls `render` with the component, the root and that `reactDom`, and neither `cleanup` nor `unmount`: what it put there stays. `createMount` cannot be given them and fails each time.
+- Without `[data-cy-root]` in the page `mount` fails. A root that a test has removed is missing in the tests behind it too.
+- An error while React renders fails the test as one of the application. One in the `setup` of a Vue component comes out of `mount` as it is.
+- React 17 throws an error of a first render a second time, out of `mount`. Cypress puts that on the next `afterEach` hook and skips the rest of the file. EveryTest fails the same test and runs the others.
+- With React 17 Cypress waits without an end before the test behind one that removed `[data-cy-root]`. EveryTest goes on.
+- `cy.visit`, `cy.origin` and `cy.session` fail with "cy.visit from a component spec is not allowed".
+- `cy.reload` loads the test file again, which begins anew, without an end. EveryTest stops the test instead.
+- `testIsolation` cannot be set for a test: that test fails, and no test behind it runs.
+- Files that `e2e.specPattern` names are left out.
+- A file that cannot be read or that throws is one failed test, "An uncaught error was detected outside of a test". The files behind it run.
+- Cypress 16 takes only Vite 8.
+- With webpack the page has neither `process` nor `global`, with Vite it has both. Of the config's `devServer` Cypress keeps `static`, `headers` and `proxy`; without `static` the folder `public` is there.
+- A file that webpack cannot put together fails when it is loaded, with webpack's own words: "Cannot find module", "Module build failed".
+- `cypress/react` and its like, and the config as a function, are the same with both.
+- A `devServer` function gets `specs`, `cypressConfig`, `devServerEvents` and `config`, and gives back `port`. Cypress asks that server for `devServerPublicPathRoute` + `/index.html`. The page hands `Cypress.onSpecWindow` what loads the support file and the test file, and they are loaded one after the other. `Cypress.config('supportFile')` is a whole path there.
+- Cypress 13 does not reach such a server when it listens on `::1` alone, and waits without an end.
+- Around each test come `test:before:run`, `test:before:run:async`, the test with its hooks, `test:before:after:run:async` and `test:after:run`. Cypress waits for what a listener of the two `async` ones gives back. The last two know how the test ended. Cypress's own `mount` takes its component away in `test:before:after:run:async`.

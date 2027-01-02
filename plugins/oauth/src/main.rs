@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use base64::{Engine, prelude::BASE64_URL_SAFE_NO_PAD};
 use everytest_plugin_sdk::{
-    Action, Events, Json, Plugin, PluginError, Result,
+    Action, ActionKind, Events, Json, Plugin, PluginError, Result, Setting,
     connection::Target,
     from_json, serve,
     sign_in::{BEGIN, Begin, FINISH, Finish, KIND, Page, Person},
@@ -21,6 +21,19 @@ const PATIENCE: Duration = Duration::from_secs(15);
 struct OAuth {
     http: reqwest::Client,
 }
+
+const OPTIONS: &[(&str, &str)] = &[
+    ("service", "github, gitlab, google or microsoft; without it, the addresses are needed"),
+    ("client-id", "What the service calls this server"),
+    ("client-secret", "The secret that the service gave out"),
+    ("authorize-url", "Where people agree"),
+    ("token-url", "Where a code is changed for a token"),
+    ("person-url", "What tells who has the token"),
+    ("scope", "What the service is asked for"),
+    ("id", "The field with what never changes about a person, `sub` if not given"),
+    ("name", "The field with their name, `name` if not given"),
+    ("since", "The field with the day on which they came to the service, if there is one"),
+];
 
 /// What `server.yml` says, on top of what is known about the `service`.
 #[derive(Deserialize)]
@@ -109,7 +122,7 @@ fn read(options: Map<String, Value>) -> Result<Service> {
     let service: Service = serde_json::from_value(all.into()).map_err(|error| PluginError::invalid(format!("oauth: {error}")))?;
     for url in [&service.authorize_url, &service.token_url, &service.person_url] {
         let is_here = matches!(url.host_str(), Some("localhost" | "127.0.0.1" | "[::1]"));
-        if url.scheme() != "https" && !is_here {
+        if url.scheme() != "https" && !(url.scheme() == "http" && is_here) {
             return Err(PluginError::invalid(format!("oauth: {url} has to begin with https://")));
         }
     }
@@ -211,7 +224,15 @@ impl Plugin for OAuth {
     }
 
     fn actions(&self) -> Vec<Action> {
-        Vec::new()
+        let action =
+            |name: &str, description: &str| Action { name: name.into(), description: description.into(), kind: ActionKind::Read };
+        vec![action(BEGIN, "Where the browser has to go"), action(FINISH, "Who came back")]
+    }
+
+    fn options(&self) -> Option<Vec<Setting>> {
+        let settings =
+            OPTIONS.iter().map(|(name, description)| Setting { name: (*name).into(), description: (*description).into() });
+        Some(settings.collect())
     }
 
     fn kinds(&self) -> Vec<String> {
@@ -272,6 +293,8 @@ mod tests {
     #[test]
     fn refuses_what_would_send_a_secret_in_the_open() {
         let own = json!({ "service": "gitlab", "client-id": "a", "client-secret": "B", "token-url": "http://git.acme.com/t" });
+        assert!(read(options(own)).err().unwrap().message.contains("https://"));
+        let own = json!({ "service": "gitlab", "client-id": "a", "client-secret": "B", "token-url": "ftp://localhost/t" });
         assert!(read(options(own)).err().unwrap().message.contains("https://"));
         let odd = read(options(json!({ "service": "gitea", "client-id": "a", "client-secret": "B" })));
         assert!(odd.err().unwrap().message.contains("gitea"));

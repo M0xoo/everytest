@@ -23,6 +23,7 @@
 - (BOOL)loadAccessibility:(NSError **)error;
 - (NSArray *)activeApplications;
 - (NSDictionary *)defaultParameters;
+- (NSDictionary *)attributesForElement:(id)element attributes:(NSArray *)attributes error:(NSError **)error;
 @end
 
 @protocol Snapshot <NSObject>
@@ -112,21 +113,51 @@ static void ignore(id self, SEL name, id notification, id element, id payload) {
 
 - (NSDictionary *)see {
     id front = [self front];
-    if (!front) return @{};
+    NSDictionary *root = front ? [self describeAll:front] : nil;
+    return root ? @{ @"pid" : @([front processIdentifier]), @"root" : root } : @{};
+}
+
+/// The element with all that is in it, or nil if the system does not say.
+- (NSDictionary *)describeAll:(id)element {
+    BOOL isRefused = NO;
+    id<Snapshot> whole = [self ask:element depth:INT_MAX isRefused:&isRefused];
+    if (whole) return [self describe:whole];
+    // One part whose process has ended is enough for that. The home screen has one after a long press on the status bar.
+    id<Snapshot> top = isRefused ? [self ask:element depth:1 isRefused:&isRefused] : nil;
+    if (!top) return nil;
+    NSMutableDictionary *told = [[self describe:top] mutableCopy];
+    NSMutableArray *children = [NSMutableArray new];
+    for (id child in [self partsOf:element]) {
+        NSDictionary *part = [self describeAll:child];
+        if (part) [children addObject:part];
+    }
+    told[@"children"] = children;
+    return told;
+}
+
+- (NSArray *)partsOf:(id)element {
+    id children = *(__unsafe_unretained id *)dlsym(RTLD_DEFAULT, "XC_kAXXCAttributeChildren");
+    return [_accessibility attributesForElement:element attributes:@[ children ] error:nil][children];
+}
+
+/// An app that is just starting or busy does not answer; the next look may.
+- (id<Snapshot>)ask:(id)element depth:(int)depth isRefused:(BOOL *)isRefused {
+    NSMutableDictionary *parameters = [[_accessibility defaultParameters] mutableCopy];
+    parameters[@"maxDepth"] = @(depth);
     __block id<Snapshot> root;
     __block NSError *failed;
     dispatch_semaphore_t answered = dispatch_semaphore_create(0);
-    [_session fetchSnapshotForElement:front
+    [_session fetchSnapshotForElement:element
                            attributes:_attributes
-                           parameters:[_accessibility defaultParameters]
+                           parameters:parameters
                                 reply:^(id result, NSError *error) {
                                   root = [result rootElementSnapshot];
                                   failed = error;
                                   dispatch_semaphore_signal(answered);
                                 }];
-    // An app that is just starting or busy does not answer; the next look may.
-    if (dispatch_semaphore_wait(answered, dispatch_time(DISPATCH_TIME_NOW, 5 * NSEC_PER_SEC)) || failed || !root) return @{};
-    return @{ @"pid" : @([front processIdentifier]), @"root" : [self describe:root] };
+    if (dispatch_semaphore_wait(answered, dispatch_time(DISPATCH_TIME_NOW, 5 * NSEC_PER_SEC))) return nil;
+    *isRefused = failed != nil;
+    return failed ? nil : root;
 }
 
 - (void)update {

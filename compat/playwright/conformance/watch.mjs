@@ -153,6 +153,25 @@ try {
   await check('b.spec.ts');
   assert.equal(read(kept().at(-1)).filter(({ event }) => event === 'screen').length, byNode ? 0 : 1);
   rmSync(at('b.spec.ts'));
+  // Whether a result is right is another matter than what it is.
+  writeFileSync(at('c.spec.ts'), `import { test, expect } from '@playwright/test';
+    test('fails as it should', () => { test.fail(); expect(1).toBe(2); });
+    test('passes though it should not', () => { test.fail(); });
+    test('passes at last', ({}, info) => expect(info.retry).toBe(1));
+    test('is left out', () => { test.skip(); });`);
+  const told = events(await check('c.spec.ts', '--watch', '--retries=1', '-j1'));
+  const named = new Map(told.find(({ event }) => event === 'found').tests.map(({ id, titles }) => [id, titles.at(-1)]));
+  const results = told.filter(({ event }) => event === 'ended');
+  assert.deepEqual(results.map(({ test, status, is_failure, errors }) => [named.get(test), status, is_failure, errors.length]), [
+    ['fails as it should', 'failed', false, 1],
+    ['passes though it should not', 'passed', true, 1],
+    ['passes at last', 'failed', true, 1],
+    ['is left out', 'skipped', false, 0],
+    // Second tries come after all others.
+    ['passes though it should not', 'passed', true, 1],
+    ['passes at last', 'passed', false, 0],
+  ]);
+  rmSync(at('c.spec.ts'));
   for (const name of kept().slice(2)) rmSync(join(runs, name), { recursive: true });
   await check('--record', 'false');
   assert.equal(kept().length, 2);

@@ -26,6 +26,8 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 PORTS = {"Appium": 4723, "EveryTest": 4733}
+# How conftest.py says that a test never came to its command.
+UNPREPARED = "the preparation failed"
 
 
 SWALLOWING = 4743
@@ -161,21 +163,21 @@ def parts(key, appium, everytest):
 APART = {"touched from ": 2, "the list begins with Item ": 3}
 
 
-def is_same_line(one, other):
-    apart = next((most for start, most in APART.items() if one.startswith(start) and other.startswith(start)), 0)
+def is_same_line(one, other, apart=APART):
+    apart = next((most for start, most in apart.items() if one.startswith(start) and other.startswith(start)), 0)
     number = r"-?\d+"
     return re.sub(number, "", one) == re.sub(number, "", other) and all(
         abs(int(mine) - int(yours)) <= apart for mine, yours in zip(re.findall(number, one), re.findall(number, other))
     )
 
 
-def is_same(one, other):
+def is_same(one, other, apart=APART):
     """Whether two states are the same, with what was logged on the way."""
     if not (one and other):
         return one == other
     logs = one["log"], other["log"]
     same_rest = {**one, "log": []} == {**other, "log": []}
-    return same_rest and len(logs[0]) == len(logs[1]) and all(map(is_same_line, *logs))
+    return same_rest and len(logs[0]) == len(logs[1]) and all(is_same_line(*lines, apart) for lines in zip(*logs))
 
 
 def is_nothing(said, time):
@@ -183,13 +185,37 @@ def is_nothing(said, time):
     return said.get(time) == said.get(f"before the {time}")
 
 
+def ways(test, rounds):
+    """What each tool did in all rounds: for each moment the different states, and how often there was each."""
+    found = {}
+    for name in PORTS:
+        for key in dict.fromkeys(key for tests in rounds for key in tests[name][test]["said"]):
+            states = found.setdefault(key, {}).setdefault(name, [])
+            for tests in rounds:
+                state = tests[name][test]["said"].get(key)
+                known = next((known for known in states if is_same(known[0], state)), None)
+                if known:
+                    known[1] += 1
+                else:
+                    states.append([state, 1])
+    return found
+
+
 def varies(test, rounds):
-    """Whether Appium alone does not do the same in each round, and EveryTest does one of the things that it does."""
-    keys = set().union(*(tests[name][test]["said"] for tests in rounds for name in tests))
-    done = {name: {key: [tests[name][test]["said"].get(key) for tests in rounds] for key in keys} for name in PORTS}
-    is_one_of = lambda state, states: any(is_same(state, other) for other in states)
-    parts = [key for key in keys if not all(is_same(done["Appium"][key][0], state) for state in done["Appium"][key])]
-    return bool(parts) and all(is_one_of(state, done["Appium"][key]) for key in keys for state in done["EveryTest"][key])
+    """Whether Appium alone does not do the same in each round, and EveryTest always does one and the same of the things that it does."""
+    found = ways(test, rounds).values()
+    is_steady = all(len(did.get("EveryTest", [])) == 1 for did in found)
+    is_one_of = lambda did: any(is_same(did["EveryTest"][0][0], state) for state, _ in did.get("Appium", []))
+    return is_steady and any(len(did.get("Appium", [])) > 1 for did in found) and all(map(is_one_of, found))
+
+
+def all_ways(test, rounds):
+    """The moments at which not everything was the same, for people to read."""
+    parting = {key: did for key, did in ways(test, rounds).items() if len(did) < 2 or max(map(len, did.values())) > 1 or not is_same(did["Appium"][0][0], did["EveryTest"][0][0])}
+    return "".join(
+        f"\n    {key}, {name}, {count} of {len(rounds)}: {json.dumps(state, ensure_ascii=False)[:1200]}"
+        for key, did in parting.items() for name, states in did.items() for state, count in states
+    )
 
 
 def without_leftovers(one, other):
@@ -243,12 +269,38 @@ def board(good):
     print(f"Only on iPhones, not looked at here: {tell(call for call in used if call not in android)}")
 
 
+# What EveryTest does in another way, and why. It is never counted as proven.
+OWN_WAY = {
+    "test_effect[scrollGesture]": "with Appium the list rolls on by chance when the finger lifts, with EveryTest it stays where the finger left it",
+}
+# Of a finger that stops at once, as Appium's does, Android guesses that it goes on for up to 8 ms, which is 12 pixels at 1500 a second.
+GUESSED = {"touched from ": 12}
+
+
+def is_caught(test, rounds, swallowed):
+    """Whether an EveryTest that says it did it and does nothing leaves something else behind."""
+    did, nothing = rounds[0]["EveryTest"][test]["said"], swallowed.get(test, {}).get("said", {})
+    return all(nothing.get(time) and not is_same(nothing[time], did.get(time)) for time in ("first", "second"))
+
+
+def is_own_way(test, rounds):
+    """Whether EveryTest does the same each time, and only the row at which the list rests is another one than with Appium."""
+    without_rows = lambda state: {**state, "log": [re.sub(r"(?<=begins with Item )\d+|, (long|short)$", "", line) for line in state["log"]]}
+    said = [tests[name][test]["said"] for tests in rounds for name in PORTS]
+    moments = [[one.get(time) for one in said] for time in ("first", "second")]
+    if test not in OWN_WAY or not all(all(states) for states in moments):
+        return False
+    is_steady = all(len(did.get("EveryTest", [])) == 1 for did in ways(test, rounds).values())
+    return is_steady and all(is_same(without_rows(states[0]), without_rows(state), GUESSED) for states in moments for state in states)
+
+
 def judge(tests, rounds, swallowed):
-    """Those with the same verdict but not the same effect, and those of which Appium itself has several."""
+    """Those with the same verdict but not the same effect, those of which Appium itself has several, and those with a way of their own."""
     of = lambda test: [found for found in rounds if all(test in found[name] for name in PORTS)]
     differing = {test: why for test in tests if (why := unproven(test, of(test), swallowed))}
-    unsteady = {test: why for test, why in differing.items() if varies(test, of(test))}
-    return {test: why for test, why in differing.items() if test not in unsteady}, unsteady
+    own = {test: OWN_WAY[test] for test in tests if is_own_way(test, of(test)) and is_caught(test, of(test), swallowed)}
+    unsteady = {test: why for test, why in differing.items() if test not in own and varies(test, of(test)) and is_caught(test, of(test), swallowed)}
+    return {test: why for test, why in differing.items() if test not in unsteady and test not in own}, unsteady, own
 
 
 def main():
@@ -269,11 +321,14 @@ def main():
         swallowed = run("EveryTest", options, folder, [tests for tests in options.tests if tests != WITHOUT_EFFECTS], swallows=True)
         # Whether that is Appium's own doing only shows when it does the same thing more often.
         passed = [test for test in rounds[0]["Appium"] if test.startswith(PROVEN_BY_EFFECT) and all(tests[name].get(test, {}).get("ends") == "passes" for tests in rounds for name in names)]
-        again = [rounds[0]["Appium"][test]["id"] for test in judge(passed, rounds, swallowed)[0]]
+        differing, _, own = judge(passed, rounds, swallowed)
+        again = [rounds[0]["Appium"][test]["id"] for test in {**differing, **own}]
         looks = [{name: run(name, options, folder, again) for name in order} for order in (names, names[::-1], names)] if again else []
+    everyone = {**{name: rounds + looks for name in names}, "EveryTest that does nothing": [{"EveryTest that does nothing": swallowed}]}
+    unprepared = {test: f"with {name}: {found['why']}" for name, runs in everyone.items() for tests in runs for test, found in tests[name].items() if UNPREPARED in found["why"]}
     different, stumbles = {}, {}
     for tests in rounds:
-        for test in sorted(set().union(*tests.values())):
+        for test in sorted(set().union(*tests.values()) - unprepared.keys()):
             both = {name: tests[name].get(test) for name in names}
             should = "fails" if test.startswith("test_fails_") else "passes"
             for name, found in both.items():
@@ -293,29 +348,36 @@ def main():
     others = [test for test in known if test not in changing]
     alone = [test for test in changing if LEAVES_ALONE in test]
     stumbles = {test: why for test, why in stumbles.items() if test not in different}
-    compared = [test for test in changing if test not in different and test not in stumbles]
-    same_verdict, unsteady = judge(compared, rounds + looks, swallowed)
+    compared = [test for test in changing if not any(test in bad for bad in (different, stumbles, unprepared))]
+    same_verdict, unsteady, own = judge(compared, rounds + looks, swallowed)
     for title, tests in [
+        ("Not decided, as it never came to the command", unprepared),
         ("Different", different),
         ("The same verdict only", same_verdict),
         ("Appium itself fails while the screen moves, and EveryTest does not", stumbles),
-        ("Appium itself does not do the same each time, and EveryTest does one of the things it does", unsteady),
+        ("Appium itself does not do the same each time, and EveryTest always does the same one of the things it does", unsteady),
+        ("EveryTest does it in its own way, which the guide tells", own),
     ]:
         if tests:
             print(f"\n{title}:\n" + "\n".join(f"  {test}: {why}" for test, why in tests.items()))
+            if looks and tests in (same_verdict, unsteady, own):
+                print("".join(f"\n  {test}, every time:{all_ways(test, [found for found in rounds + looks if all(test in found[name] for name in PORTS)])}" for test in tests))
     changing = [test for test in changing if test not in alone]
-    good = lambda tests: len([test for test in tests if not any(test in bad for bad in (different, same_verdict, stumbles, unsteady))])
+    good = lambda tests: len([test for test in tests if not any(test in bad for bad in (different, same_verdict, stumbles, unsteady, own, unprepared))])
     moving = [test for test in changing if test.startswith(MOVING)]
     changing = [test for test in changing if test not in moving]
     print(f"\nTouches while something is still moving, the same effect: {good(moving)} of {len(moving)}")
     print(f"Of the others, Appium itself fails {len(stumbles)}, and does {len(unsteady)} in more than one way")
     print(f"Commands that change something, proven by effect: {good(changing)} of {len(changing)}")
     print(f"Commands that change something, the same verdict only: {len([test for test in same_verdict if test in changing])}")
+    print(f"Commands that EveryTest does in its own way: {len(own)}")
     print(f"Commands that have to leave the app alone, and do with both: {good(alone)} of {len(alone)}")
-    print(f"Other tests, the same end and the same answers: {len([test for test in others if test not in different])} of {len(others)}")
+    print(f"Other tests, the same end and the same answers: {len([test for test in others if test not in different and test not in unprepared])} of {len(others)}")
+    if unprepared:
+        print(f"Not decided, as the preparation failed: {len(unprepared)}")
     if len(options.tests) > 1:
-        board({test: test not in different and test not in same_verdict for test in known})
-    return 1 if different or same_verdict else 0
+        board({test: not any(test in bad for bad in (different, same_verdict, own, unprepared)) for test in known})
+    return 1 if different or same_verdict or unprepared else 0
 
 
 if __name__ == "__main__":

@@ -1,7 +1,9 @@
 package everytest;
 
+import android.app.ActivityManager;
 import android.app.UiAutomation;
 import android.accessibilityservice.AccessibilityServiceInfo;
+import android.content.AttributionSource;
 import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.content.Context;
@@ -12,11 +14,14 @@ import android.graphics.Point;
 import android.graphics.Rect;
 import android.net.LocalServerSocket;
 import android.net.LocalSocket;
+import android.os.Binder;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.HandlerThread;
+import android.os.IBinder;
 import android.os.Looper;
+import android.os.Process;
 import android.os.SystemClock;
 import android.text.Spanned;
 import android.text.style.ClickableSpan;
@@ -140,6 +145,8 @@ public final class Device {
                 return copied();
             case "picture":
                 return picture(asked.optJSONArray("box"));
+            case "scan":
+                return scan(asked.getString("path"));
             default:
                 throw new IllegalArgumentException("unknown request");
         }
@@ -236,6 +243,7 @@ public final class Device {
     /** Whether an element is not where it was when it was told. What moves is somewhere else after two frames. */
     private boolean isMoved(JSONObject on) throws Exception {
         if (on == null) return false;
+        if (!on.isNull("since") && changes() != on.getLong("since")) return true;
         long wait = lookedAt + 34 - SystemClock.uptimeMillis();
         if (wait > 0) SystemClock.sleep(wait);
         AccessibilityNodeInfo node = known.get(on.getString("key"));
@@ -352,6 +360,37 @@ public final class Device {
         ByteArrayOutputStream bytes = new ByteArrayOutputStream();
         bitmap.compress(Bitmap.CompressFormat.PNG, 100, bytes);
         return Base64.encodeToString(bytes.toByteArray(), Base64.NO_WRAP);
+    }
+
+    /** Tells the gallery of a file, and returns once it knows it. This is what the shell's `content call` does. */
+    private static boolean scan(String path) throws Exception {
+        String shell = Process.myUid() == 0 ? "root" : "com.android.shell";
+        String gallery = "media";
+        String scans = "scan_file";
+        Object system = ActivityManager.class.getMethod("getService").invoke(null);
+        Class<?> manager = Class.forName("android.app.IActivityManager");
+        Binder token = new Binder();
+        Object holder =
+                manager.getMethod("getContentProviderExternal", String.class, int.class, IBinder.class, String.class)
+                        .invoke(system, gallery, 0, token, "everytest");
+        try {
+            Object provider = holder.getClass().getField("provider").get(holder);
+            Class<?> kind = Class.forName("android.content.IContentProvider");
+            Class<?> text = String.class;
+            if (Build.VERSION.SDK_INT >= 31) {
+                AttributionSource source = new AttributionSource.Builder(Process.myUid()).setPackageName(shell).build();
+                kind.getMethod("call", AttributionSource.class, text, text, text, Bundle.class)
+                        .invoke(provider, source, gallery, scans, path, null);
+            } else if (Build.VERSION.SDK_INT == 30) {
+                kind.getMethod("call", text, text, text, text, text, Bundle.class)
+                        .invoke(provider, shell, null, gallery, scans, path, null);
+            } else {
+                kind.getMethod("call", text, text, text, text, Bundle.class).invoke(provider, shell, gallery, scans, path, null);
+            }
+        } finally {
+            manager.getMethod("removeContentProviderExternal", String.class, IBinder.class).invoke(system, gallery, token);
+        }
+        return true;
     }
 
     // --- touching it ---

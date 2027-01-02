@@ -102,21 +102,24 @@ function* testsOf(report) {
   for (const file of report.suites ?? []) yield* visit(file, []);
 }
 
+/** How far the clocks of a report and a recording may be apart, in microseconds: a test may seem to end before what it waited for. */
+const APART = 20_000;
+
 /** The app's time in a test and that of the test's own waits, in milliseconds. */
 function timesOf({ at, total, waits }, { commands, events, parents }) {
   const end = at + total * 1000;
-  const inside = (list) => list.filter((one) => one.at >= at && one.at <= end);
+  const inside = (list, until = end) => list.filter((one) => one.at >= at && one.at <= until);
   const said = inside(commands);
   const frames = new Set(said.filter(({ method, frame }) => frame && /^Page\.(navigate|reload)/.test(method)).map(({ frame }) => frame));
   // Frames are told of from the outside in.
   for (const [frame, parent] of parents) if (frames.has(parent)) frames.add(frame);
-  const seen = inside(events);
+  const seen = inside(events, end + APART);
   const pids = new Set(seen.filter(({ frame }) => frames.has(frame)).map(({ pid }) => pid));
 
   const begins = said.filter(({ method, frame }) => frames.has(frame) && (/^Page\.(navigate|reload)/.test(method) || INPUT.test(method)));
   const scripts = said.filter(({ method, frame }) => frames.has(frame) && SCRIPT.test(method));
   const ofPage = seen.filter(({ kind, pid, url }) => pids.has(pid) && (OF_PAGE.has(kind) || (kind === 'EvaluateScript' && url)));
-  const closings = said.filter(({ method }) => CLOSING.test(method));
+  const closings = inside(commands, end + APART).filter(({ method }) => CLOSING.test(method));
   const parts = [];
   for (const event of seen) {
     const isChange = CHANGES.has(event.kind) || event.kind === 'loadEventEnd';

@@ -47,8 +47,16 @@ rotation and the keyboard, all read with `adb` and not through the server. The e
 and after the second time, and an EveryTest that says "done" and does nothing has to be caught. How fast a finger moves is not
 compared, only where it goes and whether it is held. Places may be two pixels apart, and a list that was flung three rows: with Appium
 alone the same gesture ended at row 4 in one run and at row 10 in another. What Appium itself does in several ways over several rounds is
-counted apart: a command whose effect differs runs three more times with each. The keyboard of an earlier test does not count where neither
-tool changed it.
+counted apart: a command whose effect differs runs three more times with each. It counts as Appium's own
+varying only if Appium did not do the same each time and EveryTest did, and that was one of the things Appium did. The keyboard of an
+earlier test does not count where neither tool changed it. Each tool opens one session before the tests: the first one puts Appium's own
+app in front for a moment.
+
+`mobile: scrollGesture` is the one command that EveryTest does in its own way, and it is not counted as proven. With both, the finger goes
+the same way and stands still before it lifts. But Appium's stops at once, and Android's lists then still see a speed left over from
+before, between 0 and 1770 pixels a second: the list rolls on by none to seven rows, by chance. With EveryTest the finger slows down first,
+and the list stays where the finger left it, each time. A finger that stops at once was tried: the list then rolled on by chance as well,
+and in 6 of 24 scrolls a little back. The comparison fails if anything else is different, or if EveryTest does not do the same each time.
 
 `mobile: type` and `mobile: performEditorAction` take the place of the phone's keyboard for a moment, with both tools. Appium's Shift and
 its text get to the app on two ways, so their order is not compared. And now and then Android loses the usual keyboard in the switch:

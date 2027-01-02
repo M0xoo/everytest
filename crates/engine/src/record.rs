@@ -5,7 +5,11 @@ use std::{
     fs::{self, File},
     io::{self, BufWriter, Write},
     path::{Component, Path, PathBuf},
-    sync::mpsc::{Receiver, RecvError, Sender, channel},
+    sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+        mpsc::{Receiver, RecvError, Sender, channel},
+    },
     thread,
 };
 
@@ -19,6 +23,8 @@ use crate::event::{Event, Run, Shown};
 const MOST: u64 = 256 << 20;
 /// What the pictures of one run may take. Those of tests that passed go first.
 const MOST_PICTURES: u64 = MOST / 2;
+/// What pictures may take in memory while the disk is slower than the run. More of them are left out.
+const MOST_WAITING: usize = 64 << 20;
 
 enum Note {
     Happened(Box<Event>),
@@ -27,33 +33,58 @@ enum Note {
 }
 
 /// A run that is being kept. A thread of its own writes it.
-pub struct Record(Sender<Note>);
+pub struct Record {
+    notes: Sender<Note>,
+    /// What the pictures take that are not written yet.
+    waiting: Arc<AtomicUsize>,
+}
 
 impl Record {
     /// Keeps a run of the project in `root`. What there is to say about the run may still be on its way. `begun` hears which
     /// folder it is in.
     pub fn begin(root: PathBuf, run: Receiver<Run>, begun: impl FnOnce(&Path) + Send + 'static) -> Self {
         let (notes, inbox) = channel();
+        let waiting = Arc::new(AtomicUsize::new(0));
+        let written = Arc::clone(&waiting);
         thread::spawn(move || {
             // Nobody is told when the disk is full, or the project cannot be written to: the tests matter more.
-            let _ = write(&root, &run, &inbox, begun);
+            let _ = write(&root, &run, &inbox, &written, begun);
         });
-        Self(notes)
+        Self { notes, waiting }
     }
 
     pub fn add(&self, event: Event) {
-        let _ = self.0.send(Note::Happened(Box::new(event)));
+        let size = size_in_memory(&event);
+        if size > 0 && self.waiting.load(Ordering::Relaxed) + size > MOST_WAITING {
+            return;
+        }
+        self.waiting.fetch_add(size, Ordering::Relaxed);
+        let _ = self.notes.send(Note::Happened(Box::new(event)));
     }
 
     /// Asks for what is still to be written, and answers when that is done.
     pub fn settle(&self) -> oneshot::Receiver<()> {
         let (told, settled) = oneshot::channel();
-        let _ = self.0.send(Note::Settle(told));
+        let _ = self.notes.send(Note::Settle(told));
         settled
     }
 }
 
-fn write(root: &Path, run: &Receiver<Run>, inbox: &Receiver<Note>, begun: impl FnOnce(&Path)) -> io::Result<()> {
+/// Of the picture in it. All else is small.
+fn size_in_memory(event: &Event) -> usize {
+    match event {
+        Event::Screen { shows: Shown::Picture(picture), .. } => picture.len(),
+        _ => 0,
+    }
+}
+
+fn write(
+    root: &Path,
+    run: &Receiver<Run>,
+    inbox: &Receiver<Note>,
+    waiting: &AtomicUsize,
+    begun: impl FnOnce(&Path),
+) -> io::Result<()> {
     let run = run.recv().map_err(io::Error::other)?;
     let runs = root.join(RUNS);
     let folder = runs.join(format!("{:013}-{}", run.started, run.id));
@@ -80,7 +111,7 @@ fn write(root: &Path, run: &Receiver<Run>, inbox: &Receiver<Note>, begun: impl F
     };
     writer.write(&Event::Run(run))?;
     begun(&writer.folder);
-    writer.listen(inbox)
+    writer.listen(inbox, waiting)
 }
 
 struct Writer {
@@ -102,7 +133,7 @@ struct Writer {
 }
 
 impl Writer {
-    fn listen(&mut self, inbox: &Receiver<Note>) -> io::Result<()> {
+    fn listen(&mut self, inbox: &Receiver<Note>, waiting: &AtomicUsize) -> io::Result<()> {
         loop {
             let note = match inbox.try_recv() {
                 Ok(note) => note,
@@ -116,7 +147,11 @@ impl Writer {
                 }
             };
             match note {
-                Note::Happened(event) => self.take_in(*event)?,
+                Note::Happened(event) => {
+                    let size = size_in_memory(&event);
+                    self.take_in(*event)?;
+                    waiting.fetch_sub(size, Ordering::Relaxed);
+                }
                 Note::Settle(told) => {
                     self.events.flush()?;
                     if self.is_empty {
@@ -300,6 +335,28 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn leaves_out_pictures_that_a_slow_disk_cannot_take() {
+        let root = project("slow");
+        let (told, asked) = channel();
+        let record = Record::begin(root.clone(), asked, |_| {});
+        let picture = "A".repeat(MOST_WAITING / 2);
+        let screen = format!(r#"{{"event":"screen","test":"t","at":1,"shows":{{"picture":"{picture}"}}}}"#);
+        record.add(event(BEGAN));
+        (0..3).for_each(|_| record.add(event(&screen)));
+        record.add(event(BEGAN));
+        // Nothing is written before this.
+        told.send(Run { id: "ab".into(), started: 7, root: root.clone(), ..Run::default() }).unwrap();
+        let _ = record.settle().await;
+        record.add(event(&screen));
+        let _ = record.settle().await;
+        let folder = root.join(RUNS).join("0000000000007-ab");
+        let events = fs::read_to_string(folder.join(EVENTS)).unwrap();
+        assert_eq!(events.matches(r#""event":"began""#).count(), 2);
+        assert_eq!(events.matches(r#""event":"screen""#).count(), 3);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[tokio::test]
     async fn is_locked_while_it_goes_on() {
         let root = project("lock");
         let (record, folder) = record(&root, &[BEGAN]).await;
@@ -338,7 +395,8 @@ mod tests {
         waiting.lock_shared().unwrap();
         make_room(&runs, 20).unwrap();
         assert_eq!(left(), [true; 4]);
-        drop(waiting);
+        // Closing it is not enough while another test starts a program, which has the file too for a moment.
+        waiting.unlock().unwrap();
         make_room(&runs, 20).unwrap();
         assert_eq!(left(), [false, true, true, true]);
         make_room(&runs, 5).unwrap();

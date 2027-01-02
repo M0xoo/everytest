@@ -1,11 +1,16 @@
 //! Reaches a machine with the `ssh` of this computer, and so with its keys, its config and the machines it knows.
+//! For a server it is also what has the machines, if it gets several: see [`machines`].
+
+mod machines;
 
 use std::{process::Stdio, sync::Mutex as Held};
 
 use everytest_plugin_sdk::{
-    Action, Events, Json, Plugin, PluginError, Result,
+    Action, Events, Json, Plugin, PluginError, Result, Setting,
     connection::{DATA, Data, ENDED, Ended, KIND, SAID, START, Said, Start, Target, WRITE},
-    from_json, serve, to_json,
+    from_json,
+    machines::{KIND as MACHINES, LIST, OFFER, START as START_MACHINE, STOP, Stopped},
+    serve, to_json,
 };
 use serde_json::value::RawValue;
 use tokio::{
@@ -30,10 +35,22 @@ const FAILED: i32 = 255;
 /// How much of what `ssh` says is looked at.
 const SAID_LINES: usize = 50;
 
-struct Ssh;
+#[derive(Default)]
+struct Ssh {
+    places: machines::Places,
+}
+
+enum Session {
+    /// The way to one machine.
+    Way(Machine),
+    /// All that a server has.
+    Hosts(Vec<String>),
+}
 
 struct Machine {
     host: String,
+    /// What a server calls it, if it is one of its machines.
+    name: Option<String>,
     events: Events,
     input: Mutex<Option<ChildStdin>>,
     /// Ends the program when it is dropped.
@@ -41,7 +58,7 @@ struct Machine {
 }
 
 impl Plugin for Ssh {
-    type Session = Machine;
+    type Session = Session;
 
     fn name(&self) -> &str {
         "ssh"
@@ -56,19 +73,49 @@ impl Plugin for Ssh {
     }
 
     fn kinds(&self) -> Vec<String> {
-        vec![KIND.to_owned()]
+        vec![KIND.to_owned(), MACHINES.to_owned()]
     }
 
-    async fn open(&self, config: Option<&RawValue>, events: Events) -> Result<Machine> {
+    fn options(&self) -> Option<Vec<Setting>> {
+        let setting = |name: &str, description: &str| Setting { name: name.to_owned(), description: description.to_owned() };
+        Some(vec![
+            setting("host", "The machine, as `ssh` takes it"),
+            setting("hosts", "For a server: the machines that its runs get, each as `ssh` takes it"),
+            setting("machine", "The machine to connect to, which the server fills in"),
+        ])
+    }
+
+    async fn open(&self, config: Option<&RawValue>, events: Events) -> Result<Session> {
         let Target { options, .. } = from_json(config)?;
-        let host = options.get("host").and_then(|host| host.as_str()).unwrap_or_default();
+        let text = |name: &str| options.get(name).and_then(|text| text.as_str());
+        let way = |host, name| Session::Way(Machine { host, name, events, input: Mutex::default(), running: Held::default() });
+        if let Some(hosts) = machines::hosts(&options)? {
+            let Some(name) = text("machine") else { return Ok(Session::Hosts(hosts)) };
+            return Ok(way(self.places.find(&hosts, name).await?, Some(name.to_owned())));
+        }
+        let host = text("host").unwrap_or_default();
         if host.is_empty() {
             return Err(PluginError::invalid("ssh needs a `host`, such as build-box or me@build-box:2222"));
         }
-        Ok(Machine { host: host.to_owned(), events, input: Mutex::default(), running: Held::default() })
+        Ok(way(host.to_owned(), None))
     }
 
-    async fn call(&self, machine: &Machine, action: &str, params: Option<&RawValue>) -> Result<Json> {
+    async fn call(&self, session: &Session, action: &str, params: Option<&RawValue>) -> Result<Json> {
+        let machine = match session {
+            Session::Way(machine) => machine,
+            Session::Hosts(hosts) => {
+                return match action {
+                    OFFER => to_json(&self.places.offer(hosts).await),
+                    START_MACHINE => to_json(&self.places.start(hosts, from_json(params)?).await?),
+                    STOP => {
+                        self.places.stop(hosts, from_json(params)?).await?;
+                        to_json(&Stopped::default())
+                    }
+                    LIST => to_json(&self.places.list(hosts, &from_json(params)?).await),
+                    _ => Err(PluginError::unsupported(action)),
+                };
+            }
+        };
         match action {
             START => machine.start(&from_json::<Start>(params)?.command).await?,
             WRITE => {
@@ -82,25 +129,19 @@ impl Plugin for Ssh {
         to_json(&())
     }
 
-    async fn close(&self, machine: &Machine) -> Result<()> {
-        machine.running.lock().unwrap().take();
+    async fn close(&self, session: &Session) -> Result<()> {
+        if let Session::Way(machine) = session {
+            machine.running.lock().unwrap().take();
+        }
         Ok(())
     }
 }
 
 impl Machine {
     async fn start(&self, command: &str) -> Result<()> {
-        let destination = destination(&self.host);
-        let mut process = Command::new("ssh")
-            .arg("-T")
-            .args(OPTIONS.iter().flat_map(|option| ["-o", option]))
-            .args(["--", &destination, command])
-            // `ssh` asks nothing itself, but the one it starts for a jump host would, where nobody sees it.
-            .envs([("SSH_ASKPASS_REQUIRE", "force"), ("SSH_ASKPASS", "false")])
+        let entering = self.name.as_ref().map(|name| machines::entering(name, command)).transpose()?;
+        let mut process = ssh(&self.host, entering.as_deref().unwrap_or(command))
             .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .kill_on_drop(true)
             .spawn()
             .map_err(|error| PluginError::internal(format!("cannot run `ssh`: {error}")))?;
         *self.input.lock().await = process.stdin.take();
@@ -115,6 +156,25 @@ impl Machine {
         });
         Ok(())
     }
+}
+
+/// The `ssh` that runs `command` on `host`.
+fn ssh(host: &str, command: &str) -> Command {
+    let mut ssh = Command::new("ssh");
+    ssh.arg("-T")
+        .args(OPTIONS.iter().flat_map(|option| ["-o", option]))
+        .args(["--", &destination(host), command])
+        // `ssh` asks nothing itself, but the one it starts for a jump host would, where nobody sees it.
+        .envs([("SSH_ASKPASS_REQUIRE", "force"), ("SSH_ASKPASS", "false")])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true);
+    ssh
+}
+
+/// One word for any shell.
+fn quoted(word: &str) -> String {
+    format!("'{}'", word.replace('\'', r"'\''"))
 }
 
 /// Passes on what the program does until it ends.
@@ -175,6 +235,8 @@ fn explain(host: &str, said: &[String]) -> String {
             "{who} answers, but lets none of your SSH keys in, and EveryTest asks for no passwords. If your key has a passphrase, \
              unlock it first with `ssh-add`. `{command}` has to work without a question ({denied})"
         )
+    } else if let Some(gone) = find("Could not resolve hostname").or_else(|| find("timed out")) {
+        format!("{gone}. Is it on, and does this computer reach its network (a VPN, for example)?")
     } else {
         said.iter().rfind(|line| !line.contains("UNKNOWN port")).unwrap_or(last).clone()
     }
@@ -182,7 +244,7 @@ fn explain(host: &str, said: &[String]) -> String {
 
 #[tokio::main]
 async fn main() -> std::io::Result<()> {
-    serve(Ssh).await
+    serve(Ssh::default()).await
 }
 
 #[cfg(test)]
@@ -203,7 +265,13 @@ mod tests {
         assert!(explained("box", &[denied]).contains("`ssh-add`"));
         let closed = "Connection closed by UNKNOWN port 65535";
         assert!(explained("box", &[denied, closed]).starts_with("the jump host on the way to box answers"));
-        assert!(explained("box", &["ssh: Could not resolve hostname way", closed]).ends_with("hostname way"));
+        let unknown = "ssh: Could not resolve hostname way";
+        assert!(explained("box", &[unknown, closed]).starts_with("ssh: Could not resolve hostname way. Is it on"));
+        assert!(explained("box", &["ssh: connect to host box port 22: Operation timed out"]).contains("a VPN, for example"));
+        assert_eq!(
+            explained("box", &["kex_exchange_identification: read: reset", closed]),
+            "kex_exchange_identification: read: reset"
+        );
         assert_eq!(explained("box", &[closed]), closed);
     }
 }

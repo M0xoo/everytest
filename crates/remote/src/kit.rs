@@ -1,5 +1,17 @@
 //! For those who write a plugin: an example to start from, and what it has to be able to do.
 
+mod agent;
+mod browser;
+mod ci;
+mod fixture;
+mod format;
+mod machines;
+mod report;
+mod secrets;
+mod sign_in;
+mod storage;
+mod studio;
+
 use std::{
     env, fs,
     path::{Path, PathBuf},
@@ -9,9 +21,12 @@ use std::{
 
 use everytest_engine::{Error, Options, Output, Result, cache};
 use everytest_protocol::{
-    ErrorCode, Method,
-    connection::{KIND, Target},
+    ErrorCode, Hello, Manifest, Method, PROTOCOL_VERSION, SessionId,
+    connection::{ENDED, Ended, KIND, SAID, START, Said, Start, Target},
+    from_json,
+    machines::{KIND as MACHINES, OFFER},
 };
+use serde::Serialize;
 use serde_json::{Map, Value, json};
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
@@ -26,7 +41,6 @@ use crate::{
     plugin::{Plugin, locate},
     stream::Way,
 };
-const EXAMPLE: &str = include_str!("connection.mjs");
 
 /// How long anything small may take.
 const SOON: Duration = Duration::from_secs(10);
@@ -34,21 +48,150 @@ const SOON: Duration = Duration::from_secs(10);
 const LINES: usize = 30;
 const BREAKS: [usize; 3] = [3, 10, 20];
 
+/// All that somebody can write a plugin for.
+const KINDS: [&str; 12] = [
+    fixture::KIND,
+    format::KIND,
+    report::KIND,
+    secrets::KIND,
+    KIND,
+    storage::KIND,
+    storage::FILES,
+    sign_in::KIND,
+    ci::KIND,
+    studio::KIND,
+    agent::KIND,
+    MACHINES,
+];
+
 /// Writes a plugin that works, for someone to change.
 pub fn create(kind: &str, file: &Path) -> Result<()> {
-    if kind != KIND {
-        return Err(Error::Setup(format!("there is no example of \"{kind}\" yet, only of \"{KIND}\"")));
-    }
+    let example = match kind {
+        KIND => include_str!("connection.mjs"),
+        report::KIND => include_str!("report.mjs"),
+        fixture::KIND => include_str!("fixture.mjs"),
+        secrets::KIND => include_str!("secrets.mjs"),
+        format::KIND => include_str!("format.mjs"),
+        storage::KIND => include_str!("storage.mjs"),
+        storage::FILES => include_str!("files.mjs"),
+        sign_in::KIND => include_str!("sign_in.mjs"),
+        ci::KIND => include_str!("ci.mjs"),
+        studio::KIND => include_str!("studio.mjs"),
+        agent::KIND => include_str!("agent.mjs"),
+        MACHINES => include_str!("machines.mjs"),
+        _ => {
+            return Err(Error::Setup(format!("there is no example of \"{kind}\", only of {}", KINDS.join(", "))));
+        }
+    };
     let file = if file.extension().is_some() { file.to_owned() } else { file.with_extension("mjs") };
+    if file.extension().is_none_or(|extension| extension != "mjs" && extension != "js") {
+        return Err(Error::Setup(format!("the example is in JavaScript, so {} has to end in .mjs", file.display())));
+    }
     if file.exists() {
         return Err(Error::Setup(format!("{} is there already", file.display())));
     }
     let name = file.file_stem().unwrap_or_default().to_string_lossy().into_owned();
     let written =
-        file.parent().map_or(Ok(()), fs::create_dir_all).and_then(|()| fs::write(&file, EXAMPLE.replace("NAME", &name)));
+        file.parent().map_or(Ok(()), fs::create_dir_all).and_then(|()| fs::write(&file, example.replace("NAME", &name)));
     written.map_err(|source| Error::Io { context: format!("cannot write {}", file.display()), source })?;
     let shown = if file.is_absolute() || file.starts_with(".") { file.clone() } else { Path::new(".").join(&file) };
-    let shown = shown.display();
+    // With `/` on Windows too: in the config, `\t` would be a tab.
+    let shown = shown.display().to_string().replace(std::path::MAIN_SEPARATOR, "/");
+    if kind == fixture::KIND {
+        println!(
+            "  {shown} lets tests write and read the files of a folder. Change `actions` in it, and see whether it still works:\n"
+        );
+        println!("    everytest plugin check {shown}\n\n  Then name it in the config:\n");
+        println!("    plugins: {{ {name}: '{shown}' }},\n\n  A test has it as a fixture then:\n");
+        println!("    test('writes', async ({{ {name} }}) => {{");
+        println!("      await {name}.write('a.txt', 'hello');\n      await expect({name}).toHaveFile('a.txt');\n    }});");
+        return Ok(());
+    }
+    if kind == format::KIND {
+        println!(
+            "  {shown} makes a test of each line like `2 + 3 = 5` in files that end in .cases. Change `written` in it, and see"
+        );
+        println!("  whether it still works, with a file of yours:\n");
+        println!("    everytest plugin check {shown} -- sums.cases\n\n  Then name it in the config:\n");
+        println!("    formats: ['{shown}'],");
+        return Ok(());
+    }
+    if kind == secrets::KIND {
+        println!("  {shown} knows the secrets in a file. Change `value` in it, and see whether it still works:\n");
+        println!("    everytest plugin check {shown} file=secrets.json\n\n  Then name it in the config:\n");
+        println!("    secrets: {{ plugin: '{shown}', file: 'secrets.json' }},\n");
+        println!("  The options of other plugins can say {{ secret: 'NAME' }} then.");
+        return Ok(());
+    }
+    if kind == storage::KIND {
+        println!(
+            "  {shown} keeps what a server knows in a JSON file. Change `read` and `keep` in it, and see whether it still works:\n"
+        );
+        println!("    everytest plugin check {shown} file=check.json\n\n  Then name it in server.yml:\n");
+        println!("    storage: {{ plugin: {shown}, file: everytest.json }}");
+        return Ok(());
+    }
+    if kind == storage::FILES {
+        println!(
+            "  {shown} keeps the pictures of a server in a folder. Change `keep`, `fetch` and `drop` in it, and see whether it \
+             still works:\n"
+        );
+        println!("    everytest plugin check {shown} folder=check\n\n  Then name it in server.yml:\n");
+        println!("    files: {{ plugin: {shown}, folder: files }}");
+        return Ok(());
+    }
+    if kind == sign_in::KIND {
+        println!(
+            "  {shown} signs people in with a page of your own. Change `begin` and `finish` in it, and see whether it still works:\n"
+        );
+        println!("    everytest plugin check {shown} page=https://acme.com/sign-in key=anything\n");
+        println!("  Then name it in server.yml:\n\n    sign-in:");
+        println!("      acme: {{ plugin: {shown}, page: https://acme.com/sign-in, key: {{ secret: SIGN_IN_KEY }} }}");
+        return Ok(());
+    }
+    if kind == ci::KIND {
+        println!(
+            "  {shown} knows the jobs of a CI service that signs its tokens with a key. Change `check` in it, and see whether it \
+             still refuses what it has to:\n"
+        );
+        println!("    everytest plugin check {shown} key=anything\n\n  Then name it in server.yml:\n");
+        println!("    ci:\n      acme: {{ plugin: {shown}, key: {{ secret: CI_KEY }} }}");
+        return Ok(());
+    }
+    if kind == studio::KIND {
+        println!(
+            "  {shown} adds a page to Studio with the tickets of a JSON file, and a button that makes one for a failure. Change \
+             `pages`, `about` and `buttons` in it, and see whether it still works:\n"
+        );
+        println!("    everytest plugin check {shown} file=tickets.json\n\n  Then name it in the config:\n");
+        println!("    studio: [{{ plugin: '{shown}', file: 'tickets.json' }}],");
+        return Ok(());
+    }
+    if kind == agent::KIND {
+        println!(
+            "  {shown} is an agent: a command that reads its task from stdin. Change `work` in it, and see whether it still works:\n"
+        );
+        println!("    everytest plugin check {shown} run='your-agent'\n\n  Then have it repair a test that failed:\n");
+        println!("    everytest fix --agent {shown} --option run='your-agent'");
+        return Ok(());
+    }
+    if kind == MACHINES {
+        println!(
+            "  {shown} pretends that folders of this computer are machines. Change `start`, `stop`, `list` and `connect` in it, \
+             and see whether it still works:\n"
+        );
+        println!("    everytest plugin check {shown} folder=check\n\n  Then name it in server.yml:\n");
+        println!("    machines: {{ plugin: {shown}, folder: machines }}");
+        return Ok(());
+    }
+    if kind == report::KIND {
+        println!(
+            "  {shown} is a report that writes a list in Markdown. Change `written` in it, and see whether it still works:\n"
+        );
+        println!("    everytest plugin check {shown}\n\n  Then name it in the config:\n");
+        println!("    reporter: ['list', {{ plugin: '{shown}', file: 'results.md' }}],");
+        return Ok(());
+    }
     println!(
         "  {shown} is a connection to this very computer. Change `connect` in it, and see whether it still does all it has to:\n"
     );
@@ -59,18 +202,143 @@ pub fn create(kind: &str, file: &Path) -> Result<()> {
 
 type Checked = std::result::Result<String, String>;
 
-/// Sees whether a connection does all that EveryTest needs, and answers whether it does.
-pub async fn examine(name: &str, options: &[(String, String)]) -> Result<bool> {
+/// The checks of a plugin so far.
+struct Checks {
+    are_fine: bool,
+}
+
+impl Checks {
+    /// Prints how one went.
+    fn tell(&mut self, what: &str, checked: Checked) {
+        match checked {
+            Ok(note) if note.is_empty() => println!("  ✓ {what}"),
+            Ok(note) => println!("  ✓ {what} ({note})"),
+            Err(problem) => {
+                self.are_fine = false;
+                println!("  ✗ {what}: {problem}");
+            }
+        }
+    }
+}
+
+async fn open(plugin: &Plugin, params: &impl Serialize) -> std::result::Result<SessionId, String> {
+    let opened = timeout(SOON, plugin.open(params)).await.map_err(|_| "`open` was not answered".to_owned())?;
+    opened.map(|(session, _)| session).map_err(|error| format!("`open` failed: {error}"))
+}
+
+async fn close(plugin: &Plugin, session: SessionId) -> Checked {
+    let closed = timeout(SOON, plugin.ask(Method::Close, Some(session), None, &json!({}))).await;
+    closed.map_err(|_| "`close` was not answered".to_owned())?.map_err(|error| format!("`close` failed: {error}"))?;
+    Ok(String::new())
+}
+
+async fn stranger(plugin: &Plugin, target: &Target) -> Checked {
+    let session = open(plugin, target).await?;
+    let answer = timeout(SOON, plugin.ask(Method::Call, Some(session), Some("fly"), &json!({}))).await;
+    plugin.tell(Method::Close, session);
+    match answer {
+        Ok(Err(error)) if error.code == ErrorCode::Unsupported => Ok(String::new()),
+        Ok(Err(error)) => Err(format!("\"fly\" was answered with the code {:?} and not `unsupported`: {error}", error.code)),
+        Ok(Ok(_)) => Err("\"fly\" was answered as if there were such an action".into()),
+        Err(_) => Err("\"fly\" was not answered".into()),
+    }
+}
+
+/// Neither a higher number nor a method that came later ends it.
+async fn later(plugin: &Plugin) -> Checked {
+    let unanswered = |what: &str| format!("{what} was not answered");
+    let hello = plugin.ask(Method::Hello, None, None, &Hello { protocol: PROTOCOL_VERSION + 1 });
+    let hello = timeout(SOON, hello).await.map_err(|_| unanswered("a `hello` with a higher protocol"))?;
+    let hello = hello.map_err(|error| format!("a `hello` with a higher protocol was refused: {error}"))?;
+    let manifest: Manifest = from_json(hello.as_deref()).map_err(|error| error.to_string())?;
+    manifest.understood()?;
+    let unknown = timeout(SOON, plugin.ask(Method::Unknown, None, None, &json!({}))).await;
+    let answer = unknown.map_err(|_| unanswered("a method it does not know"))?;
+    if !matches!(&answer, Ok(None)) && !matches!(&answer, Ok(Some(answer)) if answer.get() == "null") {
+        return Err("a method it does not know has to be answered with null".into());
+    }
+    Ok(String::new())
+}
+
+/// With these, EveryTest can say what a wrong option should have been.
+fn options_of(manifest: &Manifest) -> Checked {
+    let Some(options) = &manifest.options else {
+        return Err(
+            "`hello` has no `options`. List them, each with `name` and `description`; an empty list if there are none".into()
+        );
+    };
+    Ok(options.iter().map(|option| option.name.as_str()).collect::<Vec<_>>().join(", "))
+}
+
+/// Numbers, `true` and `false` are what they would be in a file, and everything else is a text.
+pub fn read_option(value: &str) -> Value {
+    match serde_json::from_str(value) {
+        Ok(read @ (Value::Number(_) | Value::Bool(_))) => read,
+        _ => value.into(),
+    }
+}
+
+/// Sees whether a plugin does all that EveryTest needs of its kind, and answers whether it does.
+pub async fn examine(name: &str, options: &[(String, String)], files: &[PathBuf]) -> Result<bool> {
     let directory = env::current_dir().unwrap_or_default();
     let program = locate(name, &directory).ok_or_else(|| Error::Setup(format!("there is no plugin \"{name}\"")))?;
-    let options: Map<String, Value> = options.iter().map(|(key, value)| (key.clone(), value.as_str().into())).collect();
+    let options: Map<String, Value> = options.iter().map(|(key, value)| (key.clone(), read_option(value))).collect();
     let plugin = Plugin::start(&program, name).await?;
     let manifest = &plugin.manifest;
     println!("  {} {}, version {} of the messages", manifest.name, manifest.version, manifest.protocol);
-    if !manifest.kinds.iter().any(|kind| kind == KIND) {
-        return Err(Error::Setup(format!("its `kinds` do not have \"{KIND}\", and there are no checks for other kinds yet")));
+    manifest.accepts(options.keys()).map_err(|error| Error::Setup(format!("the plugin {name}: {}", error.message)))?;
+    let is = |wanted: &str| manifest.kinds.iter().any(|kind| kind == wanted);
+    if is(report::KIND) {
+        let passed = report::examine(&program, name, Target { directory: directory.clone(), options: options.clone() }).await?;
+        if !passed || !is(KIND) {
+            return Ok(passed);
+        }
+    } else if is(format::KIND) {
+        return format::examine(&program, name, &Target { directory, options }, files).await;
+    } else if is(secrets::KIND) {
+        return secrets::examine(&program, name, &Target { directory, options }, files).await;
+    } else if is(storage::KIND) || is(storage::FILES) {
+        return storage::examine(&program, name, &Target { directory, options }).await;
+    } else if is(sign_in::KIND) {
+        return sign_in::examine(&program, name, &Target { directory, options }).await;
+    } else if is(ci::KIND) {
+        return ci::examine(&program, name, &Target { directory, options }).await;
+    } else if is(studio::KIND) {
+        return studio::examine(&program, name, &Target { directory, options }, files).await;
+    } else if is(agent::KIND) {
+        return agent::examine(&program, name, &Target { directory, options }).await;
+    } else if is(MACHINES)
+        && !(is(KIND) && is_one_machine(&plugin, &Target { directory: directory.clone(), options: options.clone() }).await)
+    {
+        return machines::examine(&program, name, &Target { directory, options }).await;
+    } else if is(browser::KIND) {
+        return browser::examine(&program, name, &options).await;
+    } else if manifest.kinds.is_empty() {
+        return fixture::examine(&program, name, &directory, &options).await;
+    } else if !is(KIND) {
+        return Err(Error::Setup(format!(
+            "its `kinds` are {}, and there are checks only for {}. One that is to be tested has no `kinds`",
+            manifest.kinds.join(", "),
+            KINDS[1..].join(", ")
+        )));
     }
-    let target = Arc::new(Target { directory: directory.clone(), options: options.clone() });
+    let mut checks = Checks { are_fine: true };
+    checks.tell("says which options it has", options_of(manifest));
+    Ok(ways(plugin, &program, name, Target { directory, options }).await? && checks.are_fine)
+}
+
+/// Whether these options are those of a connection to one machine, for a plugin that can also give machines to a server.
+async fn is_one_machine(plugin: &Plugin, target: &Target) -> bool {
+    let Ok((session, _events)) = plugin.open(target).await else { return false };
+    let offer = timeout(SOON, plugin.ask(Method::Call, Some(session), Some(OFFER), &json!({}))).await;
+    plugin.tell(Method::Close, session);
+    matches!(offer, Ok(Err(error)) if error.code == ErrorCode::Unsupported)
+}
+
+/// The checks of a plugin that is a way to a machine.
+async fn ways(plugin: Plugin, program: &Path, name: &str, target: Target) -> Result<bool> {
+    let options = target.options.clone();
+    let target = Arc::new(target);
     let opened = plugin.open(&*target).await;
     let (session, _events) =
         opened.map_err(|error| Error::Setup(format!("the plugin {name} does not open a session: {error}")))?;
@@ -92,6 +360,7 @@ pub async fn examine(name: &str, options: &[(String, String)]) -> Result<bool> {
         checked.is_ok()
     };
     tell("refuses an action it does not know", unknown_action(&way).await);
+    tell("says what a program complained of, and how it ended", endings(&way).await);
     if !tell("starts EveryTest on the machine", starts(&way).await) {
         return Ok(false);
     }
@@ -122,6 +391,52 @@ async fn unknown_action(way: &Way) -> Checked {
         }
         Ok(Ok(_)) => Err("the action \"fly\" was answered as if there was one".to_owned()),
         Err(_) => Err("the action \"fly\" was not answered".to_owned()),
+    }
+}
+
+/// Runs `command` on the machine, and answers what came on its stderr and how it ended.
+async fn ending(plugin: &Plugin, target: &Target, command: &str) -> std::result::Result<(String, Ended), String> {
+    let opened = timeout(SOON, plugin.open(target)).await.map_err(|_| "`open` was not answered".to_owned())?;
+    let (session, mut events) = opened.map_err(|error| format!("`open` failed: {error}"))?;
+    let started = plugin.ask(Method::Call, Some(session), Some(START), &Start { command: command.to_owned() }).await;
+    started.map_err(|error| format!("`start` failed: {error}"))?;
+    let heard = timeout(SOON, async {
+        let mut said = String::new();
+        while let Some((event, data)) = events.recv().await {
+            match event.as_str() {
+                SAID => said += &from_json::<Said>(data.as_deref()).map_err(|error| error.to_string())?.text,
+                ENDED => return Ok((said, from_json(data.as_deref()).map_err(|error| error.to_string())?)),
+                _ => {}
+            }
+        }
+        Err("the plugin stopped".to_owned())
+    });
+    let heard = heard.await.map_err(|_| format!("`{command}` ended, and there was no `ended`"))?;
+    plugin.tell(Method::Close, session);
+    heard
+}
+
+async fn endings(way: &Way) -> Checked {
+    let Way::Plugin { plugin, target } = way else { return Ok(String::new()) };
+    let (said, ended) = ending(plugin, target, "echo not today >&2; exit 7").await?;
+    if ended.code != Some(7) {
+        // The shell of Windows prints all of it.
+        let is_windows = said.contains("exit 7");
+        return if is_windows {
+            Ok("not on Windows".to_owned())
+        } else {
+            Err(format!("a program ended with 7, and `ended` said {ended:?}"))
+        };
+    }
+    if !said.contains("not today") {
+        return Err("a program wrote to its stderr, and there was no `said`".to_owned());
+    }
+    let (_, ended) = ending(plugin, target, "kill -9 $$").await?;
+    match ended {
+        Ended { lost: Some(_), .. } | Ended { code: Some(137), .. } => Ok(String::new()),
+        _ => {
+            Err(format!("a program was killed with signal 9, and `ended` has to have the code 137 or `lost`; it said {ended:?}"))
+        }
     }
 }
 

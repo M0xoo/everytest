@@ -3,6 +3,7 @@
 use std::ops::Range;
 
 use everytest_protocol::event::Seen;
+use jiff::{ZonedDateTime, civil::Date};
 
 /// One call of a chain such as `page.getByRole('link').click()`.
 #[derive(Debug, Clone, PartialEq)]
@@ -242,7 +243,19 @@ pub fn element(line: &str) -> (&str, Option<String>) {
     (role, said.next().and_then(Result::ok))
 }
 
-fn written(text: &str) -> String {
+/// What a field has in it, by its line of an outline.
+pub fn value(line: &str) -> Option<String> {
+    let (_, value) = line.split_once("[value ")?;
+    serde_json::Deserializer::from_str(value).into_iter().next()?.ok()
+}
+
+/// The step for a list to choose from, in place of one that types into a field.
+pub fn choice(code: &str) -> Option<String> {
+    (code.contains("getByRole('combobox'") && code.contains(".fill(")).then(|| code.replace(".fill(", ".selectOption("))
+}
+
+/// As code.
+pub fn written(text: &str) -> String {
     format!("'{}'", text.replace('\\', "\\\\").replace('\'', "\\'").replace('\n', "\\n"))
 }
 
@@ -360,11 +373,22 @@ pub fn fix(title: &str, source: &str, line: u32, new: &str, name: &str) -> Optio
 
 /// The failure in a sentence or two.
 pub fn failure(title: &str, message: &str, closest: Option<&str>) -> String {
+    let message = &uncoloured(message);
     let first = message.lines().next().unwrap_or_default();
     let found_nothing = first.ends_with("no element matches");
     let Some(call) = finder(title).filter(|_| found_nothing) else {
         let said = first.split_once(": ").filter(|(name, _)| name.ends_with("Error")).map_or(first, |(_, said)| said);
-        return upper(said.strip_prefix(title).map_or(said, |rest| rest.trim_start_matches(':')).trim());
+        if said.starts_with("expect(") {
+            // What it is about is in the step. What was there instead follows.
+            let told = message.lines().skip(1).map(str::trim_end).take_while(|line| !line.starts_with("Call log"));
+            let told: Vec<_> = told.filter(|line| !line.is_empty() && !line.starts_with("Locator")).take(6).collect();
+            if !told.is_empty() {
+                return told.join("\n");
+            }
+        }
+        let said = said.strip_prefix(title).map_or(said, |rest| rest.trim_start_matches(':')).trim();
+        let is_code = said.split(' ').next().is_some_and(|word| word.contains('('));
+        return if is_code { said.to_owned() } else { upper(said) };
     };
     let call = &chain(call)[0];
     let said = match (call.name, called(call.arguments), literal(call.arguments)) {
@@ -377,6 +401,24 @@ pub fn failure(title: &str, message: &str, closest: Option<&str>) -> String {
     match closest.map(element) {
         Some((role, Some(name))) => format!("{said} The closest is the {role} “{name}”."),
         _ => said,
+    }
+}
+
+/// `text` without what tells a terminal about colours and the like.
+pub fn uncoloured(text: &str) -> String {
+    let mut parts = text.split("\u{1b}[");
+    let first = parts.next().unwrap_or_default().to_owned();
+    parts.fold(first, |said, part| said + part.trim_start_matches(|sign| matches!(sign, '0'..='?')).get(1..).unwrap_or_default())
+}
+
+/// The day of `at`, seen from `today`.
+pub fn day(at: &ZonedDateTime, today: Date) -> String {
+    let day = at.date();
+    match () {
+        () if day == today => "Today".into(),
+        () if today.yesterday().is_ok_and(|yesterday| day == yesterday) => "Yesterday".into(),
+        () if day.year() == today.year() => at.strftime("%A, %-d %B").to_string(),
+        () => at.strftime("%-d %B %Y").to_string(),
     }
 }
 
@@ -501,5 +543,11 @@ mod tests {
         let said = failure(title, &message, Some("button \"Save\""));
         assert_eq!(said, "No button is called “Watch”. The closest is the button “Save”.");
         assert_eq!(failure("a()", "Error: a(): it broke\nmore", None), "It broke");
+        let title = "expect(page.getByLabel('Password')).toHaveValue()";
+        let message = format!(
+            "Error: {title} failed\n\nLocator: a\nExpected: \"b\"\nReceived: \u{1b}[31m\"c\"\u{1b}[39m\nTimeout: 500ms\n\nCall log:\n  - d"
+        );
+        assert_eq!(failure(title, &message, None), "Expected: \"b\"\nReceived: \"c\"\nTimeout: 500ms");
+        assert_eq!(failure("a()", "Error: b(1) is not there", None), "b(1) is not there");
     }
 }

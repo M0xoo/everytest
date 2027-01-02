@@ -115,7 +115,8 @@ impl Accounts {
     pub async fn purse(&self, account: &str) -> Result<Option<(String, bool)>, PluginError> {
         let Some(found) = self.store.read::<Account>(account_key(account)).await? else { return Ok(None) };
         let maker = self.store.read::<Somebody>(format!("person/{}", found.value.by)).await?;
-        let is_proven = maker.is_some_and(|maker| maker.value.ways.iter().any(|way| is_old(way.since, now())));
+        let is_proven =
+            maker.is_some_and(|maker| maker.value.ways.iter().any(|way| is_old(way.since.unwrap_or(maker.value.since), now())));
         Ok(Some((purse(&found.value), is_proven)))
     }
 

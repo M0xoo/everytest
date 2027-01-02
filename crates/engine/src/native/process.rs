@@ -1,21 +1,31 @@
 //! `process`, as Node has it in a worker.
 
-use std::{path::Path, rc::Rc, sync::LazyLock, time::Instant};
+use std::{
+    path::Path,
+    rc::Rc,
+    sync::LazyLock,
+    time::{Duration, Instant},
+};
 
 use everytest_language::Name;
+use tokio::time::timeout;
 
 use super::{
+    World,
     bigint::Big,
     builtins::{argument, print_as_is, to_number},
+    interpret::call_and_wait,
     journal::{Kind, draw},
     timers,
     value::{Fields, Flow, Native, Stop, Value},
 };
 
-pub const METHODS: &[&str] = &["bigint", "cwd", "hrtime", "nextTick", "uptime", "write"];
+pub const METHODS: &[&str] = &["bigint", "cwd", "hrtime", "kill", "nextTick", "uptime", "write"];
 
 /// The Node whose behavior this follows.
 const VERSION: &str = "24.0.0";
+/// How long one listener to the exit may take.
+const EXIT_TIME: Duration = Duration::from_secs(5);
 static START: LazyLock<Instant> = LazyLock::new(Instant::now);
 
 /// The system, by the name Node has for it.
@@ -68,6 +78,125 @@ fn hrtime() -> Value {
     }))
 }
 
+const SIGNALS: &[(&str, i32)] = &[
+    #[cfg(unix)]
+    ("SIGHUP", libc::SIGHUP),
+    #[cfg(unix)]
+    ("SIGINT", libc::SIGINT),
+    #[cfg(unix)]
+    ("SIGQUIT", libc::SIGQUIT),
+    #[cfg(unix)]
+    ("SIGKILL", libc::SIGKILL),
+    #[cfg(unix)]
+    ("SIGUSR1", libc::SIGUSR1),
+    #[cfg(unix)]
+    ("SIGUSR2", libc::SIGUSR2),
+    #[cfg(unix)]
+    ("SIGTERM", libc::SIGTERM),
+    #[cfg(unix)]
+    ("SIGCONT", libc::SIGCONT),
+    #[cfg(unix)]
+    ("SIGSTOP", libc::SIGSTOP),
+];
+
+fn kill(arguments: &[Value]) -> Flow<Value> {
+    let id = match argument(arguments, 0) {
+        // Anything else would become 0, which means ourselves.
+        Value::Number(id) if id.fract() == 0.0 && id.abs() <= f64::from(i32::MAX) => id as i32,
+        other => return Err(Stop::type_error(format!("The \"pid\" argument must be of type number. Received {}", other.show()))),
+    };
+    let signal = match argument(arguments, 1) {
+        Value::Undefined => signal_named("SIGTERM"),
+        Value::Text(name) => signal_named(&name),
+        number => Some(to_number(&number) as i32),
+    };
+    let Some(signal) = signal else {
+        return Err(Stop::gap(format_args!("process.kill() with {}", argument(arguments, 1).show())));
+    };
+    send(id, signal)
+}
+
+fn signal_named(name: &str) -> Option<i32> {
+    SIGNALS.iter().find(|(known, _)| *known == name).map(|(_, signal)| *signal)
+}
+
+#[cfg(unix)]
+fn send(id: i32, signal: i32) -> Flow<Value> {
+    // SAFETY: has no other effect on us than the signal, which the test asked for.
+    if unsafe { libc::kill(id, signal) } == 0 {
+        return Ok(true.into());
+    }
+    let code = match std::io::Error::last_os_error().raw_os_error() {
+        Some(libc::ESRCH) => "ESRCH",
+        Some(libc::EPERM) => "EPERM",
+        _ => "EINVAL",
+    };
+    let stop = Stop::error(format!("kill {code}"));
+    if let Stop::Thrown(Value::Error(error)) = &stop {
+        error.members.borrow_mut().extend([(Name::from("code"), code.into()), ("syscall".into(), "kill".into())]);
+    }
+    Err(stop)
+}
+
+#[cfg(windows)]
+fn send(_: i32, _: i32) -> Flow<Value> {
+    Err(Stop::gap("process.kill()"))
+}
+
+#[cfg(unix)]
+use std::os::unix::process::parent_id;
+
+#[cfg(windows)]
+fn parent_id() -> u32 {
+    use windows::Win32::{
+        Foundation::CloseHandle,
+        System::Diagnostics::ToolHelp::{
+            CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
+        },
+    };
+    let mut entry = PROCESSENTRY32W { dwSize: size_of::<PROCESSENTRY32W>() as u32, ..Default::default() };
+    // SAFETY: the list is open until the end, and `entry` says how large it is.
+    unsafe {
+        let Ok(list) = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) else { return 0 };
+        let mut found = Process32FirstW(list, &raw mut entry);
+        while found.is_ok() && entry.th32ProcessID != std::process::id() {
+            found = Process32NextW(list, &raw mut entry);
+        }
+        let _ = CloseHandle(list);
+        if found.is_ok() { entry.th32ParentProcessID } else { 0 }
+    }
+}
+
+/// `process.on('exit', ...)` and its like.
+fn listening(name: &'static str, change: fn(&mut Vec<Value>, Value)) -> (&'static str, Value) {
+    let body = move |world: Rc<World>, arguments: Vec<Value>| {
+        let event = argument(&arguments, 0).to_text();
+        std::future::ready(if &*event == "exit" {
+            change(&mut world.at_exit.borrow_mut(), argument(&arguments, 1));
+            Ok(world.globals.get("process").unwrap_or_default())
+        } else {
+            Err(Stop::gap(format_args!("process.{name}(\"{event}\")")))
+        })
+    };
+    (name, Value::native(name, body))
+}
+
+fn listen(listeners: &mut Vec<Value>, function: Value) {
+    listeners.push(function);
+}
+
+/// Tells whoever listens that the worker ends, and answers what went wrong.
+pub async fn exit(world: &Rc<World>) -> Vec<Stop> {
+    let mut problems = Vec::new();
+    for listener in world.at_exit.take() {
+        match timeout(EXIT_TIME, call_and_wait(world, &listener, vec![0.0.into()])).await {
+            Ok(outcome) => problems.extend(outcome.err()),
+            Err(_) => problems.push(Stop::error("a listener to the exit of the process did not come to an end")),
+        }
+    }
+    problems
+}
+
 pub fn process(directory: &Path, environment: Value) -> Value {
     LazyLock::force(&START);
     let executable: Value = std::env::current_exe().unwrap_or_default().to_string_lossy().as_ref().into();
@@ -78,8 +207,7 @@ pub fn process(directory: &Path, environment: Value) -> Value {
         ("platform", platform().into()),
         ("arch", architecture().into()),
         ("pid", f64::from(std::process::id()).into()),
-        #[cfg(unix)]
-        ("ppid", f64::from(std::os::unix::process::parent_id()).into()),
+        ("ppid", f64::from(parent_id()).into()),
         ("argv", Value::list([executable.clone(), executable.clone()])),
         ("execArgv", Value::list([])),
         ("execPath", executable),
@@ -88,12 +216,17 @@ pub fn process(directory: &Path, environment: Value) -> Value {
         ("cwd", Value::pure("cwd", move |_| Ok(directory.clone()))),
         ("uptime", Value::pure("uptime", |_| Ok(uptime().into()))),
         ("hrtime", hrtime()),
+        ("kill", Value::pure("kill", kill)),
         timers::next_tick(),
         ("stdout", object([print_as_is(false)])),
         ("stderr", object([print_as_is(true)])),
-        unsupported("on"),
-        unsupported("once"),
-        unsupported("off"),
+        listening("on", listen),
+        listening("once", listen),
+        listening("off", |listeners, function| {
+            if let Some(at) = listeners.iter().rposition(|known| known.is_identical(&function)) {
+                listeners.remove(at);
+            }
+        }),
         unsupported("exit"),
     ])
 }

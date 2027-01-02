@@ -1,0 +1,10 @@
+appId: com.apple.Preferences
+---
+- launchApp
+- takeScreenshot:
+    path: general
+    cropOn: "General"
+- assertScreenshot:
+    path: general
+    thresholdPercentage: 99
+    cropOn: "Camera"

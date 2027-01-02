@@ -13,14 +13,15 @@ use std::{path::Path, process::Stdio, time::Duration};
 
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use everytest_plugin_sdk::{
-    Action, ActionKind, END_FILM, Events, FILM, Json, Pattern, Plugin, PluginError, Result, Setup, Usage, VIEW, from_json,
-    phases, serve, to_json,
+    Action, ActionKind, END_FILM, Events, FILM, Json, Pattern, Plugin, PluginError, Result, Setting, Setup, Usage, VIEW,
+    from_json, phases, serve, settings, to_json,
 };
 use find::{Found, find};
 use keys::MouseEvent;
+use pty::{Group, Line};
 use screen::Screen;
 use serde_json::{Value, json};
-use terminal::{Options, Outcome, Program, State, Terminal, command_line};
+use terminal::{Options, Outcome, Program, State, Terminal, cannot_run, command_line};
 use tokio::io::AsyncWriteExt;
 
 const ACTIONS: &[(ActionKind, &str, &str)] = &[
@@ -78,6 +79,16 @@ impl Plugin for Terminals {
         env!("CARGO_PKG_VERSION")
     }
 
+    fn options(&self) -> Option<Vec<Setting>> {
+        settings(&[
+            ("columns", "How many characters fit into a line"),
+            ("rows", "How many lines it has"),
+            ("cwd", "The folder that programs start in"),
+            ("env", "Added to the environment of the test, or removed from it when null"),
+            ("timeout", "How long `run()` may take, in milliseconds"),
+        ])
+    }
+
     fn actions(&self) -> Vec<Action> {
         let action = |(kind, name, about): &(ActionKind, &str, &str)| Action {
             name: (*name).into(),
@@ -122,7 +133,8 @@ async fn answer(terminal: &Terminal, action: &str, usage: &Usage) -> Result<Valu
     let text = || first.as_str().ok_or_else(|| PluginError::invalid("expected a text"));
     match action {
         "run" => {
-            terminal.run(&command_line(first)?, shown_command(first)?, &Options::parse(second)?)?;
+            let line = command_line(first)?;
+            terminal.run(&line, shown_command(&line), &Options::parse(second)?)?;
         }
         "exec" => return exec(terminal, first, second, limit).await,
         "type" => return Ok(json!(terminal.send_text(text()?, |_| Ok(keys::typed(text()?))).await?)),
@@ -159,7 +171,7 @@ async fn answer(terminal: &Terminal, action: &str, usage: &Usage) -> Result<Valu
             let side = |name: &str| first[name].as_u64().and_then(|side| u16::try_from(side).ok());
             terminal.resize(side("columns"), side("rows"))?;
         }
-        "kill" => terminal.signal(signal(first)?)?,
+        "kill" => terminal.signal(first.as_str().unwrap_or("SIGTERM"))?,
         "waitForExit" => {
             let ended = |state: &State| match state.program {
                 Program::Ended(code) => Ok(Ok(code)),
@@ -207,8 +219,11 @@ async fn answer(terminal: &Terminal, action: &str, usage: &Usage) -> Result<Valu
     Ok(Value::Null)
 }
 
-fn shown_command(line: &Value) -> Result<String> {
-    Ok(if let Value::String(line) = line { line.clone() } else { command_line(line)?.join(" ") })
+fn shown_command(line: &Line) -> String {
+    match line {
+        Line::Shell(line) => line.clone(),
+        Line::Program(parts) => parts.join(" "),
+    }
 }
 
 fn nothing() -> String {
@@ -228,21 +243,6 @@ fn only_one(state: &State, usage: &Usage) -> Result<Outcome<(usize, usize)>> {
 fn place(found: &Found) -> String {
     let (row, column) = found.start().unwrap_or_default();
     format!("{:?} at row {row}, column {column}", found.text)
-}
-
-fn signal(given: &Value) -> Result<i32> {
-    Ok(match given.as_str() {
-        None | Some("SIGTERM") => libc::SIGTERM,
-        Some("SIGINT") => libc::SIGINT,
-        Some("SIGHUP") => libc::SIGHUP,
-        Some("SIGQUIT") => libc::SIGQUIT,
-        Some("SIGKILL") => libc::SIGKILL,
-        Some("SIGUSR1") => libc::SIGUSR1,
-        Some("SIGUSR2") => libc::SIGUSR2,
-        Some("SIGSTOP") => libc::SIGSTOP,
-        Some("SIGCONT") => libc::SIGCONT,
-        Some(other) => return Err(PluginError::invalid(format!("unknown signal \"{other}\""))),
-    })
 }
 
 // --- expectations ---
@@ -368,14 +368,27 @@ fn is_style(has: &Value, wanted: &Value) -> bool {
 
 // --- without a terminal ---
 
+/// A program that ends when nobody waits for it any more, as when the run is stopped.
+struct Awaited(Option<Group>);
+
+impl Drop for Awaited {
+    fn drop(&mut self) {
+        if let Some(group) = &self.0 {
+            group.kill();
+        }
+    }
+}
+
 async fn exec(terminal: &Terminal, given_line: &Value, given: Option<&Value>, limit: Duration) -> Result<Value> {
     let mut given = given.cloned().unwrap_or_default();
     let input = given.as_object_mut().and_then(|given| given.remove("input"));
     let line = command_line(given_line)?;
-    let mut command = terminal.command(&line, &Options::parse(Some(&given))?);
-    command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).process_group(0);
-    let mut child = command.spawn().map_err(|error| PluginError::invalid(format!("cannot run {}: {error}", line[0])))?;
-    let group = child.id().unwrap_or_default();
+    let mut command = terminal.command(&line, &Options::parse(Some(&given))?)?;
+    command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    #[cfg(unix)]
+    command.process_group(0);
+    let mut child = command.spawn().map_err(|error| cannot_run(&line, &error))?;
+    let mut awaited = Awaited(Some(Group::of(&child).map_err(PluginError::internal)?));
     let stdin = child.stdin.take();
     let feed = async {
         if let (Some(mut stdin), Some(input)) = (stdin, input.as_ref().and_then(Value::as_str)) {
@@ -384,14 +397,12 @@ async fn exec(terminal: &Terminal, given_line: &Value, given: Option<&Value>, li
         }
     };
     let work = async { tokio::join!(child.wait_with_output(), feed).0 };
-    let Ok(output) = tokio::time::timeout(limit, work).await else {
-        pty::signal(group, libc::SIGKILL);
-        return Err(PluginError::timeout("it is still running"));
-    };
+    let output = tokio::time::timeout(limit, work).await.map_err(|_| PluginError::timeout("it is still running"))?;
+    awaited.0 = None;
     let output = output.map_err(PluginError::internal)?;
     let text = |bytes: &[u8]| String::from_utf8_lossy(bytes).into_owned();
     let (stdout, stderr, code) = (text(&output.stdout), text(&output.stderr), pty::code(output.status));
-    *terminal.last_exec.lock().unwrap() = Some((shown_command(given_line)?, code, format!("{stdout}{stderr}")));
+    *terminal.last_exec.lock().unwrap() = Some((shown_command(&line), code, format!("{stdout}{stderr}")));
     Ok(json!({ "stdout": stdout, "stderr": stderr, "exitCode": code }))
 }
 

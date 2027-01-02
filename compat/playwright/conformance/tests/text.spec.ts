@@ -112,3 +112,22 @@ test('compares the text that is shown when it is asked to', async ({ page }) => 
   await expect(page.locator('li')).toContainText(['two', 'THREE'], shown);
   await expect(page.locator('li')).toHaveText(['onetwo', 'threefour']);
 });
+
+test('finds the text of the element that it looks in', async ({ page }) => {
+  await page.setContent('<b class="word">No</b><b class="word"><i>Yes</i></b><b class="word">Now <i>and</i> then</b>');
+  const words = page.locator('.word');
+  await expect(words.getByText('No', { exact: true })).toHaveCount(1);
+  await expect(words.getByText('no')).toHaveCount(2);
+  expect(await words.getByText('Yes').evaluate((element) => element.nodeName)).toBe('I');
+  await expect(words.locator('text=and')).toHaveText('and');
+  await expect(page.locator('body').getByText('Now and then')).toHaveClass('word');
+  await expect(words.filter({ has: page.getByText('Yes') })).toHaveCount(1);
+});
+
+test('fills what can be edited inside a label', async ({ page }) => {
+  await page.setContent('<label><input type="checkbox"> <span contenteditable>Yes</span></label><label>Name <b>of</b> <input id="name"></label>');
+  await page.getByText('Yes').fill('Sure');
+  await expect(page.locator('span')).toHaveText('Sure');
+  await page.getByText('of', { exact: true }).fill('Ada');
+  await expect(page.locator('#name')).toHaveValue('Ada');
+});

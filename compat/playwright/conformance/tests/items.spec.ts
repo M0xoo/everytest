@@ -1,0 +1,40 @@
+import { runInThisContext } from 'node:vm';
+import { expect, test } from '@playwright/test';
+
+const made = (size: number): Uint8Array => runInThisContext('(size) => new Uint8Array(size).fill(255)')(size);
+const write = runInThisContext('(array, at, value) => { array[at] = value; }') as (array: Uint8Array, at: number, value: number) => void;
+const writeLater = runInThisContext('(array, at, value) => { setTimeout(() => { array[at] = value; }, 20); }') as typeof write;
+
+test('looks at every pixel of a picture', () => {
+  test.setTimeout(15_000);
+  const picture = made(400_000);
+  write(picture, 399_998, 7);
+  let dark = 0;
+  for (let index = 0; index < picture.length; index += 4) {
+    if (picture[index] < 250 || picture[index + 1] < 250 || picture[index + 2] < 250) dark += 1;
+  }
+  expect(dark).toBe(1);
+});
+
+test('an item is always the one that is there now', async () => {
+  const array = made(3000);
+  expect([array[0], array[1], array[2999], array[3000], array.length]).toEqual([255, 255, 255, undefined, 3000]);
+  write(array, 1, 7);
+  expect([array[0], array[1]]).toEqual([255, 7]);
+  array[2] = 8;
+  expect([array[0], array[1], array[2]]).toEqual([255, 7, 8]);
+  const same = array.subarray(1, 3);
+  expect(same[0]).toBe(7);
+  write(array, 1, 9);
+  expect([same[0], array[1]]).toEqual([9, 9]);
+  writeLater(array, 0, 1);
+  expect(array[0]).toBe(255);
+  await expect.poll(() => array[0]).toBe(1);
+});
+
+test('items of other arrays of numbers', () => {
+  const numbers = runInThisContext('new Float64Array([0.5, NaN, -0])') as Float64Array;
+  expect([numbers[0], numbers[1], numbers[2]]).toEqual([0.5, NaN, -0]);
+  const large = runInThisContext('new BigInt64Array([1n, 2n ** 60n])') as BigInt64Array;
+  expect([String(large[0]), String(large[1])]).toEqual(['1', '1152921504606846976']);
+});

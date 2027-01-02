@@ -15,7 +15,7 @@ const test = base.extend<{ site: string }>({
     const isSource = (file: string) => !/site\/(node_modules|dist)/.test(file);
     cpSync(join(ROOT, 'site'), project.at('site'), { recursive: true, filter: isSource });
     symlinkSync(modules, project.at('site/node_modules'));
-    for (const file of ['install.ps1', 'install.sh']) cpSync(join(ROOT, file), project.at(file));
+    for (const file of ['bench/board.json', 'container/compose.yml', 'install.ps1', 'install.sh', 'examples/order']) cpSync(join(ROOT, file), project.at(file), { recursive: true });
     const { said, exitCode } = await project.run(['node', 'site/build.mjs']);
     expect(said).toMatch(/^\d+ docs pages, \d+ plugins\n$/);
     expect(exitCode).toBe(0);
@@ -37,6 +37,10 @@ test('it builds, and no link is dead', async ({ site, page }) => {
   const problems: string[] = [];
   let at = '';
   page.on('pageerror', (error) => problems.push(`${at}: ${error.message}`));
+  // Whoever reads the site is known to nobody else.
+  page.on('request', (request) => {
+    if (/^http/.test(request.url()) && !request.url().startsWith(site)) problems.push(`${at}: it loads ${request.url()}`);
+  });
   page.on('response', (response) => {
     if (response.status() >= 400) problems.push(`${at}: ${response.status()} for ${response.url()}`);
   });

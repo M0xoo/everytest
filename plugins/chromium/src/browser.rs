@@ -2,9 +2,10 @@
 
 use std::{
     collections::BTreeMap,
-    env, fs, io,
+    env,
+    ffi::OsString,
+    fs, io,
     net::Ipv4Addr,
-    os::fd::{AsRawFd, OwnedFd, RawFd},
     path::{Path, PathBuf},
     process::Stdio,
     sync::{
@@ -18,15 +19,18 @@ use everytest_plugin_sdk::{PluginError, Result};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio::{
-    net::{TcpStream, unix::pipe},
-    process::{Child, Command},
+    net::TcpStream,
+    process::Command,
     sync::Mutex,
     time::{sleep, timeout},
 };
 
+#[cfg(target_os = "linux")]
+use crate::addresses;
 use crate::{
     cdp::Cdp,
     electron::{Electron, Main},
+    process::{self, Process},
     socket::Remote,
 };
 
@@ -182,7 +186,12 @@ impl Launch {
 /// Many Linux systems, containers above all, do not let Chromium build its sandbox. Other test tools leave it out too.
 #[cfg(target_os = "linux")]
 pub const PLATFORM_FLAGS: &[&str] = &["--no-sandbox"];
-#[cfg(not(target_os = "linux"))]
+/// Chrome and Edge may start themselves again, and the new process does not get our pipes. The extensions that come with
+/// Edge keep it busy for seconds.
+#[cfg(windows)]
+pub const PLATFORM_FLAGS: &[&str] =
+    &["--do-not-de-elevate", "--edge-skip-compat-layer-relaunch", "--disable-component-extensions-with-background-pages"];
+#[cfg(target_os = "macos")]
 pub const PLATFORM_FLAGS: &[&str] = &[];
 
 /// Has the browser keep what its processes share with its temporary files. Some pages are much slower in /dev/shm.
@@ -221,7 +230,7 @@ const MORE_FLAGS: &str = "EVERYTEST_CHROMIUM_FLAGS";
 pub struct Browser {
     pub cdp: Arc<Cdp>,
     /// Nothing for a browser that somebody else started.
-    process: Option<Process>,
+    started: Option<Started>,
     /// What an app made with Electron runs its own scripts in.
     pub main: Option<Main>,
     /// Where its processes keep what they share, and why, for a trace.
@@ -235,8 +244,8 @@ pub fn is_filling(folder: &Path) -> bool {
     room_in(folder).is_some_and(|room| room < LITTLE_ROOM)
 }
 
-struct Process {
-    child: Mutex<Child>,
+struct Started {
+    process: Mutex<Process>,
     profile: PathBuf,
     /// The profile stays when the browser ends.
     is_kept: bool,
@@ -245,27 +254,32 @@ struct Process {
 /// How long a browser may take to write down what it has to keep.
 const FAREWELL: Duration = Duration::from_secs(10);
 
-/// How long an app made with Electron may take to end when its own code is over. macOS may hold it for 15 seconds.
+/// How long a browser may take to start.
+const START: Duration = Duration::from_secs(30);
+
+/// How long a browser may take to end when it has unlocked its profile, and an app made with Electron when its own code is over.
+/// macOS may hold them for 15 seconds.
 const LAST_BREATH: Duration = Duration::from_secs(2);
 
 /// How long a browser may take to open the port it was given.
 const OPENING: Duration = Duration::from_secs(5);
 
-/// How long a browser may take to say where it can be joined.
-const ANNOUNCEMENT: Duration = Duration::from_secs(30);
-
 impl Browser {
     pub async fn launch(launch: &Launch) -> Result<Self> {
         if let Some(remote) = &launch.remote {
-            return Ok(Self { cdp: remote.connect().await?, process: None, main: None, shared_memory: None, fills: None });
+            return Ok(Self { cdp: remote.connect().await?, started: None, main: None, shared_memory: None, fills: None });
         }
         if let Some(electron) = &launch.electron {
-            let (cdp, main, child) = electron.start(launch).await?;
-            let process = Process { child: Mutex::new(child), profile: PathBuf::new(), is_kept: true };
-            return Ok(Self { cdp, process: Some(process), main: Some(main), shared_memory: None, fills: None });
+            let (cdp, main, process) = electron.start(launch).await?;
+            hide_network_changes(&cdp, &process);
+            let started = Started { process: Mutex::new(process), profile: PathBuf::new(), is_kept: true };
+            return Ok(Self { cdp, started: Some(started), main: Some(main), shared_memory: None, fills: None });
         }
         static LAUNCHED: AtomicUsize = AtomicUsize::new(0);
         let executable = launch.executable()?;
+        if let Some(why) = process::refusal(&executable) {
+            return Err(PluginError::invalid(format!("{}: {why}", executable.display())));
+        }
         let number = LAUNCHED.fetch_add(1, Ordering::Relaxed);
         let own = || env::temp_dir().join(format!("everytest-chromium-{}-{number}", std::process::id()));
         let profile = launch.profile.clone().unwrap_or_else(own);
@@ -278,30 +292,33 @@ impl Browser {
             let place = fills.as_deref().unwrap_or(Path::new("/dev/shm"));
             json!({ "sharedMemory": place, "temporaryFolder": folder, "freeMegabytes": room >> 20 })
         });
-        let (cdp, mut child) = spawn(&executable, launch, flags, &profile)
+        let (cdp, mut process) = spawn(&executable, launch, flags, &profile)
             .map_err(|e| PluginError::internal(format!("{}: {e}", executable.display())))?;
+        hide_network_changes(&cdp, &process);
         if let Some(port) = launch.port() {
             // It answers us before others can join it, who may try to at once.
             let opened = async {
-                while TcpStream::connect((Ipv4Addr::LOCALHOST, port)).await.is_err() {
+                // Windows takes two seconds to find that a port is closed, and no time if it is open.
+                let join = || timeout(Duration::from_millis(100), TcpStream::connect((Ipv4Addr::LOCALHOST, port)));
+                while !matches!(join().await, Ok(Ok(_))) {
                     sleep(Duration::from_millis(2)).await;
                 }
             };
             // One that cannot have the port runs without it.
             tokio::select! {
                 () = opened => {}
-                _ = child.wait() => {}
+                _ = process.ended() => {}
                 () = sleep(OPENING) => {}
             }
         }
-        let process = Process { child: Mutex::new(child), profile, is_kept: launch.profile.is_some() };
-        Ok(Self { cdp, process: Some(process), main: None, shared_memory, fills })
+        let started = Started { process: Mutex::new(process), profile, is_kept: launch.profile.is_some() };
+        Ok(Self { cdp, started: Some(started), main: None, shared_memory, fills })
     }
 
     /// Where others can join it, and the number of its process.
     pub async fn endpoint(&self) -> Result<(String, Option<u32>)> {
         let private = || PluginError::invalid("nobody else can join this browser");
-        let Process { child, profile, .. } = self.process.as_ref().ok_or_else(private)?;
+        let Started { process, profile, .. } = self.started.as_ref().ok_or_else(private)?;
         let file = profile.join("DevToolsActivePort");
         let written = async {
             loop {
@@ -316,18 +333,18 @@ impl Browser {
             }
         };
         let late = |_| PluginError::timeout("the browser did not say where it can be joined");
-        let address = timeout(ANNOUNCEMENT, written).await.map_err(late)?;
-        Ok((address, child.lock().await.id()))
+        let address = timeout(START, written).await.map_err(late)?;
+        Ok((address, process.lock().await.id()))
     }
 
     /// The number of its process.
     pub async fn number(&self) -> Option<u32> {
-        self.process.as_ref()?.child.lock().await.id()
+        self.started.as_ref()?.process.lock().await.id()
     }
 
     pub async fn stop(&self) {
-        let Some(Process { child, profile, is_kept }) = &self.process else { return self.cdp.hang_up() };
-        let mut child = child.lock().await;
+        let Some(Started { process, profile, is_kept }) = &self.started else { return self.cdp.hang_up() };
+        let mut process = process.lock().await;
         if *is_kept {
             let patience = match &self.main {
                 Some(main) => {
@@ -336,59 +353,67 @@ impl Browser {
                 }
                 None => {
                     drop(self.cdp.send(None, "Browser.close", json!({})));
-                    FAREWELL
+                    tokio::select! {
+                        () = process.ended() => LAST_BREATH,
+                        patience = unlocks(profile) => patience,
+                    }
                 }
             };
-            let _ = timeout(patience, child.wait()).await;
+            let _ = timeout(patience, process.ended()).await;
         }
-        // Killing it fails only when it is already gone.
-        let _ = child.kill().await;
+        process.kill().await;
         if !is_kept {
-            let _ = fs::remove_dir_all(profile);
+            remove(profile).await;
         }
     }
 }
 
-fn spawn(executable: &Path, launch: &Launch, flags: Vec<String>, profile: &Path) -> io::Result<(Arc<Cdp>, Child)> {
-    let (browser_reads, we_write) = io::pipe()?;
-    let (we_read, browser_writes) = io::pipe()?;
-    let (reads, writes) = (browser_reads.as_raw_fd(), browser_writes.as_raw_fd());
+/// Waits until a browser that ends unlocks its profile. It writes down the last a moment later. Answers how long it may take for
+/// that and to end.
+async fn unlocks(profile: &Path) -> Duration {
+    let lock = profile.join("SingletonLock");
+    if !lock.is_symlink() {
+        return FAREWELL;
+    }
+    let unlocked = async {
+        while lock.is_symlink() {
+            sleep(Duration::from_millis(5)).await;
+        }
+    };
+    let _ = timeout(FAREWELL, unlocked).await;
+    LAST_BREATH
+}
 
+fn hide_network_changes(cdp: &Arc<Cdp>, process: &Process) {
+    #[cfg(target_os = "linux")]
+    if let Some(id) = process.id() {
+        let cdp = Arc::clone(cdp);
+        tokio::spawn(async move { addresses::hide_changes(&cdp, id).await });
+    }
+    #[cfg(not(target_os = "linux"))]
+    let _ = (cdp, process);
+}
+
+/// Windows holds on to files for a moment after those who had them open are gone.
+async fn remove(folder: &Path) {
+    const TRIES: usize = if cfg!(windows) { 100 } else { 1 };
+    for _ in 0..TRIES {
+        if fs::remove_dir_all(folder).is_ok() {
+            break;
+        }
+        sleep(Duration::from_millis(20)).await;
+    }
+}
+
+fn spawn(executable: &Path, launch: &Launch, flags: Vec<String>, profile: &Path) -> io::Result<(Arc<Cdp>, Process)> {
+    let mut folder = OsString::from("--user-data-dir=");
+    folder.push(profile);
     let mut command = Command::new(executable);
-    command
-        .args(flags)
-        .arg(format!("--user-data-dir={}", profile.display()))
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .kill_on_drop(true);
+    command.args(flags).arg(folder).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).kill_on_drop(true);
     if let Some(env) = &launch.env {
         command.env_clear().envs(env);
     }
-    // SAFETY: the closure runs between fork and exec and only calls `fcntl` and `dup2`, which are
-    // async-signal-safe. Both descriptors outlive the spawn below.
-    unsafe {
-        command.pre_exec(move || install_pipes(reads, writes));
-    }
-    let process = command.spawn()?;
-
-    let sender = pipe::Sender::from_owned_fd(OwnedFd::from(we_write))?;
-    let receiver = pipe::Receiver::from_owned_fd(OwnedFd::from(we_read))?;
-    Ok((Cdp::connect(sender, receiver), process))
-}
-
-/// Chromium reads commands from descriptor 3 and writes replies to descriptor 4.
-fn install_pipes(reads: RawFd, writes: RawFd) -> io::Result<()> {
-    let check = |fd: RawFd| if fd < 0 { Err(io::Error::last_os_error()) } else { Ok(fd) };
-    // SAFETY: plain descriptor calls on descriptors this process owns. Moving both out of the way
-    // first keeps the first `dup2` from closing the second one's source.
-    unsafe {
-        let reads = check(libc::fcntl(reads, libc::F_DUPFD_CLOEXEC, 10))?;
-        let writes = check(libc::fcntl(writes, libc::F_DUPFD_CLOEXEC, 10))?;
-        check(libc::dup2(reads, 3))?;
-        check(libc::dup2(writes, 4))?;
-    }
-    Ok(())
+    process::start(command)
 }
 
 impl Launch {
@@ -398,6 +423,10 @@ impl Launch {
             return None;
         }
         let executable = self.executable().ok()?;
+        if cfg!(windows) {
+            // Asked for its version, it would open a window instead.
+            return Some(PluginError::internal(format!("{} ended before it answered", executable.display())));
+        }
         let said = Command::new(executable).arg("--version").stdin(Stdio::null()).output().await.ok()?;
         if said.status.success() {
             return None;
@@ -456,6 +485,16 @@ fn places(channel: &str) -> Option<Vec<String>> {
     if cfg!(target_os = "macos") {
         return Some(vec![format!("/Applications/{mac}{title}.app/Contents/MacOS/{mac}{title}")]);
     }
+    if cfg!(windows) {
+        let folder = match (name, variant) {
+            ("chromium", _) => "Chromium".to_owned(),
+            (_, "canary") => format!("{} SxS", mac.replacen(' ', r"\", 1)),
+            _ => format!("{}{title}", mac.replacen(' ', r"\", 1)),
+        };
+        let program = if name == "msedge" { "msedge" } else { "chrome" };
+        let roots = ["LOCALAPPDATA", "PROGRAMFILES", "PROGRAMFILES(X86)"].into_iter().filter_map(|root| env::var(root).ok());
+        return Some(roots.map(|root| format!(r"{root}\{folder}\Application\{program}.exe")).collect());
+    }
     let suffix = if variant.is_empty() { String::new() } else { format!("-{variant}") };
     let folder = format!("{}{suffix}/{name}", linux[0]);
     Some([folder].into_iter().chain(linux[1..].iter().map(|path| format!("{path}{suffix}"))).collect())
@@ -463,8 +502,12 @@ fn places(channel: &str) -> Option<Vec<String>> {
 
 /// The newest build of a kind that Playwright users already have on disk.
 fn downloaded(kind: &str, names: &[&str]) -> Option<PathBuf> {
-    let home = PathBuf::from(env::var_os("HOME")?);
-    let cache = if cfg!(target_os = "macos") { "Library/Caches/ms-playwright" } else { ".cache/ms-playwright" };
+    let (home, cache) = match env::consts::OS {
+        "macos" => ("HOME", "Library/Caches/ms-playwright"),
+        "windows" => ("LOCALAPPDATA", "ms-playwright"),
+        _ => ("HOME", ".cache/ms-playwright"),
+    };
+    let home = PathBuf::from(env::var_os(home)?);
     let cache = env::var_os("PLAYWRIGHT_BROWSERS_PATH").map_or_else(|| home.join(cache), PathBuf::from);
     let mut builds: Vec<(u32, PathBuf)> = fs::read_dir(cache)
         .ok()?
@@ -481,7 +524,7 @@ fn downloaded(kind: &str, names: &[&str]) -> Option<PathBuf> {
             .flat_map(|folder| {
                 names.iter().flat_map(move |name| {
                     let app = folder.join(format!("{name}.app/Contents/MacOS/{name}"));
-                    [folder.join(name), app]
+                    [folder.join(format!("{name}{}", env::consts::EXE_SUFFIX)), app]
                 })
             })
             .find(|path| path.is_file())
@@ -500,5 +543,42 @@ mod tests {
     #[test]
     fn a_browser_with_little_room_for_its_files_uses_dev_shm() {
         assert!(Launch::default().flags(Some(ENOUGH_ROOM - 1)).iter().all(|flag| flag != NO_DEV_SHM));
+    }
+
+    /// How long the farewell takes of a browser that never ends, and unlocks its profile after `unlocks` if it does.
+    #[cfg(unix)]
+    async fn farewell(name: &str, unlocks: Option<Duration>) -> Duration {
+        let profile = env::temp_dir().join(format!("everytest-farewell-{name}-{}", std::process::id()));
+        let lock = profile.join("SingletonLock");
+        fs::create_dir_all(&profile).unwrap();
+        std::os::unix::fs::symlink("nobody-1", &lock).unwrap();
+        let (process, _) = process::spawn(Command::new("sleep").arg("60").kill_on_drop(true)).unwrap();
+        let started = Started { process: Mutex::new(process), profile: profile.clone(), is_kept: true };
+        let (cdp, _outgoing) = Cdp::new();
+        let browser = Browser { cdp, started: Some(started), main: None, shared_memory: None, fills: None };
+        if let Some(unlocks) = unlocks {
+            tokio::spawn(async move {
+                sleep(unlocks).await;
+                fs::remove_file(lock)
+            });
+        }
+        let start = tokio::time::Instant::now();
+        browser.stop().await;
+        fs::remove_dir_all(profile).unwrap();
+        start.elapsed()
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_browser_that_unlocked_its_profile_is_not_waited_for_much_longer() {
+        let took = farewell("unlocks", Some(Duration::from_millis(300))).await;
+        assert!(took >= LAST_BREATH && took < Duration::from_secs(5), "{took:?}");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_browser_that_keeps_its_profile_locked_has_all_the_time() {
+        let took = farewell("locked", None).await;
+        assert!(took >= FAREWELL, "{took:?}");
     }
 }

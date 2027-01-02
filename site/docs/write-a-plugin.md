@@ -8,10 +8,19 @@ You can teach EveryTest to test anything, without changing EveryTest and without
 A plugin is a program named `everytest-<name>`. It reads one JSON request per line and answers each with one line. You can write it in any language that reads and prints lines.
 
 1. Your program lists its actions. Each becomes a method in your tests.
-2. A test asks for `<name>`. EveryTest finds the program, next to `everytest` or on the `PATH`, and starts it.
+2. A test asks for `<name>`. EveryTest finds the program, next to `everytest`, on the `PATH` or where the config says, and starts it.
 3. Its steps and failures show up in every report like those of a web page.
 
-All the messages are in the [plugin protocol](/docs/protocol/).
+All the messages are in the [plugin protocol](/docs/protocol/). [What you can extend](/docs/extend/) has the other kinds of plugin.
+
+## Start from one that works
+
+```sh
+everytest plugin new fixture tools/notes.mjs
+everytest plugin check ./tools/notes.mjs
+```
+
+The first command writes a plugin in JavaScript that tests the files of a folder. The second one checks that a plugin does all that EveryTest needs, whatever language it is in. Give it options as `folder=somewhere`.
 
 ## The program
 
@@ -30,6 +39,7 @@ ACTIONS = [
     {"name": "rows", "kind": "read", "description": "The rows a query finds"},
     {"name": "toHaveRow", "kind": "expect", "description": "A query finds something"},
 ]
+OPTIONS = [{"name": "file", "description": "The database, in memory if there is none"}]
 sessions = {}
 
 def rows(db, args):
@@ -46,7 +56,7 @@ def has_row(db, usage):
 def answer(request):
     method, params = request["method"], request.get("params")
     if method == "hello":
-        return {"name": "sqlite", "version": "1.0.0", "protocol": 1, "actions": ACTIONS}
+        return {"name": "sqlite", "version": "1.0.0", "protocol": 1, "options": OPTIONS, "actions": ACTIONS}
     if method == "open":
         file = (params.get("options") or {}).get("file", ":memory:")
         sessions[request["id"]] = sqlite3.connect(file, isolation_level=None)
@@ -86,6 +96,7 @@ const actions = [
   { name: 'rows', kind: 'read', description: 'The rows a query finds' },
   { name: 'toHaveRow', kind: 'expect', description: 'A query finds something' },
 ];
+const options = [{ name: 'file', description: 'The database, in memory if there is none' }];
 const sessions = new Map();
 
 const rows = (db, [query, values]) =>
@@ -102,7 +113,7 @@ async function hasRow(db, { args, not, timeout }) {
 async function answer({ id, method, session, action, params }) {
   const db = sessions.get(session);
   switch (method) {
-    case 'hello': return { name: 'sqlite', version: '1.0.0', protocol: 1, actions };
+    case 'hello': return { name: 'sqlite', version: '1.0.0', protocol: 1, options, actions };
     case 'open': sessions.set(id, new DatabaseSync(params.options?.file ?? ':memory:')); return id;
     case 'close': db.close(); sessions.delete(session); return;
     case 'call': return action === 'toHaveRow' ? hasRow(db, params) : rows(db, params.args);
@@ -163,6 +174,8 @@ var actions = []object{
     {"name": "toHaveRow", "kind": "expect", "description": "A query finds something"},
 }
 
+var options = []object{{"name": "file", "description": "The database, in memory if there is none"}}
+
 func rows(db *sql.DB, args []any) ([][]any, error) {
     if len(args) == 0 {
         return nil, errors.New("expected a query")
@@ -210,7 +223,7 @@ func answer(r request) (any, error) {
     db := sessions[r.Session]
     switch r.Method {
     case "hello":
-        return object{"name": "sqlite", "version": "1.0.0", "protocol": 1, "actions": actions}, nil
+        return object{"name": "sqlite", "version": "1.0.0", "protocol": 1, "options": options, "actions": actions}, nil
     case "open":
         file := r.Params.Options.File
         if file == "" {
@@ -286,7 +299,7 @@ tokio = { version = "1", features = ["full"] }
 use std::{sync::Mutex, time::{Duration, Instant}};
 
 use everytest_plugin_sdk::{
-    Action, ActionKind, Events, Json, Plugin, PluginError, Result, Setup, Usage, from_json, serve, to_json,
+    Action, ActionKind, Events, Json, Plugin, PluginError, Result, Setting, Setup, Usage, from_json, serve, to_json,
 };
 use rusqlite::{Connection, ToSql, params_from_iter, types::{ToSqlOutput, Value}};
 use serde_json::{json, value::RawValue};
@@ -331,6 +344,9 @@ impl Plugin for Sqlite {
         ]
         .map(|(kind, name, about)| Action { kind, name: name.into(), description: about.into() })
         .into()
+    }
+    fn options(&self) -> Option<Vec<Setting>> {
+        Some(vec![Setting { name: "file".into(), description: "The database, in memory if there is none".into() }])
     }
 
     async fn open(&self, setup: Option<&RawValue>, _: Events) -> Result<Self::Session> {
@@ -387,6 +403,7 @@ ACTIONS = [
   { name: "rows", kind: "read", description: "The rows a query finds" },
   { name: "toHaveRow", kind: "expect", description: "A query finds something" },
 ]
+OPTIONS = [{ name: "file", description: "The database, in memory if there is none" }]
 SESSIONS = {}
 
 def rows(db, args)
@@ -407,7 +424,7 @@ def answer(request)
   db = SESSIONS[request["session"]]
   case request["method"]
   when "hello"
-    { name: "sqlite", version: "1.0.0", protocol: 1, actions: ACTIONS }
+    { name: "sqlite", version: "1.0.0", protocol: 1, options: OPTIONS, actions: ACTIONS }
   when "open"
     SESSIONS[request["id"]] = SQLite3::Database.new(params.dig("options", "file") || ":memory:")
     request["id"]
@@ -459,13 +476,31 @@ PATH="/path/to/folder:$PATH" everytest check
 
 After you change your plugin, the next run starts the new one.
 
+## Keep it in the project
+
+The config can say which program a name stands for. Nobody has to install anything then:
+
+```ts everytest.config.ts
+import { defineConfig } from 'everytest';
+
+export default defineConfig({
+  plugins: { sqlite: './tools/sqlite.mjs' },
+});
+```
+
+The path starts at the folder of the config. It is a program that can be started, or a folder with a program called `plugin`. Files that end in `.mjs` or `.js` are run with Node.
+
+EveryTest asks once whether it may run such a program, and writes its checksum to `everytest.lock`. Commit that file: CI only runs what is in it. A program that changed is asked about again.
+
+The name can also be that of a plugin which comes with EveryTest, such as `terminal`, `android` or `chromium`. Yours is then used in its place, and each run says so.
+
 A test that needs two of them opens another one, with options of its own: `const other = await sqlite.newSession({ file: 'other.db' })`. It gets none of the options in the config.
 
 ## The four kinds of action
 
 | Kind | In a test |
 |---|---|
-| `act` | Does something: `sqlite.run(...)` |
+| `act` | Does something: `sqlite.run(...)`. The test gets what you answer, if there is anything |
 | `read` | Answers something and changes nothing: `sqlite.rows(...)` |
 | `expect` | Checks something: `expect(sqlite).toHaveRow(...)` |
 | `select` | Narrows down what comes next, like `getByText(...)` |
@@ -484,13 +519,17 @@ A check gets `timeout`, the milliseconds it may take. Try until it is met, as `t
   no row matches select 1 from orders where id = 9
 ```
 
-EveryTest waits for your answer however long it takes, so keep to `timeout` yourself.
+EveryTest waits for your answer until the time of the whole test is up, so keep to `timeout` yourself.
 
 `not` is true when the test says `expect(sqlite).not`.
 
 A test can give a check its own time: `toHaveRow('select 1', { timeout: 300 })`. Your `timeout` is then 300, and the object is also the last of your `args`. Do not take it for a value.
 
 Tests that run at once share your program. The Python, Go and Ruby examples answer one request at a time, so a check that waits holds up the other tests. The JavaScript and Rust ones go on answering while they wait. To do the same in the others, answer each request in a thread of its own, and hold a lock while you print an answer.
+
+One test can do that too: a check waits while the test goes on with other actions of the same session, as in `await Promise.all([expect(notes).toHaveFile('a.txt'), notes.write('a.txt', 'hello')])`.
+
+When stdin ends, finish what you are still doing, such as removing what a session made, and end then. The last `close` can come right before the end, and nobody waits for its answer.
 
 ## Say what the time went on
 
@@ -503,6 +542,8 @@ Your answer can say why an action took as long as it did, so that people see wha
 [The protocol](/docs/protocol/) lists the kinds. In Rust, `phases::spend(phases::REQUEST, work).await` does it for you.
 
 ## Options
+
+List them in `hello`, each with `name` and `description`. EveryTest then refuses any other, and names the one that was meant.
 
 Tests set options under the name of your plugin with `Options` behind it. They arrive when a session opens:
 
@@ -547,6 +588,8 @@ Print only answers to stdout. For everything else use stderr, and run without th
 ```sh
 everytest check --no-session
 ```
+
+`everytest plugin check sqlite` finds most of it without a test.
 
 A plugin that crashes only says `it stopped` in the report. The reason is in what it printed to stderr.
 

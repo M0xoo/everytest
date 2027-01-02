@@ -55,7 +55,10 @@ test('fails', async ({ sqlite }) => {
     } else {
       await shop.run(['chmod', '+x', 'plugin/everytest-sqlite']);
     }
-    const { said } = await shop.run(['everytest', 'check', '--continue', 'never'], { env: { PATH: `${folder}:${process.env.PATH}` } });
+    const env = { PATH: `${folder}:${process.env.PATH}` };
+    const checked = await shop.run(['everytest', 'plugin', 'check', 'sqlite'], { env });
+    expect(checked.exitCode, checked.said).toBe(0);
+    const { said } = await shop.run(['everytest', 'check', '--continue', 'never'], { env });
     expect(said).toContain('1 failed, 1 passed');
     const shown = steady(code.find((block) => block.lang === 'out')!.code).trim();
     for (const part of shown.split('\n').filter(Boolean)) expect(steady(said)).toContain(part);

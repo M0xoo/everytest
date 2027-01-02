@@ -13,7 +13,7 @@ use indexmap::{IndexMap, IndexSet};
 use serde::Deserialize;
 use serde_json::json;
 use tokio::{
-    sync::Notify,
+    sync::{Notify, OnceCell},
     time::{Instant, sleep},
 };
 use url::Url;
@@ -40,7 +40,7 @@ use super::{
     request::{Cookie, Jar, Requests, cookies_of, read_state, save_state},
     scripts, selector, settings,
     sockets::{self, Sockets},
-    steps::{LastCall, Typing, record, record_typing, spend},
+    steps::{LastCall, Typing, record, record_typing, spend, stop_here},
     tracing::Tracing,
     value::{Fields, Flow, Host, Local, Stop, Value},
     values::unpack,
@@ -96,6 +96,7 @@ pub struct Context {
     /// Permissions by the origin that has them; without one, by all.
     granted: RefCell<IndexMap<Option<String>, IndexSet<String>>>,
     downloads: RefCell<Vec<Rc<Download>>>,
+    agent: OnceCell<String>,
     /// The service workers, each with the page that stands for it.
     services: RefCell<Vec<(Rc<Page>, Rc<Worker>)>>,
     /// What stands for the main process of an app made with Electron.
@@ -170,6 +171,7 @@ impl Context {
             changes: RefCell::default(),
             granted: RefCell::default(),
             downloads: RefCell::default(),
+            agent: OnceCell::new(),
             services: RefCell::default(),
             main: RefCell::default(),
             filming,
@@ -388,6 +390,15 @@ impl Context {
     }
 
     /// For requests that share the cookies of the pages.
+    /// How the browser introduces itself. It is asked once.
+    pub async fn user_agent(&self, world: &World) -> Flow<String> {
+        let ask = async || {
+            let agent = self.ask(world, "user_agent", &json!({})).await;
+            agent.and_then(|agent| parsed(agent.as_ref())).map_err(|error| failed("reading the user agent", &error))
+        };
+        self.agent.get_or_try_init(ask).await.cloned()
+    }
+
     pub async fn read_cookies(&self, world: &World) -> Flow<Vec<Cookie>> {
         let cookies = self.ask(world, "cookies", &json!({})).await;
         cookies.and_then(|cookies| parsed(cookies.as_ref())).map_err(|error| failed("reading the cookies", &error))
@@ -877,7 +888,7 @@ impl Host for Context {
                 }
                 "exposeBinding" | "exposeFunction" => {
                     let script = expose(&self.exposed, &world, &method, &arguments, &self.open_pages())?;
-                    let title = || format!("context.{method}('{}')", argument(&arguments, 0).to_text());
+                    let title = || format!("context.{method}('{}')", argument(&arguments, 0).label());
                     for page in self.open_pages() {
                         page.step(&world, title, "expose", params([("source", script.as_str().into())]), None).await?;
                     }
@@ -1038,7 +1049,7 @@ async fn change_routes(
         "unroute" => routes.remove(&url, &handler),
         _ => routes.clear(),
     }
-    let shown = if method == "unrouteAll" { String::new() } else { format!("'{}'", url.to_text()) };
+    let shown = if method == "unrouteAll" { String::new() } else { format!("'{}'", url.label()) };
     record(world, || format!("{}.{method}({shown})", owner.kind()), "call", async {
         for page in context.open_pages() {
             page.hold_requests(world).await;
@@ -1159,7 +1170,7 @@ pub async fn slow_down(world: &World, kind: &str, method: &str) {
 pub fn options(value: Option<&Value>) -> Fields {
     match value {
         Some(Value::Object(object)) => object.fields.borrow().clone(),
-        _ => Fields::new(),
+        _ => Fields::default(),
     }
 }
 
@@ -1250,8 +1261,18 @@ impl Page {
         [&self.routes, &self.context.routes]
     }
 
-    pub async fn read_response<T: serde::de::DeserializeOwned>(self: &Rc<Self>, world: &World, id: &str) -> Flow<T> {
-        let body = self.ask(world, "response_body", params([("id", id.into())]), None).await;
+    pub async fn read_response<T: serde::de::DeserializeOwned>(
+        self: &Rc<Self>,
+        world: &World,
+        id: &str,
+        is_step: bool,
+    ) -> Flow<T> {
+        const ACTION: &str = "response_body";
+        if !is_step {
+            let body = self.tell_plugin(world, ACTION, json!({ "id": id })).await?;
+            return parsed(body.as_ref()).map_err(|error| failed("reading a response", &error));
+        }
+        let body = self.ask(world, ACTION, params([("id", id.into())]), None).await;
         body.and_then(|body| parsed(body.as_ref())).map_err(|error| failed("reading a response", &error))
     }
 
@@ -1610,7 +1631,7 @@ impl Host for Page {
             if let Some(answer) = self.history.call(&world, &method, &first) {
                 return Ok(answer);
             }
-            let shown = first.to_text();
+            let shown = first.label();
             let given = options(Some(&first));
             let limit = given.get("timeout").and_then(Value::as_number).or(self.navigation_timeout.get());
             let until = given.get("waitUntil").and_then(Value::to_json);
@@ -1654,8 +1675,10 @@ impl Host for Page {
                     plain(self.step(&world, || "page.requestGC()".into(), "collect_garbage", Params::new(), None).await?)
                 }
                 "workers" => Value::list(self.workers.borrow().iter().map(|worker| Value::Host(Rc::clone(worker) as _))),
-                // Only a person watching could go on.
-                "pause" => Value::Undefined,
+                "pause" => {
+                    stop_here(&world).await;
+                    Value::Undefined
+                }
                 "viewportSize" => self.viewport.borrow().clone(),
                 "setViewportSize" => {
                     *self.viewport.borrow_mut() = Value::object(options(Some(&first)));
@@ -1701,6 +1724,8 @@ impl Host for Page {
                             .map_err(|error| failed("page.close()", &error))?;
                         self.end(&world);
                     }
+                    // Listeners hear of it before the test goes on.
+                    tokio::task::yield_now().await;
                     Value::Undefined
                 }
                 "setExtraHTTPHeaders" => {
@@ -2137,7 +2162,7 @@ impl Host for Locator {
                 }
                 "page" => Value::Host(Rc::clone(&self.page) as _),
                 "all" => {
-                    let count = self.read(&world, "count", &Fields::new(), none()).await?;
+                    let count = self.read(&world, "count", &Fields::default(), none()).await?;
                     let count = super::builtins::index(&count).unwrap_or(0);
                     let each = |index| self.narrowed(json!({ "kind": "nth", "index": index }), &format!("nth({index})"));
                     Value::list((0..count).map(each).collect::<Flow<Vec<_>>>()?)
@@ -2256,7 +2281,7 @@ impl Host for Locator {
                 "getAttribute" => self.read(&world, &method, &second, params([("name", first.to_text().into())])).await?,
                 name if PROPERTIES.iter().any(|(method, _)| *method == name) => {
                     // These answer at once, whatever limit they are given.
-                    let given = if matches!(name, "isVisible" | "isHidden") { Fields::new() } else { own };
+                    let given = if matches!(name, "isVisible" | "isHidden") { Fields::default() } else { own };
                     self.read(&world, name, &given, none()).await?
                 }
                 "screenshot" => {
@@ -2481,6 +2506,8 @@ pub struct Mismatch {
     pub title: String,
     pub expected: Option<Value>,
     pub received: Value,
+    /// Whether it is about a password.
+    pub is_secret: bool,
 }
 
 /// Waits until a check holds for a page or a locator.
@@ -2488,6 +2515,8 @@ pub async fn check(world: &World, subject: &Value, mut check: Check, timeout: Op
     #[derive(Deserialize)]
     struct Received {
         received: serde_json::Value,
+        #[serde(flatten)]
+        typed: Typed,
     }
     let locator = subject.as_host::<Locator>();
     let Some(page) = locator.as_ref().map(|locator| Rc::clone(&locator.page)).or_else(|| subject.as_host::<Page>()) else {
@@ -2505,15 +2534,25 @@ pub async fn check(world: &World, subject: &Value, mut check: Check, timeout: Op
     asked.extend(target.map(|target| ("target".to_owned(), target.into())));
     asked.extend(check.expected.as_ref().and_then(Value::to_json).map(|expected| ("expected".to_owned(), expected)));
     asked.extend(check.name.as_ref().and_then(Value::to_json).map(|name| ("name".to_owned(), name)));
+    let hide = |typed: Typed, value: Option<&Value>| {
+        if let Some(text) = value.and_then(Value::as_text).filter(|_| typed.is_secret) {
+            world.console.mask().add(text);
+        }
+    };
     let error = match page.ask(world, "expect", asked, timeout).await {
-        Ok(_) => return Ok(Ok(())),
+        Ok(answer) => {
+            hide(parsed(answer.as_ref()).unwrap_or_default(), check.expected.as_ref());
+            return Ok(Ok(()));
+        }
         Err(error) if error.code == ErrorCode::Timeout => error,
         Err(error) => return Err(failed(&title, &error)),
     };
-    let received = match serde_json::from_str::<Received>(&error.message) {
-        Ok(Received { received }) => Value::from_json(&received),
+    let (received, typed) = match serde_json::from_str::<Received>(&error.message) {
+        Ok(Received { received, typed }) => (Value::from_json(&received), typed),
         // The page itself stopped answering, and says so.
-        Err(_) => error.message.into(),
+        Err(_) => (error.message.into(), Typed::default()),
     };
-    Ok(Err(Mismatch { title, expected: check.expected, received }))
+    hide(typed, check.expected.as_ref());
+    hide(typed, Some(&received));
+    Ok(Err(Mismatch { title, expected: check.expected, received, is_secret: typed.is_secret }))
 }

@@ -4,14 +4,19 @@
 //! [`Message`]s from its stdout, one JSON object per line. Payloads stay raw JSON, so the engine
 //! routes calls without parsing what only the plugin understands.
 
+pub mod agent;
 pub mod ci;
 pub mod connection;
 pub mod event;
 pub mod files;
+pub mod format;
 pub mod machines;
 pub mod mask;
+pub mod report;
+pub mod secrets;
 pub mod sign_in;
 pub mod storage;
+pub mod studio;
 
 use std::io::ErrorKind;
 
@@ -141,6 +146,8 @@ pub mod phase {
     pub const REQUEST: &str = "request";
     /// It reacts to input, or runs a script or a command for the test.
     pub const HANDLE: &str = "handle";
+    /// The detail when the app did not answer an action, which may have had no effect then. The step says so.
+    pub const UNANSWERED: &str = "the app did not answer in time";
 
     // The test's.
     /// A pause of a fixed length.
@@ -178,11 +185,35 @@ pub struct Manifest {
     /// What it is besides something to test, such as [`connection::KIND`].
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub kinds: Vec<String>,
+    /// What can be set where it is named. EveryTest then refuses everything else.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub options: Option<Vec<Setting>>,
     #[serde(default)]
     pub actions: Vec<Action>,
 }
 
+/// An option of a plugin.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Setting {
+    pub name: String,
+    #[serde(default)]
+    pub description: String,
+}
+
 impl Manifest {
+    /// Whether it has all of these options, or which one it does not have.
+    pub fn accepts<'a>(&self, mut given: impl Iterator<Item = &'a String>) -> Result<(), PluginError> {
+        let Some(known) = &self.options else { return Ok(()) };
+        let names: Vec<_> = known.iter().map(|option| option.name.as_str()).collect();
+        let Some(strange) = given.find(|name| !names.contains(&name.as_str())) else { return Ok(()) };
+        let hint = match nearest(strange, &names) {
+            Some(near) => format!("Did you mean \"{near}\"?"),
+            None if names.is_empty() => "It has none.".to_owned(),
+            None => format!("It has {}.", names.join(", ")),
+        };
+        Err(PluginError::invalid(format!("there is no option \"{strange}\". {hint}")))
+    }
+
     /// What of it this program can use, or why it can use nothing.
     pub fn understood(mut self) -> Result<Self, String> {
         let theirs = self.protocol;
@@ -199,6 +230,24 @@ impl Manifest {
         self.actions.retain(|action| action.kind != ActionKind::Unknown);
         Ok(self)
     }
+}
+
+/// The one of `known` that somebody who wrote `word` most likely meant.
+fn nearest<'a>(word: &str, known: &[&'a str]) -> Option<&'a str> {
+    let distance = |other: &str| {
+        let mut row: Vec<usize> = (0..=other.chars().count()).collect();
+        for (i, one) in word.chars().enumerate() {
+            let mut before = std::mem::replace(&mut row[0], i + 1);
+            for (j, two) in other.chars().enumerate() {
+                let changed = before + usize::from(!one.eq_ignore_ascii_case(&two));
+                before = row[j + 1];
+                row[j + 1] = changed.min(before + 1).min(row[j] + 1);
+            }
+        }
+        row.last().copied().unwrap_or_default()
+    };
+    let (distance, near) = known.iter().map(|other| (distance(other), *other)).min()?;
+    (distance <= (word.chars().count() / 3).max(1)).then_some(near)
 }
 
 /// One thing a plugin can do. Agents and the typed test API are generated from these.
@@ -259,6 +308,18 @@ pub struct Typed {
     pub is_secret: bool,
 }
 
+/// The event that says where a text is about to go, as soon as that is known. It has a [`Destination`].
+pub const TYPING_INTO: &str = "typing_into";
+
+/// A step that fails or hangs has no [`Typed`]. With this its report can still show what is no secret.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Destination {
+    /// All of what the action types.
+    pub text: String,
+    /// Whether that is where a password goes.
+    pub is_secret: bool,
+}
+
 /// What a session begins with when a test asked for the fixture.
 #[derive(Debug, Default, Serialize, Deserialize)]
 #[serde(default)]
@@ -285,6 +346,10 @@ pub struct View {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub size: Option<[f64; 2]>,
 }
+
+/// An event by this name has a text that nobody should read, such as a password that the plugin made. It comes before the answer
+/// that has it.
+pub const SECRET: &str = "secret";
 
 /// An action by this name is called when a test fails.
 pub const VIEW: &str = "view";
@@ -447,6 +512,21 @@ mod tests {
         assert!(read(OLDEST_PROTOCOL).is_ok());
         assert!(read(PROTOCOL_VERSION + 1).unwrap_err().ends_with("Update EveryTest"));
         assert!(read(OLDEST_PROTOCOL - 1).unwrap_err().ends_with("Update the plugin"));
+    }
+
+    #[test]
+    fn an_option_that_is_not_there_is_refused_with_the_one_that_was_meant() {
+        let manifest = |options: &str| -> Manifest {
+            serde_json::from_str(&format!(r#"{{"name":"a","version":"1","protocol":1{options}}}"#)).unwrap()
+        };
+        let refused =
+            |options: &str, given: &str| manifest(options).accepts([given.to_owned()].iter()).map_err(|error| error.message);
+        let some = r#","options":[{"name":"channel"},{"name":"webhook"}]"#;
+        assert_eq!(refused(some, "channel"), Ok(()));
+        assert_eq!(refused(some, "chanel").unwrap_err(), "there is no option \"chanel\". Did you mean \"channel\"?");
+        assert_eq!(refused(some, "file").unwrap_err(), "there is no option \"file\". It has channel, webhook.");
+        assert_eq!(refused(r#","options":[]"#, "file").unwrap_err(), "there is no option \"file\". It has none.");
+        assert_eq!(refused("", "file"), Ok(()));
     }
 
     #[tokio::test]

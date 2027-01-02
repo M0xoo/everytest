@@ -6,7 +6,8 @@ mod client;
 use std::time::Duration;
 
 use everytest_plugin_sdk::{
-    Action, ActionKind, Events, Json, Plugin, PluginError, Result, Setup, Usage, VIEW, View, from_json, serve, to_json,
+    Action, ActionKind, Events, Json, Plugin, PluginError, Result, Setting, Setup, Usage, VIEW, View, from_json, serve, settings,
+    to_json,
 };
 use everytest_service_sdk::{Message, check, shown};
 use serde::Deserialize;
@@ -60,6 +61,13 @@ impl Plugin for Kafka {
 
     fn version(&self) -> &str {
         env!("CARGO_PKG_VERSION")
+    }
+
+    fn options(&self) -> Option<Vec<Setting>> {
+        settings(&[
+            ("server", "An image to start brokers from"),
+            ("url", "The address of a broker that runs already. One test at a time uses it"),
+        ])
     }
 
     fn actions(&self) -> Vec<Action> {

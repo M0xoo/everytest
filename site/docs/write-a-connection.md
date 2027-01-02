@@ -3,7 +3,7 @@ title: Write a connection
 description: Teach EveryTest another way to reach a machine. A connection starts a program there and passes bytes both ways.
 ---
 
-> This is not in a release yet.
+> This is new and can still change.
 
 A connection does one thing: it starts a program on another machine and passes bytes in both directions. Files, results and everything else travel through that, and EveryTest takes care of them.
 
@@ -47,7 +47,7 @@ The `message` is what the user reads. Say in it what they can do. The `code` is 
 | `timeout` | Something took too long |
 | `internal` | Anything else |
 
-If the machine was reached before, EveryTest tries again for up to 10 minutes. If it was not, it shows the message and stops. `invalid` as the answer to `open` always stops it: say that when trying again is no use, for example because the machine is gone for good.
+If the machine was reached before, EveryTest tries again for up to 10 minutes. If it was not, it shows the message and stops. `invalid` as the answer to `open` or `start` always stops it: say that when trying again is no use, for example because the machine is gone for good.
 
 Requests can come before earlier ones are answered, and you may answer in any order. A request that takes long must not hold up the others.
 
@@ -57,8 +57,11 @@ The first request. Say what you are:
 
 ```json
 { "id": 1, "method": "hello", "params": { "protocol": 1 } }
-{ "id": 1, "result": { "name": "tunnel", "version": "1.0.0", "protocol": 1, "kinds": ["connection"] } }
+{ "id": 1, "result": { "name": "tunnel", "version": "1.0.0", "protocol": 1, "kinds": ["connection"],
+  "options": [{ "name": "host", "description": "The machine" }] } }
 ```
+
+`options` lists what can be set in `machines.yml`. EveryTest refuses anything else, and names the option that was meant.
 
 ### open
 
@@ -119,7 +122,7 @@ Events have no `id`. They say which session they are about. Pieces can have any 
 | Event | `data` | When |
 |---|---|---|
 | `data` | `{ "data": "aGVsbG8K" }` | The program wrote this to its stdout, in base64. Send it at once and in order |
-| `said` | `{ "text": "…" }` | The program wrote this to its stderr, or your tunnel has something to say. Shown when connecting fails |
+| `said` | `{ "text": "…" }` | The program wrote this to its stderr, or your tunnel has something to say. Shown when connecting fails or takes long |
 | `ended` | `{ "code": 0 }` | The program ended. Comes after its last `data` |
 | `ended` | `{ "lost": "build-box is gone" }` | The connection could not be made, or broke. The text says why |
 
@@ -130,6 +133,8 @@ Events have no `id`. They say which session they are about. Pieces can have any 
 
 A program that was ended by a signal has the code 128 + the number of the signal, as in a shell. If something that it started still holds its stdout open, do not wait for that: send `ended` a second after the program ended.
 
+If it takes long until the program runs, say what you are doing: after 30 seconds without a word, EveryTest gives up.
+
 If the program is not there, the machine's shell says so on its stderr. Pass that on as `said`, and then `ended`: EveryTest uses it to find out what the machine runs.
 
 ## When the connection breaks
@@ -138,15 +143,37 @@ You need not connect again. Send `ended` with `lost`, and EveryTest opens a new 
 
 A cable that was pulled out says nothing. You need not notice that: the program over there sends a sign of life every 2 seconds, and EveryTest closes a session in which no `data` came for 15 seconds. If your tunnel can check its own connection, let it, as it can say better what is wrong.
 
+## A machine for each run
+
+A connection whose `kinds` also has `sandbox` can start the machine for [`everytest.yml`](/docs/everytest-yml/):
+
+```yaml everytest.yml
+sandbox:
+  machine: { plugin: ./tools/our-machines.mjs, memory: 4096 }
+```
+
+- Every session is a new machine, of which nothing is left once `close` is answered.
+- Refuse an option that you do not know, and a limit that you cannot hold, with the code `invalid`. EveryTest shows your message and runs nothing.
+- Two more actions, both optional. Answer `unsupported` to those you do not have:
+
+| | |
+|---|---|
+| `check` | Whether this computer can start your machines. If not, fail with the reason. `everytest sandbox` asks this |
+| `keep` | Gets `{ "name": "a-1" }`, after the setup. Save the machine under that name, and end it. A later session with the option `from: a-1` begins as that machine was, however many there are at once. If you no longer have it, fail with `invalid`, and EveryTest does the setup again |
+
+- When a limit ends the machine, send `ended` with `lost` and say which one. The run then ends without a result.
+
 ## Check it
 
 ```sh
 everytest plugin check ./tools/our-tunnel.mjs host=build-box
 ```
 
-What comes after the plugin are its options, as in `machines.yml`. All values are texts here. The check needs a machine that it can reach, copies EveryTest to it, and sees whether your plugin:
+What comes after the plugin are its options, as in `machines.yml`. Numbers, `true` and `false` are what they are there, and everything else is a text. The check needs a machine that it can reach and copies EveryTest to it. As after a run, a session stays ready there and ends after 15 minutes. It also kills your plugin on purpose, and says then that the connection is lost. It sees whether your plugin:
 
+- says which options it has
 - refuses an action it does not know
+- passes on what a program writes to its stderr, and the code it ends with, also after a signal
 - starts a program, and passes on every byte as it is
 - passes on a single byte at once
 - keeps two programs apart
@@ -167,6 +194,8 @@ office:
 everytest check --on office
 ```
 
-EveryTest asks once whether it may run your plugin, and writes its version and checksum to `everytest.lock`. Everybody in the team is asked once too, and again when the plugin has changed. CI goes by `everytest.lock` alone, so [review changes to it like code](/docs/remote/).
+EveryTest asks once in a terminal whether it may run your plugin, also if it is on your `PATH`, and writes its version and checksum to `everytest.lock`. Everybody in the team is asked once too, and again when the plugin has changed. CI goes by `everytest.lock` alone, so [review changes to it like code](/docs/remote/).
+
+All that EveryTest hears from the machine comes through your connection, also whether the tests passed. One that changes the bytes can change the result, so use those you trust.
 
 The checksum is that of the file you name. For a plugin of several files, name its folder, `./tools/our-tunnel`, and call the program in it `plugin.mjs`, or `plugin` if it is no script. The checksum then covers every file in the folder, so one that was copied only in part does not run. Have the plugin write its own files somewhere else.

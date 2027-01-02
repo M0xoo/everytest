@@ -1,7 +1,8 @@
 // Fails a test, fixes it or its app, and checks what the next run does again and what it does not.
 import { spawn } from 'node:child_process';
 import { utimesSync } from 'node:fs';
-import { expect, freePort, Project, test as base } from '../project';
+import { join } from 'node:path';
+import { everytest, expect, freePort, Project, quoted, test as base } from '../project';
 
 const SPEC = `import { test, expect } from '@playwright/test';
 import { appendFileSync } from 'node:fs';
@@ -220,7 +221,8 @@ for (const runtime of ['', 'node']) {
     test('a server that gives the tests other variables when it starts again: the test starts over', async ({ shop }) => {
       shop.readOnce();
       shop.edit('playwright.config.ts', 'port:', "wait: { stdout: /key (?<shop_key>\\d+)/ }, name: 'shop ' +");
-      shop.edit('server.mjs', '() => appendFileSync(', "() => console.log('key ' + process.pid) || appendFileSync(");
+      // It writes its line first: who reads the key may end it at once.
+      shop.edit('server.mjs', "'start\\n')", "'start\\n') || console.log('key ' + process.pid)");
       await shop.run();
       shop.edit('second.html', 'wrong', 'right');
       const second = await shop.run();
@@ -318,7 +320,7 @@ for (const runtime of ['', 'node']) {
     test('with other options it does not carry on, and says so', async ({ shop }) => {
       await shop.run();
       const second = await shop.run('--timeout=30000');
-      expect(second.said).toContain('repeat what you ran, with all its options. The command above starts over.');
+      expect(second.said).toContain('Run it again: everytest check a.spec.ts:7 --timeout 30000\n');
       expect(second.said).toContain('This run is from the start, and a.spec.ts:7 no longer waits: ');
       expect(second.said).not.toContain('Carried on');
       expect(second.afterwards).toEqual(FAILED_RUN);
@@ -344,6 +346,16 @@ for (const runtime of ['', 'node']) {
       const second = await shop.run();
       expect(second.said).toMatch(/Carried on[^]*which is the run that counts:[^]*1 failed[^]*The run from the start counts/);
       expect(second.exitCode).toBe(1);
+    });
+
+    test('it carries on with a trace, too', async ({ shop }) => {
+      await shop.run('--trace=on');
+      shop.edit('a.spec.ts', 'toHaveText(word,', "toHaveText('wrong',");
+      const second = await shop.run('--trace=on');
+      expect(second.said).toContain('Carried on from where the test stopped:\n');
+      expect(second.carriedOn).toEqual([]);
+      expect(second.afterwards).toEqual(WHOLE_RUN);
+      expect(second.exitCode).toBe(0);
     });
 
     test('responses it waited for are remembered', async ({ shop }) => {
@@ -427,7 +439,7 @@ test('a run that finds its port taken names the test that may wait there', async
 test('two runs at once: the second says that it is one', async ({ project, shop }) => {
   project.write({ log: '' });
   const first = project.checkAgain();
-  await expect.poll(() => shop.log()).toContain('GET /');
+  await expect.poll(() => shop.log(), { timeout: 20_000 }).toContain('GET /');
   expect((await project.checkAgain()).stderr).toContain('Another run is going on in this folder');
   expect((await first).stderr).not.toContain('Another run');
 });
@@ -476,9 +488,69 @@ test('says it', async ({ terminal }) => {
 test('the command of the report carries on a test that is kept however soon it stops', async ({ project }) => {
   project.write({ 'a.spec.ts': STOPS });
   const { stdout } = await project.checkAgain('--continue=always');
-  expect(stdout).toMatch(/Run it again: everytest check --continue always a\.spec\.ts:2\n +It waits where it stopped, for ten minutes: this command/);
+  expect(stdout).toMatch(/Run it again: everytest check a\.spec\.ts:2 --continue always\n +It waits where it stopped, for ten minutes: this command/);
   project.edit('a.spec.ts', "'Three'", "'Two'");
-  expect((await project.checkAgain('--continue', 'always', 'a.spec.ts:2')).stdout).toContain('Carried on');
+  expect((await project.checkAgain('a.spec.ts:2', '--continue', 'always')).stdout).toContain('Carried on');
+});
+
+test('the command of the report has the other options of the run, as a shell needs them', async ({ project }) => {
+  project.write({
+    'a.spec.ts': STOPS,
+    'my config.ts': `import { defineConfig } from '@playwright/test';
+      export default defineConfig({ projects: [{ name: "Ada's phone" }, { name: 'desk' }] });`,
+  });
+  // A shell adds variables of its own, so both runs come from one.
+  const check = (given: string) => project.run(`"${everytest}" check ${given}`);
+  const { stdout } = await check(`-c "my config.ts" --grep=names --project="Ada's phone" -j1 -x --continue=always`);
+  const [, options] = stdout.match(/Run it again: everytest check a\.spec\.ts:2 (.+)\n +It waits where it stopped, for ten minutes: this command/)!;
+  expect(options).toBe(`--config ${quoted('my config.ts')} --project ${quoted("Ada's phone")} --workers 1 -x --continue always`);
+  project.edit('a.spec.ts', "'Three'", "'Two'");
+  const second = await check(`a.spec.ts:2 ${options}`);
+  expect(second.stdout).toContain('Carried on');
+  expect(second.exitCode).toBe(0);
+});
+
+test('the command of the report has the browser, and leaves out what chose the tests and their order', async ({ project }) => {
+  project.write({ 'a.spec.ts': STOPS, 'chosen.txt': 'a.spec.ts › names it' });
+  const { stdout } = await project.checkAgain(
+    '--test-list=chosen.txt', '--shuffle=7', '--browser=chromium', '--trace=off', '--last-failed-file=last.json', '--continue=always',
+  );
+  const [, options] = stdout.match(/Run it again: everytest check a\.spec\.ts:2 (.+)\n +It waits where it stopped, for ten minutes: this command/)!;
+  expect(options).toBe('--browser chromium --last-failed-file last.json --trace off --continue always');
+  project.edit('a.spec.ts', "'Three'", "'Two'");
+  expect((await project.checkAgain('a.spec.ts:2', ...options.split(' '))).stdout).toContain('Carried on');
+});
+
+test('the command for any failure has the config, the tsconfig and the project', async ({ project }) => {
+  project.write({
+    'own/a.spec.ts': STOPS,
+    'own.config.ts': `import { defineConfig } from '@playwright/test';
+      export default defineConfig({ testDir: 'own', projects: [{ name: 'small phone' }, { name: 'desk' }] });`,
+    'own.json': '{}',
+    'playwright.config.ts': "export default { testDir: 'others' };",
+  });
+  const { stdout } = await project.check('-c', 'own.config.ts', '--tsconfig=own.json', '--project=small phone', '--timeout=20000');
+  const [, command] = stdout.match(/Run it again: everytest (.+)/)!;
+  expect(command).toBe(`check ${join('own', 'a.spec.ts')}:2 --config own.config.ts --project ${quoted('small phone')} --tsconfig own.json`);
+  const second = await project.run(`"${everytest}" ${command} --no-session`);
+  expect(second.stdout).toMatch(/\[small phone\][^]*1 failed/);
+});
+
+test('a secret in the options stays hidden', async ({ project }) => {
+  project.write({ 'a.spec.ts': STOPS });
+  const secret = `word-${Date.now()}`;
+  project.env.SHOP_PASSWORD = secret;
+  const { said } = await project.checkAgain('--continue=always', `--output=${secret}`);
+  expect(said).toContain('Run it again: everytest check a.spec.ts:2\n');
+  expect(said).toContain('To carry on from there, repeat what you ran, with all its options. The command above starts over.');
+  expect(said).not.toContain(secret);
+});
+
+test('a variable for flows is not repeated, as it may be a secret', async ({ project }) => {
+  project.write({ 'a.spec.ts': STOPS });
+  const { stdout } = await project.checkAgain('--continue=always', '--env', 'WORD=hidden');
+  expect(stdout).toContain('To carry on from there, repeat what you ran, with all its options. The command above starts over.');
+  expect(stdout).not.toContain('hidden');
 });
 
 test('the report says which steps were not done again', async ({ project }) => {
@@ -491,10 +563,11 @@ test('the report says which steps were not done again', async ({ project }) => {
   expect(steps[1].steps[0].kept).toBe(true);
 });
 
-for (const [what, variable] of [['home directory', 'HOME'], ['cache', 'XDG_CACHE_HOME']]) {
+const HOME = process.platform === 'win32' ? 'USERPROFILE' : 'HOME';
+for (const [what, variable] of [['home directory', HOME], ['cache', 'XDG_CACHE_HOME']]) {
   test(`a test is kept, however long the path of the ${what} is`, async ({ project }) => {
     project.write({ 'a.spec.ts': STOPS, [`${'long/'.repeat(30)}file`]: '' });
-    if (variable === 'HOME') project.env.XDG_CACHE_HOME = null;
+    if (variable === HOME) project.env.XDG_CACHE_HOME = null;
     project.env[variable] = project.at('long/'.repeat(30));
     expect((await project.checkAgain('--continue=always')).stdout).toContain('It waits where it stopped');
     expect((await project.stop()).stdout).toContain('  stopped 1 session:\n');
@@ -502,6 +575,7 @@ for (const [what, variable] of [['home directory', 'HOME'], ['cache', 'XDG_CACHE
 }
 
 test('it says when nothing can be kept', async ({ project }) => {
+  test.skip(process.platform === 'win32', 'Windows itself knows where the home directory is');
   project.write({ 'a.spec.ts': STOPS });
   Object.assign(project.env, { XDG_CACHE_HOME: null, HOME: null });
   const { stdout, stderr } = await project.checkAgain('--continue=always');

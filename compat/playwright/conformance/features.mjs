@@ -6,7 +6,7 @@ import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, join, resolve } from 'node:path';
 
-const PLAYWRIGHT = [resolve(import.meta.dirname, 'node_modules/.bin/playwright'), 'test'];
+const PLAYWRIGHT = [process.execPath, resolve(import.meta.dirname, 'node_modules/@playwright/test/cli.js'), 'test'];
 const EVERYTEST = [resolve(process.argv[2]), 'check', '--no-session'];
 
 /** How every run of every test ended, by its name. */

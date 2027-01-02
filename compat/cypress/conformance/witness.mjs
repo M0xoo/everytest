@@ -24,7 +24,8 @@ export function witness(request, url, body) {
   if (/image\/avif/.test(headers.accept)) headers.accept = headers.accept.startsWith('text/html') ? 'as for a page' : 'as for a picture';
   // Some versions of Cypress send an empty one.
   if (headers.cookie !== undefined) headers.cookie = ownCookies(headers.cookie) || undefined;
-  const waited = url.pathname === '/effect/later' ? { waited: Date.now() - last >= 400 } : {};
+  // The first one only begins the time: what came before it was another test.
+  const waited = url.pathname === '/effect/later' && !url.searchParams.has('first') ? { waited: Date.now() - last >= 400 } : {};
   last = Date.now();
   write({ for: test, request: [request.method, url.pathname + url.search, headers, body], ...waited });
 }
@@ -77,6 +78,9 @@ export function watched(test) {
   pages.set(test, page);
   return `<script>(${recorder})(${JSON.stringify(test)}, ${page})</script>`;
 }
+
+/** What the reporters in `options/` write, for a later run there to read. */
+export const forget = () => rmSync(join(directory, 'options/cypress/written'), { recursive: true, force: true });
 
 export function begin(path) {
   for (const old of [path, WRITTEN, PICTURES]) rmSync(old, { recursive: true, force: true });

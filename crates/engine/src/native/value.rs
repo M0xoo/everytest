@@ -2,6 +2,7 @@
 
 use std::{
     any::Any,
+    borrow::Cow,
     cell::{Cell, RefCell},
     collections::HashMap,
     fmt::Write,
@@ -14,6 +15,7 @@ use std::{
 
 use everytest_language::{Class, Function, Imported, Name, Position, SYMBOL};
 use indexmap::IndexMap;
+use serde::de::{DeserializeSeed, Deserializer, MapAccess, SeqAccess, Visitor};
 use tokio::sync::Notify;
 
 use super::{
@@ -24,7 +26,7 @@ use super::{
 };
 
 pub type Local<T> = Pin<Box<dyn Future<Output = T>>>;
-pub type Fields = IndexMap<Name, Value>;
+pub type Fields = IndexMap<Name, Value, foldhash::fast::RandomState>;
 pub type Flow<T> = Result<T, Stop>;
 
 #[derive(Clone, Default)]
@@ -58,6 +60,11 @@ pub fn missed() -> Vec<String> {
     MISSED.take()
 }
 
+/// Notes something that is not done here as JavaScript does it, where no error can be given. Node runs the file then.
+pub fn miss(what: impl std::fmt::Display) {
+    MISSED.with_borrow_mut(|missed| missed.push(format!("{what} is not supported by EveryTest yet")));
+}
+
 pub fn has_missed_nothing() -> bool {
     MISSED.with_borrow(Vec::is_empty)
 }
@@ -80,18 +87,53 @@ pub struct Regex {
     pub source: Name,
     pub flags: Name,
     compiled: regress::Regex,
+    /// `lastIndex`, which counts only with the flags `g` and `y`.
+    pub last: Cell<usize>,
 }
 
 impl Regex {
     pub fn new(source: Name, flags: Name) -> Result<Self, String> {
+        let mut sorted: Vec<char> = flags.chars().collect();
+        sorted.sort_unstable();
+        let is_known = |flag: &char| "dgimsuvy".contains(*flag);
+        if !sorted.iter().all(is_known)
+            || sorted.windows(2).any(|pair| pair[0] == pair[1])
+            || flags.contains('u') && flags.contains('v')
+        {
+            return Err("invalid flags".to_owned());
+        }
+        let flags = Name::from(sorted.into_iter().collect::<String>());
         // Where to begin is up to whoever uses it.
         let relevant: String = flags.chars().filter(|flag| !matches!(flag, 'g' | 'y' | 'd')).collect();
         let compiled = regress::Regex::with_flags(&source, relevant.as_str()).map_err(|error| error.to_string())?;
-        Ok(Self { source, flags, compiled })
+        Ok(Self { source, flags, compiled, last: Cell::default() })
     }
 
     pub fn matches(&self, text: &str) -> bool {
-        self.compiled.find(text).is_some()
+        let is_halved = !self.flags.contains(['u', 'v']) && self.source.is_ascii() && !self.source.contains("\\u");
+        self.compiled.find(&if is_halved { halved(text) } else { text.into() }).is_some()
+    }
+
+    /// Whether JavaScript finds something else from the byte `from` on, as without a flag for it some characters, such as
+    /// most emoji, are two there.
+    pub fn is_split(&self, text: &str, from: usize) -> bool {
+        if self.flags.contains(['u', 'v']) || matches!(halved(text), Cow::Borrowed(_)) {
+            return false;
+        }
+        if self.flags.contains('y') || !self.source.is_ascii() || self.source.contains("\\u") {
+            return true;
+        }
+        let halves = halved(text);
+        let place = |at: usize| halved(&text[..at]).len();
+        let mut others = self.compiled.find_from(&halves, place(from));
+        for found in self.compiled.find_from(text, from) {
+            let Some(other) = others.next() else { return true };
+            let ranges = found.groups().map(|group| group.map(|range| place(range.start)..place(range.end)));
+            if found.range().is_empty() || !ranges.eq(other.groups()) {
+                return true;
+            }
+        }
+        others.next().is_some()
     }
 
     pub fn is_global(&self) -> bool {
@@ -103,12 +145,20 @@ impl Regex {
     }
 }
 
+/// `text` with two characters that no pattern knows by name for every one that JavaScript takes for two.
+fn halved(text: &str) -> Cow<'_, str> {
+    let is_two = |character: char| character.len_utf16() > 1;
+    if text.contains(is_two) { text.replace(is_two, "\u{e000}\u{e001}").into() } else { text.into() }
+}
+
 /// The items of a list, which is what most of its uses are about.
 #[derive(Default)]
 pub struct List {
     items: RefCell<Vec<Value>>,
     /// Whatever it has by name, such as the `groups` of a match.
     pub members: RefCell<Fields>,
+    /// Whether some of its places were never given anything, which JavaScript tells from `undefined`.
+    pub has_gaps: Cell<bool>,
 }
 
 impl Deref for List {
@@ -123,11 +173,63 @@ impl Deref for List {
 pub struct Object {
     pub class: Option<Rc<ClassValue>>,
     pub fields: RefCell<Fields>,
+    /// `Path` and `PATH` are the same field, as in the environment on Windows.
+    pub ignores_case: bool,
+}
+
+impl Object {
+    /// Whether it has a method that JavaScript asks for its text or its number.
+    fn says_what_it_is(&self) -> bool {
+        let is_one = |name: &str| matches!(name, "toString" | "valueOf") || name.starts_with(SYMBOL);
+        self.fields.borrow().keys().any(|name| is_one(name)) || self.class.as_ref().is_some_and(|class| class.has_method(&is_one))
+    }
+
+    /// Whether it was written with `get` or `set`: those are fields too, unlike the ones of a class.
+    pub fn has_accessors(&self) -> bool {
+        self.class.as_ref().is_some_and(|class| &*class.class.name == "Object" && !class.class.methods.is_empty())
+    }
+
+    /// Its fields as JavaScript lists them: numbers come first, and what is private or has a symbol for a name does not come.
+    pub fn shown(&self) -> Vec<(Name, Value)> {
+        let is_private = |name: &str| self.class.is_some() && name.starts_with('#');
+        let fields = self.fields.borrow();
+        let fields = fields.iter().filter(|(name, _)| !name.starts_with(SYMBOL) && !is_private(name));
+        let mut fields: Vec<_> = fields.map(|(name, value)| (Arc::clone(name), value.clone())).collect();
+        let number = |name: &str| name.parse::<u32>().ok().filter(|number| *number < u32::MAX && number.to_string() == name);
+        if fields.iter().any(|(name, _)| name.starts_with(|first: char| first.is_ascii_digit())) {
+            fields.sort_by_key(|(name, _)| number(name).unwrap_or(u32::MAX));
+        }
+        fields
+    }
+
+    /// Whether it has the member `name`, itself or from its class.
+    pub fn has(&self, name: &str) -> bool {
+        self.fields.borrow().contains_key(name)
+            || self.class.as_ref().is_some_and(|class| class.has_method(&|known| known == name))
+    }
+
+    /// What the field `name` is called here.
+    pub fn key(&self, name: Name) -> Name {
+        if !self.ignores_case {
+            return name;
+        }
+        self.fields.borrow().keys().find(|known| known.eq_ignore_ascii_case(&name)).cloned().unwrap_or(name)
+    }
+
+    pub fn get(&self, name: &str) -> Option<Value> {
+        let fields = self.fields.borrow();
+        if self.ignores_case {
+            return fields.iter().find(|(known, _)| known.eq_ignore_ascii_case(name)).map(|(_, value)| value.clone());
+        }
+        fields.get(name).cloned()
+    }
 }
 
 pub struct Closure {
     pub function: Arc<Function>,
     pub scope: Rc<Scope>,
+    /// The class it is a method of, if it was taken from an object.
+    pub class: Option<Rc<ClassValue>>,
 }
 
 /// What decorators made of the parts of a class that belong to its objects.
@@ -151,6 +253,13 @@ pub struct ClassValue {
 }
 
 type Body = dyn Fn(Rc<World>, Vec<Value>) -> Local<Flow<Value>>;
+
+impl ClassValue {
+    fn has_method(&self, is_one: &impl Fn(&str) -> bool) -> bool {
+        self.class.methods.iter().any(|method| !method.is_static && is_one(&method.name))
+            || self.parent.as_ref().is_some_and(|parent| parent.has_method(is_one))
+    }
+}
 
 pub struct Native {
     pub name: &'static str,
@@ -310,6 +419,83 @@ impl Scope {
     }
 }
 
+/// Reads JSON into values. It knows the names of fields it met, as those of a list have the same ones.
+struct Reading<'n>(&'n mut Vec<Name>);
+
+impl Reading<'_> {
+    fn name(&mut self, name: &str) -> Name {
+        /// More are looked through more slowly than they are made.
+        const MOST: usize = 16;
+        if let Some(known) = self.0.iter().find(|known| ***known == *name) {
+            return Arc::clone(known);
+        }
+        let name = Name::from(name);
+        if self.0.len() < MOST {
+            self.0.push(Arc::clone(&name));
+        }
+        name
+    }
+}
+
+impl<'de> DeserializeSeed<'de> for Reading<'_> {
+    type Value = Value;
+
+    fn deserialize<D: Deserializer<'de>>(self, reader: D) -> Result<Value, D::Error> {
+        reader.deserialize_any(self)
+    }
+}
+
+impl<'de> Visitor<'de> for Reading<'_> {
+    type Value = Value;
+
+    fn expecting(&self, formatter: &mut std::fmt::Formatter) -> std::fmt::Result {
+        formatter.write_str("any valid JSON value")
+    }
+
+    fn visit_unit<E>(self) -> Result<Value, E> {
+        Ok(Value::Null)
+    }
+
+    fn visit_bool<E>(self, value: bool) -> Result<Value, E> {
+        Ok(value.into())
+    }
+
+    #[expect(clippy::cast_precision_loss, reason = "numbers are what JavaScript has for counting")]
+    fn visit_i64<E>(self, value: i64) -> Result<Value, E> {
+        Ok(Value::Number(value as f64))
+    }
+
+    #[expect(clippy::cast_precision_loss, reason = "numbers are what JavaScript has for counting")]
+    fn visit_u64<E>(self, value: u64) -> Result<Value, E> {
+        Ok(Value::Number(value as f64))
+    }
+
+    fn visit_f64<E>(self, value: f64) -> Result<Value, E> {
+        Ok(value.into())
+    }
+
+    fn visit_str<E>(self, value: &str) -> Result<Value, E> {
+        Ok(value.into())
+    }
+
+    fn visit_seq<A: SeqAccess<'de>>(self, mut items: A) -> Result<Value, A::Error> {
+        let mut list = Vec::new();
+        while let Some(item) = items.next_element_seed(Reading(self.0))? {
+            list.push(item);
+        }
+        Ok(Value::list(list))
+    }
+
+    fn visit_map<A: MapAccess<'de>>(mut self, mut entries: A) -> Result<Value, A::Error> {
+        let mut fields = Fields::default();
+        while let Some(name) = entries.next_key::<std::borrow::Cow<str>>()? {
+            let name = self.name(&name);
+            fields.insert(name, entries.next_value_seed(Reading(self.0))?);
+        }
+        Ok(Value::object(fields))
+    }
+}
+
 impl From<bool> for Value {
     fn from(value: bool) -> Self {
         Self::Bool(value)
@@ -339,11 +525,11 @@ impl From<String> for Value {
 
 impl Value {
     pub fn list(items: impl IntoIterator<Item = Value>) -> Self {
-        Self::List(Rc::new(List { items: RefCell::new(items.into_iter().collect()), members: RefCell::default() }))
+        Self::List(Rc::new(List { items: RefCell::new(items.into_iter().collect()), ..List::default() }))
     }
 
     pub fn object(fields: Fields) -> Self {
-        Self::Object(Rc::new(Object { class: None, fields: RefCell::new(fields) }))
+        Self::Object(Rc::new(Object { fields: RefCell::new(fields), ..Object::default() }))
     }
 
     pub fn native<F>(name: &'static str, body: impl Fn(Rc<World>, Vec<Value>) -> F + 'static) -> Self
@@ -353,13 +539,24 @@ impl Value {
         Self::Native(Rc::new(Native {
             name,
             body: Box::new(move |world, arguments| Box::pin(body(world, arguments))),
-            members: Fields::new(),
+            members: Fields::default(),
         }))
     }
 
     /// A native function that needs nothing but its arguments.
     pub fn pure(name: &'static str, body: impl Fn(&[Value]) -> Flow<Value> + 'static) -> Self {
         Self::native(name, move |_, arguments| std::future::ready(body(&arguments)))
+    }
+
+    /// Reads JSON as it was sent or written.
+    pub fn parse(json: &[u8]) -> Flow<Self> {
+        Self::read(json).map_err(|error| Stop::named("SyntaxError", format!("invalid JSON: {error}")))
+    }
+
+    pub fn read(json: &[u8]) -> serde_json::Result<Self> {
+        let mut reader = serde_json::Deserializer::from_slice(json);
+        let value = Reading(&mut Vec::new()).deserialize(&mut reader)?;
+        reader.end().map(|()| value)
     }
 
     pub fn from_json(json: &serde_json::Value) -> Self {
@@ -387,10 +584,8 @@ impl Value {
                 items.borrow().iter().map(|item| item.to_json().unwrap_or(serde_json::Value::Null)).collect::<Vec<_>>().into()
             }
             Self::Object(object) => {
-                let fields = object.fields.borrow();
-                let fields = fields.iter().filter(|(name, _)| !name.starts_with(SYMBOL));
-                let fields = fields.filter_map(|(name, value)| Some((name.to_string(), value.to_json()?)));
-                serde_json::Value::Object(fields.collect())
+                let fields = object.shown().into_iter();
+                serde_json::Value::Object(fields.filter_map(|(name, value)| Some((name.to_string(), value.to_json()?))).collect())
             }
             Self::Error(_) => serde_json::json!({}),
             Self::Undefined | Self::Function(_) | Self::InPage(_) | Self::Class(_) | Self::Native(_) | Self::Promise(_) => {
@@ -425,7 +620,7 @@ impl Value {
     /// A field of an object, or undefined.
     pub fn field(&self, name: &str) -> Value {
         match self {
-            Self::Object(object) => object.fields.borrow().get(name).cloned().unwrap_or_default(),
+            Self::Object(object) => object.get(name).unwrap_or_default(),
             _ => Self::Undefined,
         }
     }
@@ -446,12 +641,18 @@ impl Value {
             Self::Null => 0.0,
             Self::Bool(value) => f64::from(*value),
             Self::Number(value) => *value,
-            Self::Text(text) => {
-                let text = text.trim();
-                if text.is_empty() { 0.0 } else { text.parse().unwrap_or(f64::NAN) }
-            }
-            _ => f64::NAN,
+            Self::Text(text) => text_to_number(text),
+            Self::Undefined => f64::NAN,
+            other => text_to_number(&other.to_text()),
         }
+    }
+
+    /// Its text where nothing depends on it, such as in the title of a step.
+    pub fn label(&self) -> String {
+        let count = MISSED.with_borrow(Vec::len);
+        let text = self.to_text();
+        MISSED.with_borrow_mut(|missed| missed.truncate(count));
+        text
     }
 
     /// What it is inside a template or next to a `+`.
@@ -466,12 +667,28 @@ impl Value {
             Self::List(items) => {
                 let items = items.borrow();
                 let texts = items.iter().map(|item| if item.is_nothing() { String::new() } else { item.to_text() });
-                texts.collect::<Vec<_>>().join(",")
+                deeper(|| texts.collect::<Vec<_>>().join(","))
             }
+            Self::Error(error) if error.message.is_empty() => error.name.to_string(),
+            Self::Error(error) if error.name.is_empty() => error.message.clone(),
             Self::Error(error) => format!("{}: {}", error.name, error.message),
-            Self::Host(host) => host.describe(),
-            Self::Object(_) | Self::Promise(_) => "[object Object]".to_owned(),
-            Self::Function(_) | Self::Native(_) | Self::Class(_) | Self::InPage(_) => "function".to_owned(),
+            Self::Host(host) => {
+                if host.type_name() == "symbol" {
+                    miss("the text of a symbol");
+                }
+                host.describe()
+            }
+            Self::Object(object) => {
+                if object.says_what_it_is() {
+                    miss("the text of an object with a method for it");
+                }
+                "[object Object]".to_owned()
+            }
+            Self::Promise(_) => "[object Promise]".to_owned(),
+            Self::Function(_) | Self::Native(_) | Self::Class(_) | Self::InPage(_) => {
+                miss("the text of a function");
+                "function".to_owned()
+            }
         }
     }
 
@@ -490,6 +707,7 @@ impl Value {
             Self::Bool(_) => "boolean",
             Self::Number(_) => "number",
             Self::Text(_) => "string",
+            Self::Native(native) if matches!(native.name, "JSON" | "Math" | "console") => "object",
             Self::Function(_) | Self::Native(_) | Self::Class(_) | Self::InPage(_) => "function",
             Self::Host(_) if self.as_host::<Remote>().is_some_and(|remote| remote.is_callable) => "function",
             Self::Host(host) => host.type_name(),
@@ -515,7 +733,9 @@ impl Value {
             (Self::Regex(a), Self::Regex(b)) => Rc::ptr_eq(a, b),
             (Self::List(a), Self::List(b)) => Rc::ptr_eq(a, b),
             (Self::Object(a), Self::Object(b)) => Rc::ptr_eq(a, b),
-            (Self::Function(a), Self::Function(b)) => Rc::ptr_eq(a, b),
+            (Self::Function(a), Self::Function(b)) => {
+                Rc::ptr_eq(a, b) || a.class.is_some() && Arc::ptr_eq(&a.function, &b.function) && Rc::ptr_eq(&a.scope, &b.scope)
+            }
             (Self::Class(a), Self::Class(b)) => Rc::ptr_eq(a, b),
             (Self::Native(a), Self::Native(b)) => Rc::ptr_eq(a, b),
             (Self::Error(a), Self::Error(b)) => Rc::ptr_eq(a, b),
@@ -529,12 +749,17 @@ impl Value {
 
     /// `==`
     pub fn is_loosely_same(&self, other: &Self) -> bool {
+        let is_plain = |value: &Self| matches!(value.type_name(), "number" | "boolean" | "string" | "bigint" | "symbol");
         match (self, other) {
             _ if self.is_nothing() || other.is_nothing() => self.is_nothing() && other.is_nothing(),
             (Self::Number(_) | Self::Bool(_) | Self::Text(_), Self::Number(_) | Self::Bool(_) | Self::Text(_))
                 if self.type_name() != other.type_name() =>
             {
                 self.to_number() == other.to_number()
+            }
+            _ if is_plain(self) != is_plain(other) => {
+                miss("`==` between an object and a value that is none");
+                false
             }
             _ => self.is_same(other),
         }
@@ -636,6 +861,53 @@ fn write_quoted(out: &mut String, text: &str) {
 fn number_to_json(value: f64) -> serde_json::Value {
     const LARGEST: f64 = 9_007_199_254_740_991.0;
     if value.fract() == 0.0 && value.abs() <= LARGEST { (value as i64).into() } else { value.into() }
+}
+
+/// Lists may hold themselves.
+fn deeper(work: impl FnOnce() -> String) -> String {
+    const DEEPEST: usize = 100;
+    thread_local!(static DEPTH: Cell<usize> = const { Cell::new(0) });
+    if DEPTH.get() == DEEPEST {
+        miss("the text of a list this deep");
+        return String::new();
+    }
+    DEPTH.set(DEPTH.get() + 1);
+    let text = work();
+    DEPTH.set(DEPTH.get() - 1);
+    text
+}
+
+/// What JavaScript takes for space at the ends of a text.
+pub fn is_space(character: char) -> bool {
+    character == '\u{feff}' || character != '\u{85}' && character.is_whitespace()
+}
+
+/// `Number(text)`
+#[expect(clippy::cast_precision_loss, reason = "checked to fit")]
+fn text_to_number(text: &str) -> f64 {
+    let text = text.trim_matches(is_space);
+    for (radix, starts) in [(16, ["0x", "0X"]), (8, ["0o", "0O"]), (2, ["0b", "0B"])] {
+        if let Some(digits) = starts.iter().find_map(|start| text.strip_prefix(start)) {
+            let is_whole = !digits.is_empty() && digits.chars().all(|digit| digit.is_digit(radix));
+            return if !is_whole {
+                f64::NAN
+            } else if let Ok(number) = u64::from_str_radix(digits, radix)
+                && number < 1 << 53
+            {
+                number as f64
+            } else {
+                miss("a number this long in another base");
+                f64::NAN
+            };
+        }
+    }
+    match text {
+        "" => 0.0,
+        "Infinity" | "+Infinity" => f64::INFINITY,
+        "-Infinity" => f64::NEG_INFINITY,
+        _ if text.contains(|character: char| !matches!(character, '0'..='9' | '+' | '-' | '.' | 'e' | 'E')) => f64::NAN,
+        _ => text.parse().unwrap_or(f64::NAN),
+    }
 }
 
 pub fn number_to_text(value: f64) -> String {
@@ -748,10 +1020,55 @@ mod tests {
     use super::*;
 
     #[test]
+    fn json_is_read_as_serde_reads_it() {
+        let nested = format!("{}1{}", "[".repeat(100), "]".repeat(100));
+        let too_deep = "[".repeat(200);
+        let documents = [
+            r#"{"b": [1, -0.0, 2.5e3, 18446744073709551615, 123456789012345678901234567890], "a": null, "b\u00e9\n": "\ud83d\ude00"}"#,
+            r#"[{"id": 1, "id": 2, "x": true}, {"x": false, "id": {}}, []]"#,
+            " \"text\" ",
+            "null",
+            &nested,
+            // What is no JSON is refused with the same words.
+            "",
+            "[1,]",
+            "{\"a\": 1} x",
+            "{1: 2}",
+            "\"\\ud800\"",
+            "1e999",
+            "[1",
+            &too_deep,
+        ];
+        for json in documents {
+            let ours = Value::parse(json.as_bytes()).map(|value| value.to_json().unwrap().to_string());
+            let known = serde_json::from_str::<serde_json::Value>(json);
+            let known = known.map(|value| Value::from_json(&value).to_json().unwrap().to_string());
+            assert_eq!(ours.map_err(|stop| stop.message()), known.map_err(|error| format!("invalid JSON: {error}")), "{json}");
+        }
+    }
+
+    #[test]
+    fn many_names_of_fields_are_all_kept() {
+        let fields: Vec<_> = (0..40).map(|i| format!("\"field {i}\":{i}")).collect();
+        let json = format!("{{{}}}", fields.join(","));
+        assert_eq!(Value::parse(json.as_bytes()).unwrap_or_default().to_json().unwrap().to_string(), json);
+    }
+
+    #[test]
     fn numbers_read_as_in_javascript() {
         let shown = [1.0, 0.5, -0.0, 1e21, 1e-7, f64::NAN, f64::NEG_INFINITY].map(number_to_text);
         assert_eq!(shown, ["1", "0.5", "0", "1e+21", "1e-7", "NaN", "-Infinity"]);
         assert_eq!(Value::Number(3.0).to_json().unwrap().to_string(), "3");
+    }
+
+    #[test]
+    fn the_environment_on_windows_ignores_case() {
+        let environment = Object { ignores_case: true, ..Object::default() };
+        environment.fields.borrow_mut().insert("SYSTEMROOT".into(), "C:\\Windows".into());
+        assert_eq!(environment.get("SystemRoot").unwrap().show(), environment.get("SYSTEMROOT").unwrap().show());
+        assert_eq!(&*environment.key("SystemRoot".into()), "SYSTEMROOT");
+        assert_eq!(&*environment.key("Other".into()), "Other");
+        assert!(environment.get("Other").is_none());
     }
 
     #[test]

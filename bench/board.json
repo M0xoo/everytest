@@ -4,7 +4,8 @@
     "linux-small": "GitHub Actions, Ubuntu 24.04, 2 processors",
     "android": "GitHub Actions, Ubuntu 24.04, 4 processors, an Android 36 emulator",
     "iphone": "GitHub Actions, macOS 26, 3 processors, an iPhone 17 Pro simulator, Xcode 26.6",
-    "android-34": "GitHub Actions, Ubuntu 24.04, 4 processors, an Android 34 emulator"
+    "android-34": "GitHub Actions, Ubuntu 24.04, 4 processors, an Android 34 emulator",
+    "windows": "GitHub Actions, Windows Server 2025, 4 processors"
   },
   "results": [
     {
@@ -206,7 +207,8 @@
       "app": null
     },
     {
-      "id": "android",
+      "effect": null,
+      "app": null,
       "platform": "android",
       "suite": "Maestro's Wikipedia flows",
       "tool": "Maestro",
@@ -218,7 +220,7 @@
         "tool": "2.14.0",
         "everytest": "0.0.1"
       },
-      "commit": "9964cf0",
+      "commit": "5c1897b",
       "same": [
         2,
         2
@@ -226,25 +228,25 @@
       "total": {
         "tool": {
           "rounds": 10,
-          "median": 55.83,
-          "low": 54.41,
-          "high": 57.67
+          "median": 50.73,
+          "low": 50.15,
+          "high": 52.44
         },
         "everytest": {
           "rounds": 10,
-          "median": 23.185,
-          "low": 22.33,
-          "high": 23.45
+          "median": 20.885,
+          "low": 20.53,
+          "high": 21.23
         }
       },
-      "run": 52396324310,
+      "run": 52849597614,
       "machine": "android",
-      "date": "2026-12-28",
-      "effect": null,
-      "app": null
+      "date": "2026-12-30",
+      "id": "android"
     },
     {
-      "id": "android-each",
+      "effect": null,
+      "app": null,
       "platform": "android",
       "suite": "Maestro's Wikipedia flows",
       "tool": "Maestro",
@@ -256,7 +258,7 @@
         "tool": "2.14.0",
         "everytest": "0.0.1"
       },
-      "commit": "9964cf0",
+      "commit": "5c1897b",
       "same": [
         2,
         2
@@ -264,40 +266,40 @@
       "total": {
         "tool": {
           "rounds": 10,
-          "median": 64.465,
-          "low": 63.75,
-          "high": 65.7
+          "median": 59.07,
+          "low": 57.64,
+          "high": 60.4
         },
         "everytest": {
           "rounds": 10,
-          "median": 23.56,
-          "low": 23.18,
-          "high": 24
+          "median": 21.305,
+          "low": 21.09,
+          "high": 21.7
         }
       },
-      "run": 52396324310,
+      "run": 52849597614,
       "machine": "android",
-      "date": "2026-12-28",
-      "effect": null,
-      "app": null
+      "date": "2026-12-30",
+      "id": "android-each"
     },
     {
-      "id": "android-own-flows",
+      "effect": null,
+      "app": null,
       "platform": "android",
       "suite": "Our own flows, for most of its commands",
       "tool": "Maestro",
       "mode": "first",
       "atOnce": 1,
       "how": "all flows in one process, without media, on which the two differ",
-      "count": 29,
+      "count": 34,
       "versions": {
         "tool": "2.14.0",
         "everytest": "0.0.1"
       },
-      "commit": "9964cf0",
+      "commit": "5c1897b",
       "same": [
-        29,
-        29
+        34,
+        34
       ],
       "planted": [
         15,
@@ -306,25 +308,25 @@
       "total": {
         "tool": {
           "rounds": 10,
-          "median": 176.959,
-          "low": 172.025,
-          "high": 181.561
+          "median": 199.611,
+          "low": 192.131,
+          "high": 205.399
         },
         "everytest": {
           "rounds": 10,
-          "median": 90.3284,
-          "low": 89.1155,
-          "high": 92.1565
+          "median": 97.8221,
+          "low": 96.4126,
+          "high": 100.6465
         }
       },
-      "run": 52396324310,
+      "run": 52849597614,
       "machine": "android",
-      "date": "2026-12-28",
-      "effect": null,
-      "app": null
+      "date": "2026-12-30",
+      "id": "android-own-flows"
     },
     {
-      "id": "iphone",
+      "effect": true,
+      "app": null,
       "platform": "iphone",
       "suite": "Maestro's Wikipedia flows",
       "tool": "Maestro",
@@ -336,29 +338,33 @@
         "tool": "2.14.0",
         "everytest": "0.0.1"
       },
-      "commit": "4a9b9dc",
-      "machine": "iphone",
-      "date": "2026-12-28",
-      "run": 52388199741,
+      "commit": "8ae7fd7",
       "same": [
         2,
         2
       ],
-      "effect": null,
       "total": {
         "tool": {
-          "rounds": 1,
-          "median": 262.14
+          "rounds": 10,
+          "median": 183.61,
+          "low": 157.43,
+          "high": 204.55
         },
         "everytest": {
-          "rounds": 1,
-          "median": 80.65
+          "rounds": 10,
+          "median": 56.755,
+          "low": 50.73,
+          "high": 70.05
         }
       },
-      "app": null
+      "run": 53037815681,
+      "machine": "iphone",
+      "date": "2027-01-01",
+      "id": "iphone"
     },
     {
-      "id": "iphone-each",
+      "effect": true,
+      "app": null,
       "platform": "iphone",
       "suite": "Maestro's Wikipedia flows",
       "tool": "Maestro",
@@ -370,26 +376,29 @@
         "tool": "2.14.0",
         "everytest": "0.0.1"
       },
-      "commit": "4a9b9dc",
-      "machine": "iphone",
-      "date": "2026-12-28",
-      "run": 52388199741,
+      "commit": "8ae7fd7",
       "same": [
         2,
         2
       ],
-      "effect": null,
       "total": {
         "tool": {
-          "rounds": 1,
-          "median": 342.46
+          "rounds": 10,
+          "median": 219.51,
+          "low": 203.01,
+          "high": 274.18
         },
         "everytest": {
-          "rounds": 1,
-          "median": 56.47
+          "rounds": 10,
+          "median": 59.65,
+          "low": 52.16,
+          "high": 74.15
         }
       },
-      "app": null
+      "run": 53037815681,
+      "machine": "iphone",
+      "date": "2027-01-01",
+      "id": "iphone-each"
     },
     {
       "id": "bulletproof-react",
@@ -1042,10 +1051,10 @@
         "tool": "1.66.1",
         "everytest": "0.0.1"
       },
-      "commit": "639bbbc",
+      "commit": "81d948d",
       "machine": "linux",
-      "date": "2026-12-29",
-      "run": 52410340104,
+      "date": "2026-12-30",
+      "run": 52849556989,
       "same": [
         200,
         200
@@ -1057,16 +1066,16 @@
       ],
       "total": {
         "tool": {
-          "rounds": 5,
-          "median": 1.9282,
-          "low": 1.9093,
-          "high": 2.0961
+          "rounds": 7,
+          "median": 2.0068,
+          "low": 1.9133,
+          "high": 2.051
         },
         "everytest": {
-          "rounds": 5,
-          "median": 0.1403,
-          "low": 0.1345,
-          "high": 0.1429
+          "rounds": 7,
+          "median": 0.1111,
+          "low": 0.1088,
+          "high": 0.1154
         }
       },
       "app": null
@@ -1084,10 +1093,10 @@
         "tool": "1.66.1",
         "everytest": "0.0.1"
       },
-      "commit": "639bbbc",
+      "commit": "81d948d",
       "machine": "linux",
-      "date": "2026-12-29",
-      "run": 52410340104,
+      "date": "2026-12-30",
+      "run": 52849556989,
       "same": [
         200,
         200
@@ -1099,16 +1108,16 @@
       ],
       "total": {
         "tool": {
-          "rounds": 5,
-          "median": 1.9282,
-          "low": 1.9093,
-          "high": 2.0961
+          "rounds": 7,
+          "median": 2.0068,
+          "low": 1.9133,
+          "high": 2.051
         },
         "everytest": {
-          "rounds": 5,
-          "median": 0.1471,
-          "low": 0.1366,
-          "high": 0.158
+          "rounds": 7,
+          "median": 0.1118,
+          "low": 0.1069,
+          "high": 0.1215
         }
       },
       "app": null
@@ -1126,10 +1135,10 @@
         "tool": "1.66.1",
         "everytest": "0.0.1"
       },
-      "commit": "639bbbc",
+      "commit": "81d948d",
       "machine": "linux",
-      "date": "2026-12-29",
-      "run": 52410340104,
+      "date": "2026-12-30",
+      "run": 52849556989,
       "same": [
         200,
         200
@@ -1141,16 +1150,16 @@
       ],
       "total": {
         "tool": {
-          "rounds": 5,
-          "median": 1.8672,
-          "low": 1.8359,
-          "high": 1.8853
+          "rounds": 7,
+          "median": 1.9158,
+          "low": 1.8839,
+          "high": 1.9442
         },
         "everytest": {
-          "rounds": 5,
-          "median": 0.1506,
-          "low": 0.1487,
-          "high": 0.1539
+          "rounds": 7,
+          "median": 0.0589,
+          "low": 0.0556,
+          "high": 0.0616
         }
       },
       "app": null
@@ -1168,10 +1177,10 @@
         "tool": "1.66.1",
         "everytest": "0.0.1"
       },
-      "commit": "639bbbc",
+      "commit": "81d948d",
       "machine": "linux",
-      "date": "2026-12-29",
-      "run": 52410340104,
+      "date": "2026-12-30",
+      "run": 52849556989,
       "same": [
         200,
         200
@@ -1183,16 +1192,16 @@
       ],
       "total": {
         "tool": {
-          "rounds": 5,
-          "median": 1.8672,
-          "low": 1.8359,
-          "high": 1.8853
+          "rounds": 7,
+          "median": 1.9158,
+          "low": 1.8839,
+          "high": 1.9442
         },
         "everytest": {
-          "rounds": 5,
-          "median": 0.149,
-          "low": 0.1471,
-          "high": 0.158
+          "rounds": 7,
+          "median": 0.0609,
+          "low": 0.06,
+          "high": 0.075
         }
       },
       "app": null
@@ -1378,10 +1387,10 @@
         "tool": "6.2.3",
         "everytest": "0.0.1"
       },
-      "commit": "639bbbc",
+      "commit": "81d948d",
       "machine": "linux",
-      "date": "2026-12-29",
-      "run": 52410340104,
+      "date": "2026-12-30",
+      "run": 52849556989,
       "same": [
         200,
         200
@@ -1393,16 +1402,16 @@
       ],
       "total": {
         "tool": {
-          "rounds": 5,
-          "median": 4.1275,
-          "low": 4.0658,
-          "high": 4.1864
+          "rounds": 7,
+          "median": 4.2894,
+          "low": 4.1905,
+          "high": 4.3555
         },
         "everytest": {
-          "rounds": 5,
-          "median": 0.1403,
-          "low": 0.1345,
-          "high": 0.1429
+          "rounds": 7,
+          "median": 0.1111,
+          "low": 0.1088,
+          "high": 0.1154
         }
       },
       "app": null
@@ -1420,10 +1429,10 @@
         "tool": "6.2.3",
         "everytest": "0.0.1"
       },
-      "commit": "639bbbc",
+      "commit": "81d948d",
       "machine": "linux",
-      "date": "2026-12-29",
-      "run": 52410340104,
+      "date": "2026-12-30",
+      "run": 52849556989,
       "same": [
         200,
         200
@@ -1435,16 +1444,16 @@
       ],
       "total": {
         "tool": {
-          "rounds": 5,
-          "median": 4.1275,
-          "low": 4.0658,
-          "high": 4.1864
+          "rounds": 7,
+          "median": 4.2894,
+          "low": 4.1905,
+          "high": 4.3555
         },
         "everytest": {
-          "rounds": 5,
-          "median": 0.1471,
-          "low": 0.1366,
-          "high": 0.158
+          "rounds": 7,
+          "median": 0.1118,
+          "low": 0.1069,
+          "high": 0.1215
         }
       },
       "app": null
@@ -1462,10 +1471,10 @@
         "tool": "6.2.3",
         "everytest": "0.0.1"
       },
-      "commit": "639bbbc",
+      "commit": "81d948d",
       "machine": "linux",
-      "date": "2026-12-29",
-      "run": 52410340104,
+      "date": "2026-12-30",
+      "run": 52849556989,
       "same": [
         200,
         200
@@ -1477,16 +1486,16 @@
       ],
       "total": {
         "tool": {
-          "rounds": 5,
-          "median": 4.1275,
-          "low": 4.0658,
-          "high": 4.1864
+          "rounds": 7,
+          "median": 4.2894,
+          "low": 4.1905,
+          "high": 4.3555
         },
         "everytest": {
-          "rounds": 5,
-          "median": 0.1506,
-          "low": 0.1487,
-          "high": 0.1539
+          "rounds": 7,
+          "median": 0.0589,
+          "low": 0.0556,
+          "high": 0.0616
         }
       },
       "app": null
@@ -1504,10 +1513,10 @@
         "tool": "6.2.3",
         "everytest": "0.0.1"
       },
-      "commit": "639bbbc",
+      "commit": "81d948d",
       "machine": "linux",
-      "date": "2026-12-29",
-      "run": 52410340104,
+      "date": "2026-12-30",
+      "run": 52849556989,
       "same": [
         200,
         200
@@ -1519,16 +1528,16 @@
       ],
       "total": {
         "tool": {
-          "rounds": 5,
-          "median": 4.1275,
-          "low": 4.0658,
-          "high": 4.1864
+          "rounds": 7,
+          "median": 4.2894,
+          "low": 4.1905,
+          "high": 4.3555
         },
         "everytest": {
-          "rounds": 5,
-          "median": 0.149,
-          "low": 0.1471,
-          "high": 0.158
+          "rounds": 7,
+          "median": 0.0609,
+          "low": 0.06,
+          "high": 0.075
         }
       },
       "app": null
@@ -1546,31 +1555,31 @@
         "tool": "1.66.1",
         "everytest": "0.0.1"
       },
-      "commit": "639bbbc",
+      "commit": "81d948d",
       "machine": "linux",
-      "date": "2026-12-29",
-      "run": 52410340104,
+      "date": "2026-12-30",
+      "run": 52849556989,
       "same": [
         8,
         8
       ],
       "effect": true,
       "planted": [
-        5,
-        5
+        7,
+        7
       ],
       "total": {
         "tool": {
-          "rounds": 5,
-          "median": 0.7688,
-          "low": 0.762,
-          "high": 0.7764
+          "rounds": 7,
+          "median": 0.7053,
+          "low": 0.6827,
+          "high": 0.7116
         },
         "everytest": {
-          "rounds": 5,
-          "median": 0.0147,
-          "low": 0.0139,
-          "high": 0.0157
+          "rounds": 7,
+          "median": 0.0137,
+          "low": 0.0126,
+          "high": 0.015
         }
       },
       "app": null
@@ -1588,31 +1597,31 @@
         "tool": "1.66.1",
         "everytest": "0.0.1"
       },
-      "commit": "639bbbc",
+      "commit": "81d948d",
       "machine": "linux",
-      "date": "2026-12-29",
-      "run": 52410340104,
+      "date": "2026-12-30",
+      "run": 52849556989,
       "same": [
         8,
         8
       ],
       "effect": true,
       "planted": [
-        5,
-        5
+        7,
+        7
       ],
       "total": {
         "tool": {
-          "rounds": 5,
-          "median": 0.7688,
-          "low": 0.762,
-          "high": 0.7764
+          "rounds": 7,
+          "median": 0.7053,
+          "low": 0.6827,
+          "high": 0.7116
         },
         "everytest": {
-          "rounds": 5,
-          "median": 0.0141,
-          "low": 0.013,
-          "high": 0.0148
+          "rounds": 7,
+          "median": 0.0131,
+          "low": 0.0123,
+          "high": 0.015
         }
       },
       "app": null
@@ -1630,31 +1639,31 @@
         "tool": "1.66.1",
         "everytest": "0.0.1"
       },
-      "commit": "639bbbc",
+      "commit": "81d948d",
       "machine": "linux",
-      "date": "2026-12-29",
-      "run": 52410340104,
+      "date": "2026-12-30",
+      "run": 52849556989,
       "same": [
         8,
         8
       ],
       "effect": true,
       "planted": [
-        5,
-        5
+        7,
+        7
       ],
       "total": {
         "tool": {
-          "rounds": 5,
-          "median": 0.9865,
-          "low": 0.9787,
-          "high": 0.9943
+          "rounds": 7,
+          "median": 0.9119,
+          "low": 0.8999,
+          "high": 0.93
         },
         "everytest": {
-          "rounds": 5,
-          "median": 0.0159,
-          "low": 0.015,
-          "high": 0.0167
+          "rounds": 7,
+          "median": 0.0124,
+          "low": 0.0117,
+          "high": 0.0144
         }
       },
       "app": null
@@ -1672,31 +1681,31 @@
         "tool": "1.66.1",
         "everytest": "0.0.1"
       },
-      "commit": "639bbbc",
+      "commit": "81d948d",
       "machine": "linux",
-      "date": "2026-12-29",
-      "run": 52410340104,
+      "date": "2026-12-30",
+      "run": 52849556989,
       "same": [
         8,
         8
       ],
       "effect": true,
       "planted": [
-        5,
-        5
+        7,
+        7
       ],
       "total": {
         "tool": {
-          "rounds": 5,
-          "median": 0.9865,
-          "low": 0.9787,
-          "high": 0.9943
+          "rounds": 7,
+          "median": 0.9119,
+          "low": 0.8999,
+          "high": 0.93
         },
         "everytest": {
-          "rounds": 5,
-          "median": 0.0152,
-          "low": 0.0148,
-          "high": 0.0154
+          "rounds": 7,
+          "median": 0.0116,
+          "low": 0.0107,
+          "high": 0.0131
         }
       },
       "app": null
@@ -1714,31 +1723,31 @@
         "tool": "1.66.1",
         "everytest": "0.0.1"
       },
-      "commit": "639bbbc",
+      "commit": "81d948d",
       "machine": "linux",
-      "date": "2026-12-29",
-      "run": 52410340104,
+      "date": "2026-12-30",
+      "run": 52849556989,
       "same": [
         1,
         1
       ],
       "effect": true,
       "planted": [
-        5,
-        5
+        7,
+        7
       ],
       "total": {
         "tool": {
-          "rounds": 5,
-          "median": 0.7941,
-          "low": 0.7888,
-          "high": 0.7983
+          "rounds": 7,
+          "median": 0.7284,
+          "low": 0.6994,
+          "high": 0.7494
         },
         "everytest": {
-          "rounds": 5,
-          "median": 0.0102,
-          "low": 0.0101,
-          "high": 0.0105
+          "rounds": 7,
+          "median": 0.0097,
+          "low": 0.0087,
+          "high": 0.0588
         }
       },
       "app": null
@@ -1966,31 +1975,31 @@
         "tool": "6.2.3",
         "everytest": "0.0.1"
       },
-      "commit": "639bbbc",
+      "commit": "81d948d",
       "machine": "linux",
-      "date": "2026-12-29",
-      "run": 52410340104,
+      "date": "2026-12-30",
+      "run": 52849556989,
       "same": [
         8,
         8
       ],
       "effect": true,
       "planted": [
-        5,
-        5
+        7,
+        7
       ],
       "total": {
         "tool": {
-          "rounds": 5,
-          "median": 0.6308,
-          "low": 0.6184,
-          "high": 0.6387
+          "rounds": 7,
+          "median": 0.5981,
+          "low": 0.5773,
+          "high": 0.6123
         },
         "everytest": {
-          "rounds": 5,
-          "median": 0.0147,
-          "low": 0.0139,
-          "high": 0.0157
+          "rounds": 7,
+          "median": 0.0137,
+          "low": 0.0126,
+          "high": 0.015
         }
       },
       "app": null
@@ -2008,31 +2017,31 @@
         "tool": "6.2.3",
         "everytest": "0.0.1"
       },
-      "commit": "639bbbc",
+      "commit": "81d948d",
       "machine": "linux",
-      "date": "2026-12-29",
-      "run": 52410340104,
+      "date": "2026-12-30",
+      "run": 52849556989,
       "same": [
         8,
         8
       ],
       "effect": true,
       "planted": [
-        5,
-        5
+        7,
+        7
       ],
       "total": {
         "tool": {
-          "rounds": 5,
-          "median": 0.6308,
-          "low": 0.6184,
-          "high": 0.6387
+          "rounds": 7,
+          "median": 0.5981,
+          "low": 0.5773,
+          "high": 0.6123
         },
         "everytest": {
-          "rounds": 5,
-          "median": 0.0141,
-          "low": 0.013,
-          "high": 0.0148
+          "rounds": 7,
+          "median": 0.0131,
+          "low": 0.0123,
+          "high": 0.015
         }
       },
       "app": null
@@ -2050,31 +2059,31 @@
         "tool": "6.2.3",
         "everytest": "0.0.1"
       },
-      "commit": "639bbbc",
+      "commit": "81d948d",
       "machine": "linux",
-      "date": "2026-12-29",
-      "run": 52410340104,
+      "date": "2026-12-30",
+      "run": 52849556989,
       "same": [
         8,
         8
       ],
       "effect": true,
       "planted": [
-        5,
-        5
+        7,
+        7
       ],
       "total": {
         "tool": {
-          "rounds": 5,
-          "median": 0.6308,
-          "low": 0.6184,
-          "high": 0.6387
+          "rounds": 7,
+          "median": 0.5981,
+          "low": 0.5773,
+          "high": 0.6123
         },
         "everytest": {
-          "rounds": 5,
-          "median": 0.0159,
-          "low": 0.015,
-          "high": 0.0167
+          "rounds": 7,
+          "median": 0.0124,
+          "low": 0.0117,
+          "high": 0.0144
         }
       },
       "app": null
@@ -2092,31 +2101,31 @@
         "tool": "6.2.3",
         "everytest": "0.0.1"
       },
-      "commit": "639bbbc",
+      "commit": "81d948d",
       "machine": "linux",
-      "date": "2026-12-29",
-      "run": 52410340104,
+      "date": "2026-12-30",
+      "run": 52849556989,
       "same": [
         8,
         8
       ],
       "effect": true,
       "planted": [
-        5,
-        5
+        7,
+        7
       ],
       "total": {
         "tool": {
-          "rounds": 5,
-          "median": 0.6308,
-          "low": 0.6184,
-          "high": 0.6387
+          "rounds": 7,
+          "median": 0.5981,
+          "low": 0.5773,
+          "high": 0.6123
         },
         "everytest": {
-          "rounds": 5,
-          "median": 0.0152,
-          "low": 0.0148,
-          "high": 0.0154
+          "rounds": 7,
+          "median": 0.0116,
+          "low": 0.0107,
+          "high": 0.0131
         }
       },
       "app": null
@@ -2134,31 +2143,31 @@
         "tool": "6.2.3",
         "everytest": "0.0.1"
       },
-      "commit": "639bbbc",
+      "commit": "81d948d",
       "machine": "linux",
-      "date": "2026-12-29",
-      "run": 52410340104,
+      "date": "2026-12-30",
+      "run": 52849556989,
       "same": [
         1,
         1
       ],
       "effect": true,
       "planted": [
-        5,
-        5
+        7,
+        7
       ],
       "total": {
         "tool": {
-          "rounds": 5,
-          "median": 0.4965,
-          "low": 0.4924,
-          "high": 0.5101
+          "rounds": 7,
+          "median": 0.465,
+          "low": 0.4484,
+          "high": 0.4986
         },
         "everytest": {
-          "rounds": 5,
-          "median": 0.0102,
-          "low": 0.0101,
-          "high": 0.0105
+          "rounds": 7,
+          "median": 0.0097,
+          "low": 0.0087,
+          "high": 0.0588
         }
       },
       "app": null
@@ -3514,10 +3523,10 @@
         "tool": "1.66.1",
         "everytest": "0.0.1"
       },
-      "commit": "639bbbc",
+      "commit": "135d374",
       "machine": "linux",
-      "date": "2026-12-29",
-      "run": 52410340104,
+      "date": "2027-01-01",
+      "run": 53060617918,
       "same": [
         204,
         204
@@ -3534,19 +3543,42 @@
       "total": {
         "tool": {
           "rounds": 5,
-          "median": 35.3735,
-          "low": 34.4054,
-          "high": 36.1848
+          "median": 31.6681,
+          "low": 31.3261,
+          "high": 35.4596
         },
         "everytest": {
           "rounds": 5,
-          "median": 22.8154,
-          "low": 22.3323,
-          "high": 22.9863
+          "median": 26.4978,
+          "low": 26.349,
+          "high": 28.2615
         }
       },
-      "app": 15.46,
-      "appRun": 52421961757
+      "app": 13.75,
+      "shared": {
+        "same": [
+          204,
+          204
+        ],
+        "effect": true,
+        "browser": {
+          "tool": "chrome-headless-shell 161.0.8219.4",
+          "everytest": "chrome-headless-shell 161.0.8219.4"
+        },
+        "planted": [
+          1,
+          1
+        ],
+        "differ": [],
+        "everytest": {
+          "rounds": 5,
+          "median": 18.3276,
+          "low": 18.2074,
+          "high": 21.4006
+        },
+        "orders": 3
+      },
+      "appRun": 53060617918
     },
     {
       "id": "web-todomvc-long-playwright-next-1",
@@ -3561,10 +3593,10 @@
         "tool": "1.66.1",
         "everytest": "0.0.1"
       },
-      "commit": "639bbbc",
+      "commit": "135d374",
       "machine": "linux",
-      "date": "2026-12-29",
-      "run": 52410340104,
+      "date": "2027-01-01",
+      "run": 53060617918,
       "same": [
         204,
         204
@@ -3581,19 +3613,42 @@
       "total": {
         "tool": {
           "rounds": 5,
-          "median": 35.3735,
-          "low": 34.4054,
-          "high": 36.1848
+          "median": 31.6681,
+          "low": 31.3261,
+          "high": 35.4596
         },
         "everytest": {
           "rounds": 5,
-          "median": 22.018,
-          "low": 21.7949,
-          "high": 22.746
+          "median": 25.8406,
+          "low": 25.7619,
+          "high": 28.8288
         }
       },
-      "app": 15.46,
-      "appRun": 52421961757
+      "app": 13.75,
+      "shared": {
+        "same": [
+          204,
+          204
+        ],
+        "effect": true,
+        "browser": {
+          "tool": "chrome-headless-shell 161.0.8219.4",
+          "everytest": "chrome-headless-shell 161.0.8219.4"
+        },
+        "planted": [
+          1,
+          1
+        ],
+        "differ": [],
+        "everytest": {
+          "rounds": 5,
+          "median": 18.5821,
+          "low": 18.2971,
+          "high": 21.2708
+        },
+        "orders": 3
+      },
+      "appRun": 53060617918
     },
     {
       "id": "web-todomvc-long-playwright-first-4",
@@ -3608,10 +3663,10 @@
         "tool": "1.66.1",
         "everytest": "0.0.1"
       },
-      "commit": "639bbbc",
+      "commit": "135d374",
       "machine": "linux",
-      "date": "2026-12-29",
-      "run": 52410340104,
+      "date": "2027-01-01",
+      "run": 53060617918,
       "same": [
         204,
         204
@@ -3628,18 +3683,41 @@
       "total": {
         "tool": {
           "rounds": 5,
-          "median": 21.3529,
-          "low": 20.6849,
-          "high": 21.9622
+          "median": 21.1641,
+          "low": 20.5443,
+          "high": 24.1344
         },
         "everytest": {
           "rounds": 5,
-          "median": 14.3804,
-          "low": 13.8577,
-          "high": 14.7704
+          "median": 15.2753,
+          "low": 15.0517,
+          "high": 17.905
         }
       },
-      "app": null
+      "app": null,
+      "shared": {
+        "same": [
+          204,
+          204
+        ],
+        "effect": true,
+        "browser": {
+          "tool": "chrome-headless-shell 161.0.8219.4",
+          "everytest": "chrome-headless-shell 161.0.8219.4"
+        },
+        "planted": [
+          1,
+          1
+        ],
+        "differ": [],
+        "everytest": {
+          "rounds": 5,
+          "median": 8.8486,
+          "low": 8.1199,
+          "high": 9.8492
+        },
+        "orders": 3
+      }
     },
     {
       "id": "web-todomvc-long-playwright-next-4",
@@ -3654,10 +3732,10 @@
         "tool": "1.66.1",
         "everytest": "0.0.1"
       },
-      "commit": "639bbbc",
+      "commit": "135d374",
       "machine": "linux",
-      "date": "2026-12-29",
-      "run": 52410340104,
+      "date": "2027-01-01",
+      "run": 53060617918,
       "same": [
         204,
         204
@@ -3674,18 +3752,41 @@
       "total": {
         "tool": {
           "rounds": 5,
-          "median": 21.3529,
-          "low": 20.6849,
-          "high": 21.9622
+          "median": 21.1641,
+          "low": 20.5443,
+          "high": 24.1344
         },
         "everytest": {
           "rounds": 5,
-          "median": 14.3338,
-          "low": 13.8288,
-          "high": 14.4187
+          "median": 15.4921,
+          "low": 15.2205,
+          "high": 17.496
         }
       },
-      "app": null
+      "app": null,
+      "shared": {
+        "same": [
+          204,
+          204
+        ],
+        "effect": true,
+        "browser": {
+          "tool": "chrome-headless-shell 161.0.8219.4",
+          "everytest": "chrome-headless-shell 161.0.8219.4"
+        },
+        "planted": [
+          1,
+          1
+        ],
+        "differ": [],
+        "everytest": {
+          "rounds": 5,
+          "median": 8.9613,
+          "low": 8.4124,
+          "high": 10.2313
+        },
+        "orders": 3
+      }
     },
     {
       "id": "web-todomvc-long-puppeteer-first-1",
@@ -3884,10 +3985,10 @@
         "tool": "1.66.1",
         "everytest": "0.0.1"
       },
-      "commit": "639bbbc",
+      "commit": "135d374",
       "machine": "linux",
-      "date": "2026-12-29",
-      "run": 52410340104,
+      "date": "2027-01-01",
+      "run": 53060617918,
       "same": [
         12,
         12
@@ -3898,24 +3999,48 @@
         "everytest": "chrome-headless-shell 161.0.8219.4"
       },
       "planted": [
-        5,
-        5
+        10,
+        10
       ],
       "total": {
         "tool": {
-          "rounds": 5,
-          "median": 3.9802,
-          "low": 3.948,
-          "high": 3.9973
+          "rounds": 10,
+          "median": 2.6397,
+          "low": 2.572,
+          "high": 2.8646
         },
         "everytest": {
-          "rounds": 5,
-          "median": 2.0151,
-          "low": 1.9027,
-          "high": 2.0597
+          "rounds": 10,
+          "median": 1.6613,
+          "low": 1.6187,
+          "high": 1.7654
         }
       },
-      "app": null
+      "app": 0.92,
+      "shared": {
+        "same": [
+          12,
+          12
+        ],
+        "effect": true,
+        "browser": {
+          "tool": "chrome-headless-shell 161.0.8219.4",
+          "everytest": "chrome-headless-shell 161.0.8219.4"
+        },
+        "planted": [
+          10,
+          10
+        ],
+        "differ": [],
+        "everytest": {
+          "rounds": 10,
+          "median": 1.3615,
+          "low": 1.3372,
+          "high": 1.4433
+        },
+        "orders": 3
+      },
+      "appRun": 53060617918
     },
     {
       "id": "web-todomvc-playwright-next-1",
@@ -3930,10 +4055,10 @@
         "tool": "1.66.1",
         "everytest": "0.0.1"
       },
-      "commit": "639bbbc",
+      "commit": "135d374",
       "machine": "linux",
-      "date": "2026-12-29",
-      "run": 52410340104,
+      "date": "2027-01-01",
+      "run": 53060617918,
       "same": [
         12,
         12
@@ -3944,24 +4069,48 @@
         "everytest": "chrome-headless-shell 161.0.8219.4"
       },
       "planted": [
-        5,
-        5
+        10,
+        10
       ],
       "total": {
         "tool": {
-          "rounds": 5,
-          "median": 3.9802,
-          "low": 3.948,
-          "high": 3.9973
+          "rounds": 10,
+          "median": 2.6397,
+          "low": 2.572,
+          "high": 2.8646
         },
         "everytest": {
-          "rounds": 5,
-          "median": 1.6453,
-          "low": 1.5797,
-          "high": 1.701
+          "rounds": 10,
+          "median": 1.5067,
+          "low": 1.4659,
+          "high": 1.6317
         }
       },
-      "app": null
+      "app": 0.92,
+      "shared": {
+        "same": [
+          12,
+          12
+        ],
+        "effect": true,
+        "browser": {
+          "tool": "chrome-headless-shell 161.0.8219.4",
+          "everytest": "chrome-headless-shell 161.0.8219.4"
+        },
+        "planted": [
+          10,
+          10
+        ],
+        "differ": [],
+        "everytest": {
+          "rounds": 10,
+          "median": 1.2143,
+          "low": 1.2099,
+          "high": 1.2824
+        },
+        "orders": 3
+      },
+      "appRun": 53060617918
     },
     {
       "id": "web-todomvc-playwright-first-4",
@@ -3976,10 +4125,10 @@
         "tool": "1.66.1",
         "everytest": "0.0.1"
       },
-      "commit": "639bbbc",
+      "commit": "135d374",
       "machine": "linux",
-      "date": "2026-12-29",
-      "run": 52410340104,
+      "date": "2027-01-01",
+      "run": 53060617918,
       "same": [
         12,
         12
@@ -3990,24 +4139,47 @@
         "everytest": "chrome-headless-shell 161.0.8219.4"
       },
       "planted": [
-        5,
-        5
+        10,
+        10
       ],
       "total": {
         "tool": {
-          "rounds": 5,
-          "median": 3.5718,
-          "low": 3.5456,
-          "high": 3.6425
+          "rounds": 10,
+          "median": 2.312,
+          "low": 2.2159,
+          "high": 2.4176
         },
         "everytest": {
-          "rounds": 5,
-          "median": 1.3805,
-          "low": 1.3276,
-          "high": 1.4015
+          "rounds": 10,
+          "median": 1.0244,
+          "low": 0.9877,
+          "high": 1.1026
         }
       },
-      "app": null
+      "app": null,
+      "shared": {
+        "same": [
+          12,
+          12
+        ],
+        "effect": true,
+        "browser": {
+          "tool": "chrome-headless-shell 161.0.8219.4",
+          "everytest": "chrome-headless-shell 161.0.8219.4"
+        },
+        "planted": [
+          10,
+          10
+        ],
+        "differ": [],
+        "everytest": {
+          "rounds": 10,
+          "median": 0.832,
+          "low": 0.7896,
+          "high": 1.6379
+        },
+        "orders": 3
+      }
     },
     {
       "id": "web-todomvc-playwright-next-4",
@@ -4022,10 +4194,10 @@
         "tool": "1.66.1",
         "everytest": "0.0.1"
       },
-      "commit": "639bbbc",
+      "commit": "135d374",
       "machine": "linux",
-      "date": "2026-12-29",
-      "run": 52410340104,
+      "date": "2027-01-01",
+      "run": 53060617918,
       "same": [
         12,
         12
@@ -4036,24 +4208,47 @@
         "everytest": "chrome-headless-shell 161.0.8219.4"
       },
       "planted": [
-        5,
-        5
+        10,
+        10
       ],
       "total": {
         "tool": {
-          "rounds": 5,
-          "median": 3.5718,
-          "low": 3.5456,
-          "high": 3.6425
+          "rounds": 10,
+          "median": 2.312,
+          "low": 2.2159,
+          "high": 2.4176
         },
         "everytest": {
-          "rounds": 5,
-          "median": 1.2667,
-          "low": 1.2363,
-          "high": 1.3077
+          "rounds": 10,
+          "median": 0.9469,
+          "low": 0.9206,
+          "high": 1.1047
         }
       },
-      "app": null
+      "app": null,
+      "shared": {
+        "same": [
+          12,
+          12
+        ],
+        "effect": true,
+        "browser": {
+          "tool": "chrome-headless-shell 161.0.8219.4",
+          "everytest": "chrome-headless-shell 161.0.8219.4"
+        },
+        "planted": [
+          10,
+          10
+        ],
+        "differ": [],
+        "everytest": {
+          "rounds": 10,
+          "median": 0.7,
+          "low": 0.6787,
+          "high": 1.6221
+        },
+        "orders": 3
+      }
     },
     {
       "id": "web-todomvc-playwright-failure-1",
@@ -4068,10 +4263,10 @@
         "tool": "1.66.1",
         "everytest": "0.0.1"
       },
-      "commit": "639bbbc",
+      "commit": "135d374",
       "machine": "linux",
-      "date": "2026-12-29",
-      "run": 52410340104,
+      "date": "2027-01-01",
+      "run": 53060617918,
       "same": [
         1,
         1
@@ -4082,24 +4277,47 @@
         "everytest": "chrome-headless-shell 161.0.8219.4"
       },
       "planted": [
-        5,
-        5
+        10,
+        10
       ],
       "total": {
         "tool": {
-          "rounds": 5,
-          "median": 1.5714,
-          "low": 1.5531,
-          "high": 1.5925
+          "rounds": 10,
+          "median": 0.9692,
+          "low": 0.9441,
+          "high": 1.0118
         },
         "everytest": {
-          "rounds": 5,
-          "median": 0.1351,
-          "low": 0.1246,
-          "high": 0.1448
+          "rounds": 10,
+          "median": 0.1584,
+          "low": 0.157,
+          "high": 0.1702
         }
       },
-      "app": null
+      "app": null,
+      "shared": {
+        "same": [
+          1,
+          1
+        ],
+        "effect": true,
+        "browser": {
+          "tool": "chrome-headless-shell 161.0.8219.4",
+          "everytest": "chrome-headless-shell 161.0.8219.4"
+        },
+        "planted": [
+          10,
+          10
+        ],
+        "differ": [],
+        "everytest": {
+          "rounds": 10,
+          "median": 0.1576,
+          "low": 0.1568,
+          "high": 0.1763
+        },
+        "orders": null
+      }
     },
     {
       "id": "web-todomvc-puppeteer-first-1",
@@ -4114,10 +4332,10 @@
         "tool": "26.3.0",
         "everytest": "0.0.1"
       },
-      "commit": "639bbbc",
+      "commit": "941e739",
       "machine": "linux",
-      "date": "2026-12-29",
-      "run": 52410340104,
+      "date": "2026-12-31",
+      "run": 52871008281,
       "same": [
         12,
         12
@@ -4134,18 +4352,40 @@
       "total": {
         "tool": {
           "rounds": 5,
-          "median": 4.4629,
-          "low": 4.4456,
-          "high": 4.5016
+          "median": 3.6033,
+          "low": 3.5503,
+          "high": 3.6353
         },
         "everytest": {
           "rounds": 5,
-          "median": 2.0151,
-          "low": 1.9027,
-          "high": 2.0597
+          "median": 1.7328,
+          "low": 1.7173,
+          "high": 1.768
         }
       },
-      "app": null
+      "app": null,
+      "shared": {
+        "same": [
+          12,
+          12
+        ],
+        "effect": true,
+        "browser": {
+          "tool": "chrome-headless-shell 161.0.8219.4",
+          "everytest": "chrome-headless-shell 161.0.8219.4"
+        },
+        "planted": [
+          5,
+          5
+        ],
+        "differ": [],
+        "everytest": {
+          "rounds": 5,
+          "median": 1.3504,
+          "low": 1.3421,
+          "high": 1.3774
+        }
+      }
     },
     {
       "id": "web-todomvc-puppeteer-next-1",
@@ -4160,10 +4400,10 @@
         "tool": "26.3.0",
         "everytest": "0.0.1"
       },
-      "commit": "639bbbc",
+      "commit": "941e739",
       "machine": "linux",
-      "date": "2026-12-29",
-      "run": 52410340104,
+      "date": "2026-12-31",
+      "run": 52871008281,
       "same": [
         12,
         12
@@ -4180,18 +4420,40 @@
       "total": {
         "tool": {
           "rounds": 5,
-          "median": 4.4629,
-          "low": 4.4456,
-          "high": 4.5016
+          "median": 3.6033,
+          "low": 3.5503,
+          "high": 3.6353
         },
         "everytest": {
           "rounds": 5,
-          "median": 1.6453,
-          "low": 1.5797,
-          "high": 1.701
+          "median": 1.5844,
+          "low": 1.5464,
+          "high": 1.6143
         }
       },
-      "app": null
+      "app": null,
+      "shared": {
+        "same": [
+          12,
+          12
+        ],
+        "effect": true,
+        "browser": {
+          "tool": "chrome-headless-shell 161.0.8219.4",
+          "everytest": "chrome-headless-shell 161.0.8219.4"
+        },
+        "planted": [
+          5,
+          5
+        ],
+        "differ": [],
+        "everytest": {
+          "rounds": 5,
+          "median": 1.2311,
+          "low": 1.2146,
+          "high": 1.2588
+        }
+      }
     },
     {
       "id": "web-todomvc-puppeteer-first-4",
@@ -4206,10 +4468,10 @@
         "tool": "26.3.0",
         "everytest": "0.0.1"
       },
-      "commit": "639bbbc",
+      "commit": "941e739",
       "machine": "linux",
-      "date": "2026-12-29",
-      "run": 52410340104,
+      "date": "2026-12-31",
+      "run": 52871008281,
       "same": [
         12,
         12
@@ -4226,18 +4488,40 @@
       "total": {
         "tool": {
           "rounds": 5,
-          "median": 2.9942,
-          "low": 2.9191,
-          "high": 3.1207
+          "median": 2.0734,
+          "low": 2.0128,
+          "high": 2.1634
         },
         "everytest": {
           "rounds": 5,
-          "median": 1.3805,
-          "low": 1.3276,
-          "high": 1.4015
+          "median": 0.9724,
+          "low": 0.9239,
+          "high": 1.0977
         }
       },
-      "app": null
+      "app": null,
+      "shared": {
+        "same": [
+          12,
+          12
+        ],
+        "effect": true,
+        "browser": {
+          "tool": "chrome-headless-shell 161.0.8219.4",
+          "everytest": "chrome-headless-shell 161.0.8219.4"
+        },
+        "planted": [
+          5,
+          5
+        ],
+        "differ": [],
+        "everytest": {
+          "rounds": 5,
+          "median": 0.7932,
+          "low": 0.7603,
+          "high": 1.4862
+        }
+      }
     },
     {
       "id": "web-todomvc-puppeteer-next-4",
@@ -4252,10 +4536,10 @@
         "tool": "26.3.0",
         "everytest": "0.0.1"
       },
-      "commit": "639bbbc",
+      "commit": "941e739",
       "machine": "linux",
-      "date": "2026-12-29",
-      "run": 52410340104,
+      "date": "2026-12-31",
+      "run": 52871008281,
       "same": [
         12,
         12
@@ -4272,18 +4556,40 @@
       "total": {
         "tool": {
           "rounds": 5,
-          "median": 2.9942,
-          "low": 2.9191,
-          "high": 3.1207
+          "median": 2.0734,
+          "low": 2.0128,
+          "high": 2.1634
         },
         "everytest": {
           "rounds": 5,
-          "median": 1.2667,
-          "low": 1.2363,
-          "high": 1.3077
+          "median": 0.9206,
+          "low": 0.8781,
+          "high": 0.9453
         }
       },
-      "app": null
+      "app": null,
+      "shared": {
+        "same": [
+          12,
+          12
+        ],
+        "effect": true,
+        "browser": {
+          "tool": "chrome-headless-shell 161.0.8219.4",
+          "everytest": "chrome-headless-shell 161.0.8219.4"
+        },
+        "planted": [
+          5,
+          5
+        ],
+        "differ": [],
+        "everytest": {
+          "rounds": 5,
+          "median": 0.6817,
+          "low": 0.6737,
+          "high": 0.7468
+        }
+      }
     },
     {
       "id": "web-todomvc-puppeteer-failure-1",
@@ -4298,10 +4604,10 @@
         "tool": "26.3.0",
         "everytest": "0.0.1"
       },
-      "commit": "639bbbc",
+      "commit": "941e739",
       "machine": "linux",
-      "date": "2026-12-29",
-      "run": 52410340104,
+      "date": "2026-12-31",
+      "run": 52871008281,
       "same": [
         1,
         1
@@ -4318,18 +4624,40 @@
       "total": {
         "tool": {
           "rounds": 5,
-          "median": 0.7605,
-          "low": 0.7523,
-          "high": 0.7665
+          "median": 0.5452,
+          "low": 0.5402,
+          "high": 0.5466
         },
         "everytest": {
           "rounds": 5,
-          "median": 0.1351,
-          "low": 0.1246,
-          "high": 0.1448
+          "median": 0.1728,
+          "low": 0.1587,
+          "high": 0.1749
         }
       },
-      "app": null
+      "app": null,
+      "shared": {
+        "same": [
+          1,
+          1
+        ],
+        "effect": true,
+        "browser": {
+          "tool": "chrome-headless-shell 161.0.8219.4",
+          "everytest": "chrome-headless-shell 161.0.8219.4"
+        },
+        "planted": [
+          5,
+          5
+        ],
+        "differ": [],
+        "everytest": {
+          "rounds": 5,
+          "median": 0.1741,
+          "low": 0.157,
+          "high": 0.1765
+        }
+      }
     },
     {
       "id": "android-android-settings-appium-first-1",
@@ -4498,6 +4826,1862 @@
         }
       },
       "app": null
+    },
+    {
+      "id": "web-todomvc-selenium-first-1",
+      "platform": "web",
+      "suite": "TodoMVC",
+      "tool": "Selenium",
+      "mode": "first",
+      "atOnce": 1,
+      "how": "Mocha, one browser per file, storage emptied between tests",
+      "count": 12,
+      "versions": {
+        "tool": "4.55.0",
+        "everytest": "0.0.1"
+      },
+      "commit": "941e739",
+      "machine": "linux",
+      "date": "2026-12-31",
+      "run": 52871008281,
+      "same": [
+        12,
+        12
+      ],
+      "effect": true,
+      "browser": {
+        "tool": "chrome-headless-shell 161.0.8219.4",
+        "everytest": "chrome-headless-shell 161.0.8219.4"
+      },
+      "planted": [
+        5,
+        5
+      ],
+      "total": {
+        "tool": {
+          "rounds": 5,
+          "median": 3.8098,
+          "low": 3.7764,
+          "high": 3.8608
+        },
+        "everytest": {
+          "rounds": 5,
+          "median": 1.7328,
+          "low": 1.7173,
+          "high": 1.768
+        }
+      },
+      "app": null,
+      "shared": {
+        "same": [
+          12,
+          12
+        ],
+        "effect": true,
+        "browser": {
+          "tool": "chrome-headless-shell 161.0.8219.4",
+          "everytest": "chrome-headless-shell 161.0.8219.4"
+        },
+        "planted": [
+          5,
+          5
+        ],
+        "differ": [],
+        "everytest": {
+          "rounds": 5,
+          "median": 1.3504,
+          "low": 1.3421,
+          "high": 1.3774
+        }
+      }
+    },
+    {
+      "id": "web-todomvc-selenium-next-1",
+      "platform": "web",
+      "suite": "TodoMVC",
+      "tool": "Selenium",
+      "mode": "next",
+      "atOnce": 1,
+      "how": "Mocha, one browser per file, storage emptied between tests",
+      "count": 12,
+      "versions": {
+        "tool": "4.55.0",
+        "everytest": "0.0.1"
+      },
+      "commit": "941e739",
+      "machine": "linux",
+      "date": "2026-12-31",
+      "run": 52871008281,
+      "same": [
+        12,
+        12
+      ],
+      "effect": true,
+      "browser": {
+        "tool": "chrome-headless-shell 161.0.8219.4",
+        "everytest": "chrome-headless-shell 161.0.8219.4"
+      },
+      "planted": [
+        5,
+        5
+      ],
+      "total": {
+        "tool": {
+          "rounds": 5,
+          "median": 3.8098,
+          "low": 3.7764,
+          "high": 3.8608
+        },
+        "everytest": {
+          "rounds": 5,
+          "median": 1.5844,
+          "low": 1.5464,
+          "high": 1.6143
+        }
+      },
+      "app": null,
+      "shared": {
+        "same": [
+          12,
+          12
+        ],
+        "effect": true,
+        "browser": {
+          "tool": "chrome-headless-shell 161.0.8219.4",
+          "everytest": "chrome-headless-shell 161.0.8219.4"
+        },
+        "planted": [
+          5,
+          5
+        ],
+        "differ": [],
+        "everytest": {
+          "rounds": 5,
+          "median": 1.2311,
+          "low": 1.2146,
+          "high": 1.2588
+        }
+      }
+    },
+    {
+      "id": "web-todomvc-selenium-first-4",
+      "platform": "web",
+      "suite": "TodoMVC",
+      "tool": "Selenium",
+      "mode": "first",
+      "atOnce": 4,
+      "how": "Mocha, one browser per file, storage emptied between tests",
+      "count": 12,
+      "versions": {
+        "tool": "4.55.0",
+        "everytest": "0.0.1"
+      },
+      "commit": "941e739",
+      "machine": "linux",
+      "date": "2026-12-31",
+      "run": 52871008281,
+      "same": [
+        12,
+        12
+      ],
+      "effect": true,
+      "browser": {
+        "tool": "chrome-headless-shell 161.0.8219.4",
+        "everytest": "chrome-headless-shell 161.0.8219.4"
+      },
+      "planted": [
+        5,
+        5
+      ],
+      "total": {
+        "tool": {
+          "rounds": 5,
+          "median": 2.1406,
+          "low": 1.9328,
+          "high": 2.176
+        },
+        "everytest": {
+          "rounds": 5,
+          "median": 0.9724,
+          "low": 0.9239,
+          "high": 1.0977
+        }
+      },
+      "app": null,
+      "shared": {
+        "same": [
+          12,
+          12
+        ],
+        "effect": true,
+        "browser": {
+          "tool": "chrome-headless-shell 161.0.8219.4",
+          "everytest": "chrome-headless-shell 161.0.8219.4"
+        },
+        "planted": [
+          5,
+          5
+        ],
+        "differ": [],
+        "everytest": {
+          "rounds": 5,
+          "median": 0.7932,
+          "low": 0.7603,
+          "high": 1.4862
+        }
+      }
+    },
+    {
+      "id": "web-todomvc-selenium-next-4",
+      "platform": "web",
+      "suite": "TodoMVC",
+      "tool": "Selenium",
+      "mode": "next",
+      "atOnce": 4,
+      "how": "Mocha, one browser per file, storage emptied between tests",
+      "count": 12,
+      "versions": {
+        "tool": "4.55.0",
+        "everytest": "0.0.1"
+      },
+      "commit": "941e739",
+      "machine": "linux",
+      "date": "2026-12-31",
+      "run": 52871008281,
+      "same": [
+        12,
+        12
+      ],
+      "effect": true,
+      "browser": {
+        "tool": "chrome-headless-shell 161.0.8219.4",
+        "everytest": "chrome-headless-shell 161.0.8219.4"
+      },
+      "planted": [
+        5,
+        5
+      ],
+      "total": {
+        "tool": {
+          "rounds": 5,
+          "median": 2.1406,
+          "low": 1.9328,
+          "high": 2.176
+        },
+        "everytest": {
+          "rounds": 5,
+          "median": 0.9206,
+          "low": 0.8781,
+          "high": 0.9453
+        }
+      },
+      "app": null,
+      "shared": {
+        "same": [
+          12,
+          12
+        ],
+        "effect": true,
+        "browser": {
+          "tool": "chrome-headless-shell 161.0.8219.4",
+          "everytest": "chrome-headless-shell 161.0.8219.4"
+        },
+        "planted": [
+          5,
+          5
+        ],
+        "differ": [],
+        "everytest": {
+          "rounds": 5,
+          "median": 0.6817,
+          "low": 0.6737,
+          "high": 0.7468
+        }
+      }
+    },
+    {
+      "id": "web-todomvc-selenium-failure-1",
+      "platform": "web",
+      "suite": "TodoMVC",
+      "tool": "Selenium",
+      "mode": "failure",
+      "atOnce": 1,
+      "how": "Mocha, one browser per file, storage emptied between tests",
+      "count": 1,
+      "versions": {
+        "tool": "4.55.0",
+        "everytest": "0.0.1"
+      },
+      "commit": "941e739",
+      "machine": "linux",
+      "date": "2026-12-31",
+      "run": 52871008281,
+      "same": [
+        1,
+        1
+      ],
+      "effect": true,
+      "browser": {
+        "tool": "chrome-headless-shell 161.0.8219.4",
+        "everytest": "chrome-headless-shell 161.0.8219.4"
+      },
+      "planted": [
+        5,
+        5
+      ],
+      "total": {
+        "tool": {
+          "rounds": 5,
+          "median": 0.6348,
+          "low": 0.6328,
+          "high": 0.6509
+        },
+        "everytest": {
+          "rounds": 5,
+          "median": 0.1728,
+          "low": 0.1587,
+          "high": 0.1749
+        }
+      },
+      "app": null,
+      "shared": {
+        "same": [
+          1,
+          1
+        ],
+        "effect": true,
+        "browser": {
+          "tool": "chrome-headless-shell 161.0.8219.4",
+          "everytest": "chrome-headless-shell 161.0.8219.4"
+        },
+        "planted": [
+          5,
+          5
+        ],
+        "differ": [],
+        "everytest": {
+          "rounds": 5,
+          "median": 0.1741,
+          "low": 0.157,
+          "high": 0.1765
+        }
+      }
+    },
+    {
+      "id": "web-todomvc-webdriverio-first-1",
+      "platform": "web",
+      "suite": "TodoMVC",
+      "tool": "WebdriverIO",
+      "mode": "first",
+      "atOnce": 1,
+      "how": "one browser per file, storage emptied between tests",
+      "count": 12,
+      "versions": {
+        "tool": "10.2.0",
+        "everytest": "0.0.1"
+      },
+      "commit": "941e739",
+      "machine": "linux",
+      "date": "2026-12-31",
+      "run": 52871008281,
+      "same": [
+        12,
+        12
+      ],
+      "effect": true,
+      "browser": {
+        "tool": "chrome-headless-shell 161.0.8219.4",
+        "everytest": "chrome-headless-shell 161.0.8219.4"
+      },
+      "planted": [
+        5,
+        5
+      ],
+      "total": {
+        "tool": {
+          "rounds": 5,
+          "median": 7.5216,
+          "low": 7.3446,
+          "high": 7.5542
+        },
+        "everytest": {
+          "rounds": 5,
+          "median": 1.7328,
+          "low": 1.7173,
+          "high": 1.768
+        }
+      },
+      "app": null,
+      "shared": {
+        "same": [
+          12,
+          12
+        ],
+        "effect": true,
+        "browser": {
+          "tool": "chrome-headless-shell 161.0.8219.4",
+          "everytest": "chrome-headless-shell 161.0.8219.4"
+        },
+        "planted": [
+          5,
+          5
+        ],
+        "differ": [],
+        "everytest": {
+          "rounds": 5,
+          "median": 1.3504,
+          "low": 1.3421,
+          "high": 1.3774
+        }
+      }
+    },
+    {
+      "id": "web-todomvc-webdriverio-next-1",
+      "platform": "web",
+      "suite": "TodoMVC",
+      "tool": "WebdriverIO",
+      "mode": "next",
+      "atOnce": 1,
+      "how": "one browser per file, storage emptied between tests",
+      "count": 12,
+      "versions": {
+        "tool": "10.2.0",
+        "everytest": "0.0.1"
+      },
+      "commit": "941e739",
+      "machine": "linux",
+      "date": "2026-12-31",
+      "run": 52871008281,
+      "same": [
+        12,
+        12
+      ],
+      "effect": true,
+      "browser": {
+        "tool": "chrome-headless-shell 161.0.8219.4",
+        "everytest": "chrome-headless-shell 161.0.8219.4"
+      },
+      "planted": [
+        5,
+        5
+      ],
+      "total": {
+        "tool": {
+          "rounds": 5,
+          "median": 7.5216,
+          "low": 7.3446,
+          "high": 7.5542
+        },
+        "everytest": {
+          "rounds": 5,
+          "median": 1.5844,
+          "low": 1.5464,
+          "high": 1.6143
+        }
+      },
+      "app": null,
+      "shared": {
+        "same": [
+          12,
+          12
+        ],
+        "effect": true,
+        "browser": {
+          "tool": "chrome-headless-shell 161.0.8219.4",
+          "everytest": "chrome-headless-shell 161.0.8219.4"
+        },
+        "planted": [
+          5,
+          5
+        ],
+        "differ": [],
+        "everytest": {
+          "rounds": 5,
+          "median": 1.2311,
+          "low": 1.2146,
+          "high": 1.2588
+        }
+      }
+    },
+    {
+      "id": "web-todomvc-webdriverio-first-4",
+      "platform": "web",
+      "suite": "TodoMVC",
+      "tool": "WebdriverIO",
+      "mode": "first",
+      "atOnce": 4,
+      "how": "one browser per file, storage emptied between tests",
+      "count": 12,
+      "versions": {
+        "tool": "10.2.0",
+        "everytest": "0.0.1"
+      },
+      "commit": "941e739",
+      "machine": "linux",
+      "date": "2026-12-31",
+      "run": 52871008281,
+      "same": [
+        12,
+        12
+      ],
+      "effect": true,
+      "browser": {
+        "tool": "chrome-headless-shell 161.0.8219.4",
+        "everytest": "chrome-headless-shell 161.0.8219.4"
+      },
+      "planted": [
+        5,
+        5
+      ],
+      "total": {
+        "tool": {
+          "rounds": 5,
+          "median": 4.061,
+          "low": 3.8737,
+          "high": 4.1022
+        },
+        "everytest": {
+          "rounds": 5,
+          "median": 0.9724,
+          "low": 0.9239,
+          "high": 1.0977
+        }
+      },
+      "app": null,
+      "shared": {
+        "same": [
+          12,
+          12
+        ],
+        "effect": true,
+        "browser": {
+          "tool": "chrome-headless-shell 161.0.8219.4",
+          "everytest": "chrome-headless-shell 161.0.8219.4"
+        },
+        "planted": [
+          5,
+          5
+        ],
+        "differ": [],
+        "everytest": {
+          "rounds": 5,
+          "median": 0.7932,
+          "low": 0.7603,
+          "high": 1.4862
+        }
+      }
+    },
+    {
+      "id": "web-todomvc-webdriverio-next-4",
+      "platform": "web",
+      "suite": "TodoMVC",
+      "tool": "WebdriverIO",
+      "mode": "next",
+      "atOnce": 4,
+      "how": "one browser per file, storage emptied between tests",
+      "count": 12,
+      "versions": {
+        "tool": "10.2.0",
+        "everytest": "0.0.1"
+      },
+      "commit": "941e739",
+      "machine": "linux",
+      "date": "2026-12-31",
+      "run": 52871008281,
+      "same": [
+        12,
+        12
+      ],
+      "effect": true,
+      "browser": {
+        "tool": "chrome-headless-shell 161.0.8219.4",
+        "everytest": "chrome-headless-shell 161.0.8219.4"
+      },
+      "planted": [
+        5,
+        5
+      ],
+      "total": {
+        "tool": {
+          "rounds": 5,
+          "median": 4.061,
+          "low": 3.8737,
+          "high": 4.1022
+        },
+        "everytest": {
+          "rounds": 5,
+          "median": 0.9206,
+          "low": 0.8781,
+          "high": 0.9453
+        }
+      },
+      "app": null,
+      "shared": {
+        "same": [
+          12,
+          12
+        ],
+        "effect": true,
+        "browser": {
+          "tool": "chrome-headless-shell 161.0.8219.4",
+          "everytest": "chrome-headless-shell 161.0.8219.4"
+        },
+        "planted": [
+          5,
+          5
+        ],
+        "differ": [],
+        "everytest": {
+          "rounds": 5,
+          "median": 0.6817,
+          "low": 0.6737,
+          "high": 0.7468
+        }
+      }
+    },
+    {
+      "id": "web-todomvc-webdriverio-failure-1",
+      "platform": "web",
+      "suite": "TodoMVC",
+      "tool": "WebdriverIO",
+      "mode": "failure",
+      "atOnce": 1,
+      "how": "one browser per file, storage emptied between tests",
+      "count": 1,
+      "versions": {
+        "tool": "10.2.0",
+        "everytest": "0.0.1"
+      },
+      "commit": "941e739",
+      "machine": "linux",
+      "date": "2026-12-31",
+      "run": 52871008281,
+      "same": [
+        1,
+        1
+      ],
+      "effect": true,
+      "browser": {
+        "tool": "chrome-headless-shell 161.0.8219.4",
+        "everytest": "chrome-headless-shell 161.0.8219.4"
+      },
+      "planted": [
+        5,
+        5
+      ],
+      "total": {
+        "tool": {
+          "rounds": 5,
+          "median": 1.991,
+          "low": 1.9786,
+          "high": 2.0997
+        },
+        "everytest": {
+          "rounds": 5,
+          "median": 0.1728,
+          "low": 0.1587,
+          "high": 0.1749
+        }
+      },
+      "app": null,
+      "shared": {
+        "same": [
+          1,
+          1
+        ],
+        "effect": true,
+        "browser": {
+          "tool": "chrome-headless-shell 161.0.8219.4",
+          "everytest": "chrome-headless-shell 161.0.8219.4"
+        },
+        "planted": [
+          5,
+          5
+        ],
+        "differ": [],
+        "everytest": {
+          "rounds": 5,
+          "median": 0.1741,
+          "low": 0.157,
+          "high": 0.1765
+        }
+      }
+    },
+    {
+      "id": "web-todomvc-long-selenium-first-1",
+      "platform": "web",
+      "suite": "TodoMVC, long",
+      "tool": "Selenium",
+      "mode": "first",
+      "atOnce": 1,
+      "how": "Mocha, one browser per file, storage emptied between tests",
+      "count": 204,
+      "versions": {
+        "tool": "4.55.0",
+        "everytest": "0.0.1"
+      },
+      "commit": "81d948d",
+      "machine": "linux",
+      "date": "2026-12-30",
+      "run": 52849556989,
+      "same": [
+        204,
+        204
+      ],
+      "effect": true,
+      "browser": {
+        "tool": "chrome-headless-shell 161.0.8219.4",
+        "everytest": "chrome-headless-shell 161.0.8219.4"
+      },
+      "planted": [
+        1,
+        1
+      ],
+      "total": {
+        "tool": {
+          "rounds": 7,
+          "median": 75.0384,
+          "low": 74.9038,
+          "high": 77.081
+        },
+        "everytest": {
+          "rounds": 7,
+          "median": 35.7549,
+          "low": 35.4166,
+          "high": 36.4032
+        }
+      },
+      "app": null
+    },
+    {
+      "id": "web-todomvc-long-selenium-next-1",
+      "platform": "web",
+      "suite": "TodoMVC, long",
+      "tool": "Selenium",
+      "mode": "next",
+      "atOnce": 1,
+      "how": "Mocha, one browser per file, storage emptied between tests",
+      "count": 204,
+      "versions": {
+        "tool": "4.55.0",
+        "everytest": "0.0.1"
+      },
+      "commit": "81d948d",
+      "machine": "linux",
+      "date": "2026-12-30",
+      "run": 52849556989,
+      "same": [
+        204,
+        204
+      ],
+      "effect": true,
+      "browser": {
+        "tool": "chrome-headless-shell 161.0.8219.4",
+        "everytest": "chrome-headless-shell 161.0.8219.4"
+      },
+      "planted": [
+        1,
+        1
+      ],
+      "total": {
+        "tool": {
+          "rounds": 7,
+          "median": 75.0384,
+          "low": 74.9038,
+          "high": 77.081
+        },
+        "everytest": {
+          "rounds": 7,
+          "median": 35.5045,
+          "low": 34.5689,
+          "high": 35.925
+        }
+      },
+      "app": null
+    },
+    {
+      "id": "web-todomvc-long-selenium-first-4",
+      "platform": "web",
+      "suite": "TodoMVC, long",
+      "tool": "Selenium",
+      "mode": "first",
+      "atOnce": 4,
+      "how": "Mocha, one browser per file, storage emptied between tests",
+      "count": 204,
+      "versions": {
+        "tool": "4.55.0",
+        "everytest": "0.0.1"
+      },
+      "commit": "81d948d",
+      "machine": "linux",
+      "date": "2026-12-30",
+      "run": 52849556989,
+      "same": [
+        204,
+        204
+      ],
+      "effect": true,
+      "browser": {
+        "tool": "chrome-headless-shell 161.0.8219.4",
+        "everytest": "chrome-headless-shell 161.0.8219.4"
+      },
+      "planted": [
+        1,
+        1
+      ],
+      "total": {
+        "tool": {
+          "rounds": 7,
+          "median": 37.8118,
+          "low": 36.3594,
+          "high": 38.9174
+        },
+        "everytest": {
+          "rounds": 7,
+          "median": 22.6189,
+          "low": 21.4829,
+          "high": 22.636
+        }
+      },
+      "app": null
+    },
+    {
+      "id": "web-todomvc-long-selenium-next-4",
+      "platform": "web",
+      "suite": "TodoMVC, long",
+      "tool": "Selenium",
+      "mode": "next",
+      "atOnce": 4,
+      "how": "Mocha, one browser per file, storage emptied between tests",
+      "count": 204,
+      "versions": {
+        "tool": "4.55.0",
+        "everytest": "0.0.1"
+      },
+      "commit": "81d948d",
+      "machine": "linux",
+      "date": "2026-12-30",
+      "run": 52849556989,
+      "same": [
+        204,
+        204
+      ],
+      "effect": true,
+      "browser": {
+        "tool": "chrome-headless-shell 161.0.8219.4",
+        "everytest": "chrome-headless-shell 161.0.8219.4"
+      },
+      "planted": [
+        1,
+        1
+      ],
+      "total": {
+        "tool": {
+          "rounds": 7,
+          "median": 37.8118,
+          "low": 36.3594,
+          "high": 38.9174
+        },
+        "everytest": {
+          "rounds": 7,
+          "median": 22.1538,
+          "low": 21.1237,
+          "high": 22.5237
+        }
+      },
+      "app": null
+    },
+    {
+      "id": "web-todomvc-long-webdriverio-first-1",
+      "platform": "web",
+      "suite": "TodoMVC, long",
+      "tool": "WebdriverIO",
+      "mode": "first",
+      "atOnce": 1,
+      "how": "one browser per file, storage emptied between tests",
+      "count": 204,
+      "versions": {
+        "tool": "10.2.0",
+        "everytest": "0.0.1"
+      },
+      "commit": "81d948d",
+      "machine": "linux",
+      "date": "2026-12-30",
+      "run": 52849556989,
+      "same": [
+        204,
+        204
+      ],
+      "effect": true,
+      "browser": {
+        "tool": "chrome-headless-shell 161.0.8219.4",
+        "everytest": "chrome-headless-shell 161.0.8219.4"
+      },
+      "planted": [
+        1,
+        1
+      ],
+      "total": {
+        "tool": {
+          "rounds": 7,
+          "median": 113.0954,
+          "low": 110.0932,
+          "high": 114.4012
+        },
+        "everytest": {
+          "rounds": 7,
+          "median": 26.3856,
+          "low": 26.0229,
+          "high": 26.6635
+        }
+      },
+      "app": null
+    },
+    {
+      "id": "web-todomvc-long-webdriverio-next-1",
+      "platform": "web",
+      "suite": "TodoMVC, long",
+      "tool": "WebdriverIO",
+      "mode": "next",
+      "atOnce": 1,
+      "how": "one browser per file, storage emptied between tests",
+      "count": 204,
+      "versions": {
+        "tool": "10.2.0",
+        "everytest": "0.0.1"
+      },
+      "commit": "81d948d",
+      "machine": "linux",
+      "date": "2026-12-30",
+      "run": 52849556989,
+      "same": [
+        204,
+        204
+      ],
+      "effect": true,
+      "browser": {
+        "tool": "chrome-headless-shell 161.0.8219.4",
+        "everytest": "chrome-headless-shell 161.0.8219.4"
+      },
+      "planted": [
+        1,
+        1
+      ],
+      "total": {
+        "tool": {
+          "rounds": 7,
+          "median": 113.0954,
+          "low": 110.0932,
+          "high": 114.4012
+        },
+        "everytest": {
+          "rounds": 7,
+          "median": 25.9519,
+          "low": 25.5816,
+          "high": 26.4484
+        }
+      },
+      "app": null
+    },
+    {
+      "id": "web-todomvc-long-webdriverio-first-4",
+      "platform": "web",
+      "suite": "TodoMVC, long",
+      "tool": "WebdriverIO",
+      "mode": "first",
+      "atOnce": 4,
+      "how": "one browser per file, storage emptied between tests",
+      "count": 204,
+      "versions": {
+        "tool": "10.2.0",
+        "everytest": "0.0.1"
+      },
+      "commit": "81d948d",
+      "machine": "linux",
+      "date": "2026-12-30",
+      "run": 52849556989,
+      "same": [
+        204,
+        204
+      ],
+      "effect": true,
+      "browser": {
+        "tool": "chrome-headless-shell 161.0.8219.4",
+        "everytest": "chrome-headless-shell 161.0.8219.4"
+      },
+      "planted": [
+        1,
+        1
+      ],
+      "total": {
+        "tool": {
+          "rounds": 7,
+          "median": 56.182,
+          "low": 55.1457,
+          "high": 58.7318
+        },
+        "everytest": {
+          "rounds": 7,
+          "median": 15.6861,
+          "low": 14.9347,
+          "high": 16.3658
+        }
+      },
+      "app": null
+    },
+    {
+      "id": "web-todomvc-long-webdriverio-next-4",
+      "platform": "web",
+      "suite": "TodoMVC, long",
+      "tool": "WebdriverIO",
+      "mode": "next",
+      "atOnce": 4,
+      "how": "one browser per file, storage emptied between tests",
+      "count": 204,
+      "versions": {
+        "tool": "10.2.0",
+        "everytest": "0.0.1"
+      },
+      "commit": "81d948d",
+      "machine": "linux",
+      "date": "2026-12-30",
+      "run": 52849556989,
+      "same": [
+        204,
+        204
+      ],
+      "effect": true,
+      "browser": {
+        "tool": "chrome-headless-shell 161.0.8219.4",
+        "everytest": "chrome-headless-shell 161.0.8219.4"
+      },
+      "planted": [
+        1,
+        1
+      ],
+      "total": {
+        "tool": {
+          "rounds": 7,
+          "median": 56.182,
+          "low": 55.1457,
+          "high": 58.7318
+        },
+        "everytest": {
+          "rounds": 7,
+          "median": 15.2639,
+          "low": 14.9759,
+          "high": 15.5854
+        }
+      },
+      "app": null
+    },
+    {
+      "effect": null,
+      "app": 36.1772,
+      "platform": "web",
+      "suite": "PatternFly React",
+      "tool": "Cypress",
+      "mode": "first",
+      "atOnce": 1,
+      "how": "as the project sets it",
+      "count": 521,
+      "isProject": true,
+      "versions": {
+        "tool": "14.5.4",
+        "everytest": "0.0.1"
+      },
+      "commit": "a6c2e36",
+      "same": [
+        521,
+        521
+      ],
+      "planted": [
+        14,
+        14
+      ],
+      "total": {
+        "tool": {
+          "rounds": 5,
+          "median": 256.5431,
+          "low": 250.2102,
+          "high": 281.5643
+        },
+        "everytest": {
+          "rounds": 5,
+          "median": 93.0366,
+          "low": 92.2294,
+          "high": 93.1135
+        }
+      },
+      "browser": {
+        "tool": "chrome for testing 138.0.7204.183",
+        "everytest": "chrome for testing 138.0.7204.183"
+      },
+      "run": 52848848835,
+      "machine": "linux",
+      "date": "2026-12-30",
+      "id": "web-patternfly-react-cypress-first-1"
+    },
+    {
+      "effect": true,
+      "app": 59.8062,
+      "platform": "web",
+      "suite": "GraphiQL",
+      "tool": "Cypress",
+      "mode": "first",
+      "atOnce": 1,
+      "how": "as the project sets it",
+      "count": 120,
+      "isProject": true,
+      "versions": {
+        "tool": "16.4.0",
+        "everytest": "0.0.1"
+      },
+      "commit": "a6c2e36",
+      "same": [
+        120,
+        120
+      ],
+      "planted": [
+        9,
+        9
+      ],
+      "total": {
+        "tool": {
+          "rounds": 5,
+          "median": 123.0628,
+          "low": 122.1868,
+          "high": 131.0466
+        },
+        "everytest": {
+          "rounds": 5,
+          "median": 72.6912,
+          "low": 71.6817,
+          "high": 73.2626
+        }
+      },
+      "browser": {
+        "tool": "google chrome 158.0.8127.88",
+        "everytest": "google chrome 158.0.8127.88"
+      },
+      "run": 52848848835,
+      "machine": "linux",
+      "date": "2026-12-30",
+      "id": "web-graphiql-cypress-first-1"
+    },
+    {
+      "effect": true,
+      "app": 37.3352,
+      "platform": "web",
+      "suite": "Cypress Real World App",
+      "tool": "Cypress",
+      "mode": "first",
+      "atOnce": 1,
+      "how": "the 3 of 5 rounds in which Cypress ran no test a second time",
+      "count": 119,
+      "isProject": true,
+      "versions": {
+        "tool": "16.7.0",
+        "everytest": "0.0.1"
+      },
+      "commit": "0f8ef19",
+      "same": [
+        119,
+        119
+      ],
+      "planted": [
+        11,
+        11
+      ],
+      "total": {
+        "tool": {
+          "rounds": 3,
+          "median": 95.9479,
+          "low": 94.2112,
+          "high": 100.4549
+        },
+        "everytest": {
+          "rounds": 3,
+          "median": 60.1448,
+          "low": 57.5862,
+          "high": 61.0501
+        }
+      },
+      "browser": {
+        "tool": "google chrome 158.0.8127.88",
+        "everytest": "google chrome 158.0.8127.88"
+      },
+      "run": 52921137867,
+      "machine": "linux",
+      "date": "2026-12-31",
+      "id": "web-cypress-real-world-app-cypress-first-1"
+    },
+    {
+      "id": "web-todomvc-long-playwright-first-1-windows",
+      "platform": "web",
+      "suite": "TodoMVC, long",
+      "tool": "Playwright",
+      "mode": "first",
+      "atOnce": 1,
+      "how": "headless shell",
+      "count": 204,
+      "versions": {
+        "tool": "1.66.1",
+        "everytest": "0.0.1"
+      },
+      "commit": "135d374",
+      "machine": "windows",
+      "date": "2027-01-01",
+      "run": 53060617918,
+      "same": [
+        204,
+        204
+      ],
+      "effect": true,
+      "browser": {
+        "tool": "chrome-headless-shell 161.0.8219.4",
+        "everytest": "chrome-headless-shell 161.0.8219.4"
+      },
+      "planted": [
+        1,
+        1
+      ],
+      "total": {
+        "tool": {
+          "rounds": 5,
+          "median": 41.7419,
+          "low": 40.8773,
+          "high": 42.1134
+        },
+        "everytest": {
+          "rounds": 5,
+          "median": 31.1525,
+          "low": 30.5977,
+          "high": 31.5205
+        }
+      },
+      "app": 18.57,
+      "shared": {
+        "same": [
+          204,
+          204
+        ],
+        "effect": true,
+        "browser": {
+          "tool": "chrome-headless-shell 161.0.8219.4",
+          "everytest": "chrome-headless-shell 161.0.8219.4"
+        },
+        "planted": [
+          1,
+          1
+        ],
+        "differ": [],
+        "everytest": {
+          "rounds": 5,
+          "median": 21.992,
+          "low": 21.768,
+          "high": 22.0868
+        },
+        "orders": 3
+      },
+      "appRun": 53060617918
+    },
+    {
+      "id": "web-todomvc-long-playwright-next-1-windows",
+      "platform": "web",
+      "suite": "TodoMVC, long",
+      "tool": "Playwright",
+      "mode": "next",
+      "atOnce": 1,
+      "how": "headless shell",
+      "count": 204,
+      "versions": {
+        "tool": "1.66.1",
+        "everytest": "0.0.1"
+      },
+      "commit": "135d374",
+      "machine": "windows",
+      "date": "2027-01-01",
+      "run": 53060617918,
+      "same": [
+        204,
+        204
+      ],
+      "effect": true,
+      "browser": {
+        "tool": "chrome-headless-shell 161.0.8219.4",
+        "everytest": "chrome-headless-shell 161.0.8219.4"
+      },
+      "planted": [
+        1,
+        1
+      ],
+      "total": {
+        "tool": {
+          "rounds": 5,
+          "median": 41.7419,
+          "low": 40.8773,
+          "high": 42.1134
+        },
+        "everytest": {
+          "rounds": 5,
+          "median": 31.3584,
+          "low": 30.1731,
+          "high": 31.4904
+        }
+      },
+      "app": 18.57,
+      "shared": {
+        "same": [
+          204,
+          204
+        ],
+        "effect": true,
+        "browser": {
+          "tool": "chrome-headless-shell 161.0.8219.4",
+          "everytest": "chrome-headless-shell 161.0.8219.4"
+        },
+        "planted": [
+          1,
+          1
+        ],
+        "differ": [],
+        "everytest": {
+          "rounds": 5,
+          "median": 22.099,
+          "low": 21.8193,
+          "high": 22.4246
+        },
+        "orders": 3
+      },
+      "appRun": 53060617918
+    },
+    {
+      "id": "web-todomvc-long-playwright-first-4-windows",
+      "platform": "web",
+      "suite": "TodoMVC, long",
+      "tool": "Playwright",
+      "mode": "first",
+      "atOnce": 4,
+      "how": "headless shell",
+      "count": 204,
+      "versions": {
+        "tool": "1.66.1",
+        "everytest": "0.0.1"
+      },
+      "commit": "135d374",
+      "machine": "windows",
+      "date": "2027-01-01",
+      "run": 53060617918,
+      "same": [
+        204,
+        204
+      ],
+      "effect": true,
+      "browser": {
+        "tool": "chrome-headless-shell 161.0.8219.4",
+        "everytest": "chrome-headless-shell 161.0.8219.4"
+      },
+      "planted": [
+        1,
+        1
+      ],
+      "total": {
+        "tool": {
+          "rounds": 5,
+          "median": 21.9036,
+          "low": 20.965,
+          "high": 23.1069
+        },
+        "everytest": {
+          "rounds": 5,
+          "median": 16.6617,
+          "low": 15.3439,
+          "high": 17.2345
+        }
+      },
+      "app": null,
+      "shared": {
+        "same": [
+          204,
+          204
+        ],
+        "effect": true,
+        "browser": {
+          "tool": "chrome-headless-shell 161.0.8219.4",
+          "everytest": "chrome-headless-shell 161.0.8219.4"
+        },
+        "planted": [
+          1,
+          1
+        ],
+        "differ": [],
+        "everytest": {
+          "rounds": 5,
+          "median": 10.8072,
+          "low": 9.7939,
+          "high": 11.2512
+        },
+        "orders": 3
+      }
+    },
+    {
+      "id": "web-todomvc-long-playwright-next-4-windows",
+      "platform": "web",
+      "suite": "TodoMVC, long",
+      "tool": "Playwright",
+      "mode": "next",
+      "atOnce": 4,
+      "how": "headless shell",
+      "count": 204,
+      "versions": {
+        "tool": "1.66.1",
+        "everytest": "0.0.1"
+      },
+      "commit": "135d374",
+      "machine": "windows",
+      "date": "2027-01-01",
+      "run": 53060617918,
+      "same": [
+        204,
+        204
+      ],
+      "effect": true,
+      "browser": {
+        "tool": "chrome-headless-shell 161.0.8219.4",
+        "everytest": "chrome-headless-shell 161.0.8219.4"
+      },
+      "planted": [
+        1,
+        1
+      ],
+      "total": {
+        "tool": {
+          "rounds": 5,
+          "median": 21.9036,
+          "low": 20.965,
+          "high": 23.1069
+        },
+        "everytest": {
+          "rounds": 5,
+          "median": 16.5845,
+          "low": 16.1131,
+          "high": 17.3503
+        }
+      },
+      "app": null,
+      "shared": {
+        "same": [
+          204,
+          204
+        ],
+        "effect": true,
+        "browser": {
+          "tool": "chrome-headless-shell 161.0.8219.4",
+          "everytest": "chrome-headless-shell 161.0.8219.4"
+        },
+        "planted": [
+          1,
+          1
+        ],
+        "differ": [],
+        "everytest": {
+          "rounds": 5,
+          "median": 10.7153,
+          "low": 10.4242,
+          "high": 11.926
+        },
+        "orders": 3
+      }
+    },
+    {
+      "id": "web-todomvc-playwright-first-1-windows",
+      "platform": "web",
+      "suite": "TodoMVC",
+      "tool": "Playwright",
+      "mode": "first",
+      "atOnce": 1,
+      "how": "headless shell",
+      "count": 12,
+      "versions": {
+        "tool": "1.66.1",
+        "everytest": "0.0.1"
+      },
+      "commit": "135d374",
+      "machine": "windows",
+      "date": "2027-01-01",
+      "run": 53060617918,
+      "same": [
+        12,
+        12
+      ],
+      "effect": true,
+      "browser": {
+        "tool": "chrome-headless-shell 161.0.8219.4",
+        "everytest": "chrome-headless-shell 161.0.8219.4"
+      },
+      "planted": [
+        10,
+        10
+      ],
+      "total": {
+        "tool": {
+          "rounds": 10,
+          "median": 3.5009,
+          "low": 3.3097,
+          "high": 3.7459
+        },
+        "everytest": {
+          "rounds": 10,
+          "median": 2.0833,
+          "low": 1.9945,
+          "high": 3.1856
+        }
+      },
+      "app": 0.95,
+      "shared": {
+        "same": [
+          12,
+          12
+        ],
+        "effect": true,
+        "browser": {
+          "tool": "chrome-headless-shell 161.0.8219.4",
+          "everytest": "chrome-headless-shell 161.0.8219.4"
+        },
+        "planted": [
+          10,
+          10
+        ],
+        "differ": [],
+        "everytest": {
+          "rounds": 10,
+          "median": 1.6791,
+          "low": 1.61,
+          "high": 2.5799
+        },
+        "orders": 3
+      },
+      "appRun": 53060617918
+    },
+    {
+      "id": "web-todomvc-playwright-next-1-windows",
+      "platform": "web",
+      "suite": "TodoMVC",
+      "tool": "Playwright",
+      "mode": "next",
+      "atOnce": 1,
+      "how": "headless shell",
+      "count": 12,
+      "versions": {
+        "tool": "1.66.1",
+        "everytest": "0.0.1"
+      },
+      "commit": "135d374",
+      "machine": "windows",
+      "date": "2027-01-01",
+      "run": 53060617918,
+      "same": [
+        12,
+        12
+      ],
+      "effect": true,
+      "browser": {
+        "tool": "chrome-headless-shell 161.0.8219.4",
+        "everytest": "chrome-headless-shell 161.0.8219.4"
+      },
+      "planted": [
+        10,
+        10
+      ],
+      "total": {
+        "tool": {
+          "rounds": 10,
+          "median": 3.5009,
+          "low": 3.3097,
+          "high": 3.7459
+        },
+        "everytest": {
+          "rounds": 10,
+          "median": 1.9428,
+          "low": 1.7574,
+          "high": 2.2184
+        }
+      },
+      "app": 0.95,
+      "shared": {
+        "same": [
+          12,
+          12
+        ],
+        "effect": true,
+        "browser": {
+          "tool": "chrome-headless-shell 161.0.8219.4",
+          "everytest": "chrome-headless-shell 161.0.8219.4"
+        },
+        "planted": [
+          10,
+          10
+        ],
+        "differ": [],
+        "everytest": {
+          "rounds": 10,
+          "median": 1.5282,
+          "low": 1.482,
+          "high": 1.8851
+        },
+        "orders": 3
+      },
+      "appRun": 53060617918
+    },
+    {
+      "id": "web-todomvc-playwright-first-4-windows",
+      "platform": "web",
+      "suite": "TodoMVC",
+      "tool": "Playwright",
+      "mode": "first",
+      "atOnce": 4,
+      "how": "headless shell",
+      "count": 12,
+      "versions": {
+        "tool": "1.66.1",
+        "everytest": "0.0.1"
+      },
+      "commit": "135d374",
+      "machine": "windows",
+      "date": "2027-01-01",
+      "run": 53060617918,
+      "same": [
+        12,
+        12
+      ],
+      "effect": true,
+      "browser": {
+        "tool": "chrome-headless-shell 161.0.8219.4",
+        "everytest": "chrome-headless-shell 161.0.8219.4"
+      },
+      "planted": [
+        10,
+        10
+      ],
+      "total": {
+        "tool": {
+          "rounds": 10,
+          "median": 2.832,
+          "low": 2.693,
+          "high": 4.8115
+        },
+        "everytest": {
+          "rounds": 10,
+          "median": 1.2188,
+          "low": 1.1431,
+          "high": 2.9006
+        }
+      },
+      "app": null,
+      "shared": {
+        "same": [
+          12,
+          12
+        ],
+        "effect": true,
+        "browser": {
+          "tool": "chrome-headless-shell 161.0.8219.4",
+          "everytest": "chrome-headless-shell 161.0.8219.4"
+        },
+        "planted": [
+          10,
+          10
+        ],
+        "differ": [],
+        "everytest": {
+          "rounds": 10,
+          "median": 1.0094,
+          "low": 0.9248,
+          "high": 1.8197
+        },
+        "orders": 3
+      }
+    },
+    {
+      "id": "web-todomvc-playwright-next-4-windows",
+      "platform": "web",
+      "suite": "TodoMVC",
+      "tool": "Playwright",
+      "mode": "next",
+      "atOnce": 4,
+      "how": "headless shell",
+      "count": 12,
+      "versions": {
+        "tool": "1.66.1",
+        "everytest": "0.0.1"
+      },
+      "commit": "135d374",
+      "machine": "windows",
+      "date": "2027-01-01",
+      "run": 53060617918,
+      "same": [
+        12,
+        12
+      ],
+      "effect": true,
+      "browser": {
+        "tool": "chrome-headless-shell 161.0.8219.4",
+        "everytest": "chrome-headless-shell 161.0.8219.4"
+      },
+      "planted": [
+        10,
+        10
+      ],
+      "total": {
+        "tool": {
+          "rounds": 10,
+          "median": 2.832,
+          "low": 2.693,
+          "high": 4.8115
+        },
+        "everytest": {
+          "rounds": 10,
+          "median": 1.0995,
+          "low": 1.0387,
+          "high": 1.5213
+        }
+      },
+      "app": null,
+      "shared": {
+        "same": [
+          12,
+          12
+        ],
+        "effect": true,
+        "browser": {
+          "tool": "chrome-headless-shell 161.0.8219.4",
+          "everytest": "chrome-headless-shell 161.0.8219.4"
+        },
+        "planted": [
+          10,
+          10
+        ],
+        "differ": [],
+        "everytest": {
+          "rounds": 10,
+          "median": 0.8431,
+          "low": 0.8002,
+          "high": 1.3882
+        },
+        "orders": 3
+      }
+    },
+    {
+      "id": "web-todomvc-playwright-failure-1-windows",
+      "platform": "web",
+      "suite": "TodoMVC",
+      "tool": "Playwright",
+      "mode": "failure",
+      "atOnce": 1,
+      "how": "headless shell",
+      "count": 1,
+      "versions": {
+        "tool": "1.66.1",
+        "everytest": "0.0.1"
+      },
+      "commit": "135d374",
+      "machine": "windows",
+      "date": "2027-01-01",
+      "run": 53060617918,
+      "same": [
+        1,
+        1
+      ],
+      "effect": true,
+      "browser": {
+        "tool": "chrome-headless-shell 161.0.8219.4",
+        "everytest": "chrome-headless-shell 161.0.8219.4"
+      },
+      "planted": [
+        10,
+        10
+      ],
+      "total": {
+        "tool": {
+          "rounds": 10,
+          "median": 1.2188,
+          "low": 1.1399,
+          "high": 1.4853
+        },
+        "everytest": {
+          "rounds": 10,
+          "median": 0.2306,
+          "low": 0.2076,
+          "high": 0.2468
+        }
+      },
+      "app": null,
+      "shared": {
+        "same": [
+          1,
+          1
+        ],
+        "effect": true,
+        "browser": {
+          "tool": "chrome-headless-shell 161.0.8219.4",
+          "everytest": "chrome-headless-shell 161.0.8219.4"
+        },
+        "planted": [
+          10,
+          10
+        ],
+        "differ": [],
+        "everytest": {
+          "rounds": 10,
+          "median": 0.2304,
+          "low": 0.2123,
+          "high": 0.2628
+        },
+        "orders": null
+      }
+    },
+    {
+      "effect": null,
+      "app": null,
+      "platform": "iphone",
+      "suite": "Our own flows, for most of its commands",
+      "tool": "Maestro",
+      "mode": "first",
+      "atOnce": 1,
+      "how": "all flows in one process, without touching and recording and media, on which the two differ",
+      "count": 17,
+      "versions": {
+        "tool": "2.14.0",
+        "everytest": "0.0.1"
+      },
+      "commit": "8ae7fd7",
+      "same": [
+        17,
+        17
+      ],
+      "planted": [
+        6,
+        6
+      ],
+      "total": {
+        "tool": {
+          "rounds": 10,
+          "median": 405.656,
+          "low": 329.245,
+          "high": 497.129
+        },
+        "everytest": {
+          "rounds": 10,
+          "median": 206.1015,
+          "low": 199.1859,
+          "high": 245.7981
+        }
+      },
+      "run": 53037815681,
+      "machine": "iphone",
+      "date": "2027-01-01",
+      "id": "iphone-own-flows"
     }
   ],
   "noRival": [

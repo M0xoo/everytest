@@ -15,16 +15,21 @@ macro_rules! files {
 }
 
 const FILES: &[(&str, &str)] = files!["playwright/", "":
+    "clock.mjs",
     "config.mjs",
     "connection.mjs",
     "current.mjs",
     "decorators.mjs",
     "devices.json",
     "devices.mjs",
+    "downloads.mjs",
     "emitter.mjs",
     "expect.mjs",
+    "exposed.mjs",
     "files.mjs",
     "fixtures.mjs",
+    "frames.mjs",
+    "handles.mjs",
     "helper.mjs",
     "index.mjs",
     "journal.mjs",
@@ -42,17 +47,33 @@ const FILES: &[(&str, &str)] = files!["playwright/", "":
     "worker.mjs",
 ];
 
+/// The script behind `page.clock`, which both runtimes put into pages.
+const CLOCK: (&str, &str) = ("clock.js", include_str!("native/clock.js"));
+
 const FOR_CYPRESS: &[(&str, &str)] = files!["cypress/", "cypress/":
     "assemble.mjs",
     "browser.mjs",
+    "components.mjs",
     "cookies.mjs",
     "module.mjs",
+    "mount/gone.js",
+    "mount/package.json",
+    "mount/react-13.js",
+    "mount/react-14.js",
+    "mount/react-17.js",
+    "mount/react.js",
+    "mount/vue-13.js",
+    "mount/vue-14.js",
+    "mount/vue.js",
     "node.mjs",
     "places.mjs",
     "project.mjs",
+    "reporter.mjs",
+    "runtime/accessible.js",
     "runtime/actions.js",
     "runtime/assertions.js",
     "runtime/boot.js",
+    "runtime/component.js",
     "runtime/control.js",
     "runtime/core.js",
     "runtime/cypress.js",
@@ -60,7 +81,9 @@ const FOR_CYPRESS: &[(&str, &str)] = files!["cypress/", "cypress/":
     "runtime/elements.js",
     "runtime/errors.js",
     "runtime/events.js",
+    "runtime/journal.js",
     "runtime/keyboard.js",
+    "runtime/log.js",
     "runtime/matching.js",
     "runtime/modules.js",
     "runtime/network.js",
@@ -70,6 +93,7 @@ const FOR_CYPRESS: &[(&str, &str)] = files!["cypress/", "cypress/":
     "runtime/queries.js",
     "runtime/storage.js",
     "runtime/tests.js",
+    "server.mjs",
     "vendor/bluebird.js",
     "vendor/buffer.js",
     "vendor/chai.js",
@@ -77,6 +101,9 @@ const FOR_CYPRESS: &[(&str, &str)] = files!["cypress/", "cypress/":
     "vendor/lodash.js",
     "vendor/minimatch.js",
     "vendor/sinon.js",
+    "vendor/vue-test-utils.js",
+    "webpack-loader.mjs",
+    "webpack.mjs",
     "worker.mjs",
 ];
 
@@ -90,6 +117,11 @@ pub fn is_cypress(directory: &Path, config: Option<&Path>) -> bool {
         ["ts", "js", "mjs", "cjs", "mts", "cts"].iter().any(|kind| directory.join(format!("{name}.config.{kind}")).is_file())
     };
     has("cypress") && !has("everytest") && !has("playwright")
+}
+
+/// As [`is_cypress`], where the command line may have said so, for a config with a name of its own.
+pub fn runs_cypress(directory: &Path, config: Option<&Path>, overrides: &serde_json::Value) -> bool {
+    overrides.get("cypress").is_some() || is_cypress(directory, config)
 }
 
 /// The variable that tells the runtime where this program is.
@@ -113,16 +145,16 @@ pub fn cache() -> Option<PathBuf> {
 /// Writes the runtime to the cache unless this version is there already, and answers where one of its files is.
 pub fn script(name: &str) -> Result<PathBuf> {
     let mut hasher = DefaultHasher::new();
-    (FILES, FOR_CYPRESS).hash(&mut hasher);
+    (FILES, CLOCK, FOR_CYPRESS).hash(&mut hasher);
     let directory = cache().unwrap_or_else(env::temp_dir).join(format!("runtime-{:016x}", hasher.finish()));
     if !directory.is_dir() {
         // Another run may do the same right now, so the finished directory appears in one step.
         let draft = directory.with_extension(std::process::id().to_string());
         let failed = |path: &PathBuf| Error::io(format!("cannot write {}", path.display()));
-        for folder in ["cypress/runtime", "cypress/vendor"] {
+        for folder in ["cypress/mount", "cypress/runtime", "cypress/vendor"] {
             fs::create_dir_all(draft.join(folder)).map_err(failed(&draft))?;
         }
-        for (name, source) in FILES.iter().chain(FOR_CYPRESS) {
+        for (name, source) in FILES.iter().chain([&CLOCK]).chain(FOR_CYPRESS) {
             fs::write(draft.join(name), source).map_err(failed(&draft))?;
         }
         if let Err(error) = fs::rename(&draft, &directory) {

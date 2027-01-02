@@ -242,6 +242,11 @@ impl Accounts {
         }
     }
 
+    /// Whether nobody withdrew the key with this id, and it has not ended.
+    pub async fn is_key(&self, account: &str, id: &str) -> Result<bool, PluginError> {
+        Ok(self.store.read::<KeptKey>(key_key(account, id)).await?.is_some())
+    }
+
     /// What a key is for, if it is still good.
     pub async fn key(&self, secret: &str) -> Result<KeyFor, Refused> {
         let refused = || Refused::unauthorized("this key is wrong, has ended or was withdrawn");
@@ -261,7 +266,7 @@ impl Accounts {
             }
             Some(_) => {}
         }
-        Ok(KeyFor { id: Some(id), name: key.name, account, project: key.project, ends: milliseconds(key.ends) })
+        Ok(KeyFor { id: Some(id), job: None, name: key.name, account, project: key.project, ends: milliseconds(key.ends) })
     }
 }
 

@@ -1,0 +1,3 @@
+exit code 0
+the config has other › a.spec.ts › takes a name: passed, 1 tries
+takes: other

@@ -267,6 +267,9 @@ impl<'a> Reader<'a> {
             return Ok(Predicate::Always(false));
         }
         let left = self.term()?;
+        if !matches!(left, Term::Attribute(_) | Term::Side(_)) {
+            return Err(self.wrong("an attribute has to come first"));
+        }
         self.compared(left)
     }
 
@@ -413,8 +416,7 @@ impl<'a> Reader<'a> {
                 Some('t') => text.push('\t'),
                 Some('r') => text.push('\r'),
                 Some(sign @ ('\\' | '\'' | '"')) => text.push(sign),
-                // It belongs to a regular expression.
-                Some(other) => text.extend(['\\', other]),
+                Some(_) => return Err(self.wrong("a backslash in a text is written as two")),
                 None => break,
             }
         }
@@ -612,7 +614,7 @@ mod tests {
     fn compares() {
         for (predicate, expected) in [
             ("text == 'Add'", &[6][..]),
-            ("\"Add\" = text", &[6]),
+            ("text = \"Add\"", &[6]),
             ("enabled == true and text <> 'Add'", &[3, 5]),
             ("enabled == NO", &[4]),
             ("enabled == 1 && NOT class = 'Row'", &[6]),
@@ -623,7 +625,7 @@ mod tests {
             ("content-desc != nil", &[3]),
             ("contentDescription == 'true'", &[3]),
             ("bounds.width >= 20 AND bounds.height < 4.1e1", &[4]),
-            ("20 =< bounds.width AND bounds.right BETWEEN {30, 99}", &[4]),
+            ("bounds.width => 20 AND bounds.right BETWEEN {30, 99}", &[4]),
             ("drawingOrder == \\x0C", &[2]),
             ("text IN {'Add', 'Item 1'}", &[3, 6]),
             ("text BEGINSWITH 'item'", &[]),
@@ -632,7 +634,7 @@ mod tests {
             ("text ENDSWITH '(2)'", &[4]),
             ("text LIKE '*(?)'", &[4]),
             ("text LIKE[c] 'a??'", &[6]),
-            ("text MATCHES 'Item \\d'", &[3]),
+            ("text MATCHES 'Item \\\\d'", &[3]),
             ("text MATCHES 'tem'", &[]),
             ("text == 'it\\'s $5'", &[5]),
             ("hint == 'a\\nb'", &[6]),
@@ -660,6 +662,8 @@ mod tests {
             "(text == 'a'",
             "contains == 'a'",
             "text MATCHES '('",
+            "text MATCHES 'Item \\d'",
+            "'Add' == text",
         ] {
             assert!(read(wrong).is_err(), "{wrong}");
         }

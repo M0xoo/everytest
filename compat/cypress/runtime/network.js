@@ -38,6 +38,8 @@ const requests = {
   waited: new Map(),
   /** Those that went with the page that sent them. */
   gone: new Set(),
+  /** When each was over. */
+  endedAt: new WeakMap(),
   count: 0,
 
   forget() {
@@ -114,7 +116,11 @@ const requests = {
   },
 
   complete(seen, response) {
-    for (const one of seen) Object.assign(one, { response, state: 'Complete' });
+    this.end(seen, { response, state: 'Complete' });
+  },
+
+  end(seen, how) {
+    for (const one of seen) this.endedAt.set(Object.assign(one, how), pristine.now());
     this.wake();
   },
 
@@ -172,8 +178,7 @@ const requests = {
   failed({ id, message }) {
     const known = this.onTheirWay.get(id);
     if (!known) return;
-    for (const one of known.seen) Object.assign(one, { error: new Error(message), state: 'Errored' });
-    this.wake();
+    this.end(known.seen, { error: new Error(message), state: 'Errored' });
   },
 
   /** All requests with this name: of the routes that have it, and those that a function has given it. */
@@ -237,6 +242,9 @@ const requests = {
     const { responseTimeout } = interception.request;
     await inTime('response', () => (interception = this.named(name).find(isAnswered)), responseTimeout ?? options.responseTimeout ?? options.timeout ?? setting('responseTimeout'));
     interception.responseWaited = true;
+    // The page has yet to get the answer, and to do something with it.
+    const left = this.endedAt.get(interception) + pace() - pristine.now();
+    if (left > 0) await wait(left);
     return interception;
   },
 };

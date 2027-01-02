@@ -1,7 +1,9 @@
 // From an empty folder to a server that its owner is signed in to, with nothing but the command.
+import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:net';
 import { join } from 'node:path';
+import { createServer as createSafeServer } from 'node:tls';
 import { freePort } from '../project';
 import { ended, everytest, expect, started, test as base } from './team';
 
@@ -91,7 +93,7 @@ test('a new link ends the one before, and signs in the same owner', async ({ own
 test('a link is over after 15 minutes', async ({ own, request, terminal }) => {
   const secret = (await own.begin()).split('/').pop();
   const later = `const { DatabaseSync } = require('node:sqlite');
-    const store = new DatabaseSync(process.argv[1]);
+    const store = new DatabaseSync(process.argv[1], { timeout: 5000 });
     const { expires } = store.prepare("SELECT expires FROM entries WHERE key = 'owner/link'").get();
     console.log(expires - Math.floor(Date.now() / 1000));
     store.prepare("UPDATE entries SET expires = expires - 900 WHERE key = 'owner/link'").run();`;
@@ -160,4 +162,22 @@ test('says how to sign in while only the owner can', async ({ own }) => {
   const { stderr, exitCode } = await own.run('login');
   expect(exitCode).toBe(1);
   expect(stderr).toContain('everytest server link');
+});
+
+test('a run says that the certificate of its server is what is wrong', async ({ terminal }, info) => {
+  const folder = info.outputPath('run');
+  mkdirSync(folder, { recursive: true });
+  writeFileSync(join(folder, 'a.spec.ts'), "import { test } from 'everytest';\ntest('a', () => {});\n");
+  execFileSync('openssl', ['req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-days', '2', '-subj', '/CN=nobody', '-keyout', join(folder, 'key.pem'), '-out', join(folder, 'cert.pem')], { stdio: 'pipe' });
+  const server = createSafeServer({ key: readFileSync(join(folder, 'key.pem')), cert: readFileSync(join(folder, 'cert.pem')) }, way => way.destroy());
+  const port = await freePort();
+  await new Promise<void>(ready => server.listen(port, '127.0.0.1', ready));
+  try {
+    const env = { HOME: folder, EVERYTEST_SERVER: `https://127.0.0.1:${port}`, EVERYTEST_KEY: 'anything' };
+    const { stderr, exitCode } = await terminal.exec([everytest, 'check', '--on', 'everytest'], { cwd: folder, env });
+    expect(stderr).toMatch(/cannot reach https:\/\/127\.0\.0\.1:\d+: .*certificate/i);
+    expect(exitCode).toBe(1);
+  } finally {
+    server.close();
+  }
 });

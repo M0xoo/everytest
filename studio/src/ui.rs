@@ -11,6 +11,8 @@ pub struct Paint {
     pub stage: Color,
     pub up: Color,
     pub chosen: Color,
+    /// What stands out of `up`.
+    pub raised: Color,
     pub line: Color,
     pub ink: Color,
     pub soft: Color,
@@ -30,17 +32,18 @@ impl Paint {
     pub fn new(dark: bool) -> Self {
         let of = |light: u32, night: u32| Color::srgb(if dark { night } else { light });
         let thin = |light: f32, night: f32| if dark { Color::WHITE.alpha(night) } else { Color::srgb(0).alpha(light) };
-        let red = of(0xcf3f36, 0xf0695f);
+        let red = of(0xb92f27, 0xf16d63);
         Self {
             window: of(0xf2f2f3, 0x0d0e0f),
             panel: of(0xffffff, 0x151617),
             stage: of(0xf7f7f8, 0x111213),
             up: of(0xececee, 0x202123),
             chosen: of(0xe6e6e9, 0x242628),
+            raised: of(0xffffff, 0x35373b),
             line: thin(0.085, 0.075),
             ink: of(0x1b1c1e, 0xececee),
-            soft: of(0x66686d, 0x94969b),
-            faint: of(0x85878d, 0x7a7d82),
+            soft: of(0x54565b, 0x9fa1a6),
+            faint: of(0x65676c, 0x8b8e95),
             red,
             red_back: red.alpha(if dark { 0.09 } else { 0.075 }),
             yellow: of(0xe0a800, 0xffc400),
@@ -80,6 +83,14 @@ pub enum Icon {
     Copy,
     Eye,
     Folder,
+    Person,
+    Agent,
+    Round,
+    List,
+    Tests,
+    Clock,
+    Pause,
+    Record,
 }
 
 /// An icon of 16 points.
@@ -126,6 +137,22 @@ pub fn icon(icon: Icon, color: Color) -> El {
             "M1.8 8C1.8 8 4 3.8 8 3.8C12 3.8 14.2 8 14.2 8C14.2 8 12 12.2 8 12.2C4 12.2 1.8 8 1.8 8Z",
             "M9.8 8A1.8 1.8 0 1 1 6.2 8A1.8 1.8 0 1 1 9.8 8Z",
         ]),
+        Icon::Person => lines(&[
+            "M10.4 5.4A2.4 2.4 0 1 1 5.6 5.4A2.4 2.4 0 1 1 10.4 5.4Z",
+            "M3.6 13.2C3.6 10.8 5.4 9.8 8 9.8C10.6 9.8 12.4 10.8 12.4 13.2",
+        ]),
+        Icon::Agent => lines(&[
+            "M4.6 5.4H11.4A1.8 1.8 0 0 1 13.2 7.2V11.2A1.8 1.8 0 0 1 11.4 13H4.6A1.8 1.8 0 0 1 2.8 11.2V7.2A1.8 1.8 0 0 1 4.6 5.4Z",
+            "M8 5.4V2.8M6 8.6V9.8M10 8.6V9.8",
+        ]),
+        Icon::Round => lines(&["M13 7A5.2 5.2 0 0 0 3.6 5.2M3 9A5.2 5.2 0 0 0 12.4 10.8", "M3.4 2.6V5.4H6.2M12.6 13.4V10.6H9.8"]),
+        Icon::Tests => lines(&["M3 3H6.6V6.6H3Z", "M9.4 3H13V6.6H9.4Z", "M3 9.4H6.6V13H3Z", "M9.4 9.4H13V13H9.4Z"]),
+        Icon::Clock => lines(&["M13.4 8A5.4 5.4 0 1 1 2.6 8A5.4 5.4 0 1 1 13.4 8Z", "M8 5V8.2L10 9.6"]),
+        Icon::Record => {
+            lines(&["M13.4 8A5.4 5.4 0 1 1 2.6 8A5.4 5.4 0 1 1 13.4 8Z", "M9.6 8A1.6 1.6 0 1 1 6.4 8A1.6 1.6 0 1 1 9.6 8Z"])
+        }
+        Icon::Pause => lines(&["M5.8 4V12M10.2 4V12"]),
+        Icon::List => lines(&["M2.8 4.2H3.2M2.8 8H3.2M2.8 11.8H3.2", "M6 4.2H13.4M6 8H13.4M6 11.8H13.4"]),
         Icon::Folder => lines(&[
             "M2 4.6A1.4 1.4 0 0 1 3.4 3.2H6L7.6 5H12.6A1.4 1.4 0 0 1 14 6.4V11.4A1.4 1.4 0 0 1 12.6 12.8H3.4A1.4 1.4 0 0 1 2 11.4Z",
         ]),
@@ -134,7 +161,8 @@ pub fn icon(icon: Icon, color: Color) -> El {
 }
 
 pub fn label(said: impl Into<String>, font: TextStyle, color: Color) -> El {
-    text(said.into()).font(font).color(color).max_lines(1).truncate()
+    let said = said.into();
+    text(said.clone()).font(font).color(color).max_lines(1).truncate().help_when_truncated(said)
 }
 
 /// A press that also has a name for those who do not see it.
@@ -173,7 +201,7 @@ pub fn button(
     }
     inside = inside.child(label(name, TextStyle::new(12.5, 500.0), ink));
     if !hint.is_empty() {
-        inside = inside.child(label(hint, SMALL, ink.alpha(0.6)));
+        inside = inside.child(label(hint, SMALL, ink.alpha(0.65)));
     }
     button.child(inside)
 }

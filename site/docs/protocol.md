@@ -32,7 +32,7 @@ Answers may come in any order.
 | `open` | Start a session and answer with a number of your choice for it. No two open sessions have the same |
 | `call` | Run one action in a session |
 | `close` | End a session and release what it holds |
-| `shutdown` | End the program. It rarely comes: most often stdin just ends, and your program has to end then too |
+| `shutdown` | End the program. It rarely comes: most often stdin just ends, and your program has to end then too, once it has finished the requests it has. `plugin check` gives it 10 seconds |
 
 Sessions share nothing with each other. Each test gets its own.
 
@@ -41,10 +41,12 @@ An answer without anything to say is `{ "id": 7, "result": null }`. Answer metho
 ## What hello answers
 
 ```json
-{ "id": 1, "result": { "name": "sqlite", "version": "1.0.0", "protocol": 1, "actions": [
+{ "id": 1, "result": { "name": "sqlite", "version": "1.0.0", "protocol": 1, "options": [], "actions": [
   { "name": "rows", "kind": "read", "description": "The rows a query finds" }
 ] } }
 ```
+
+`kinds` says what a plugin is besides something to test, such as [`connection`](/docs/write-a-connection/) or [`report`](/docs/write-a-report/). `options` lists what can be set, each with `name` and `description`: EveryTest then refuses any other option, and names the one that was meant.
 
 The [four kinds](/docs/write-a-plugin/) of action are `act`, `read`, `select` and `expect`.
 
@@ -58,6 +60,8 @@ The [four kinds](/docs/write-a-plugin/) of action are `act`, `read`, `select` an
 | `timeout` | How many milliseconds the test may take, or `null`. `open` may take longer while it waits for something others use, so end by this what comes after |
 
 ## What a call gets
+
+This is what an action for tests gets in `params`. Reports, formats, secrets and all others that no test calls get the fields that their page names there instead, without `args`. Those actions need no `kind`.
 
 | Field | What it is |
 |---|---|
@@ -87,6 +91,18 @@ A plugin can tell the test something between answers, such as why a step took lo
 ```
 
 EveryTest knows a session once `open` is answered, so send the note after that.
+
+## How long it may take
+
+| What | Time |
+|---|---|
+| `hello` | 10 seconds, for all but things to test |
+| `open` and `call` of something to test | As long as the test has left |
+| Any answer of a format or of a plugin for secrets | 60 seconds |
+| `run` of a format | For each test its timeout and 5 seconds more |
+| What a report still has to do after the last test | 60 seconds |
+
+The message names the plugin that took longer.
 
 ## Versions
 
@@ -120,7 +136,7 @@ An answer can have `phases`, which say why an action took as long as it did. Lea
 | | `covered` | Something else is in front of it. `detail` says what |
 | | `condition` | What the test expects is not so yet |
 | | `request` | A server has not answered yet |
-| | `handle` | The app reacts to input, or runs something for the test |
+| | `handle` | The app reacts to input, or runs something for the test. If `detail` is `the app did not answer in time`, the action may have had no effect: the step says so in the report of a failure and in the trace |
 | The test's | `sleep` | A pause of a fixed length |
 | Yours | `start`, `close` | Starting something and ending it |
 | | `input` | Touching, clicking, typing |
@@ -138,6 +154,20 @@ An action named `view` is called when a test fails, with a `timeout` of 0. Tests
 ## Keep passwords out of reports
 
 Actions named `type`, `fill`, `paste` and `submit` type their first argument. Answer `{"is_secret": true}` when it went where a password goes, and EveryTest leaves it out of the title of the step, reports, traces and everything else it writes.
+
+Say it earlier as well, as soon as you found the field, with the event `typing_into`:
+
+```json
+{"session": 1, "event": "typing_into", "data": {"text": "Ada", "is_secret": false}}
+```
+
+A step that hangs or fails after that shows an ordinary text in its report. Without the event EveryTest hides it, and says that the field was not found. `text` is all that the action was given. In Rust, call `types_into(text, is_secret)`.
+
+If your plugin makes a password or a key itself, say so with an event before the answer that has it. EveryTest hides it from then on:
+
+```json
+{ "event": "secret", "data": "correct-horse" }
+```
 
 ## Leave pictures and videos
 

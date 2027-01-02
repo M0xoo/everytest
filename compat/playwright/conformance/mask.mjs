@@ -19,6 +19,8 @@ const SECRETS = {
   SHOP_KEYS: 'tr0ub4dor&3',
   SHOP_CUT: 'never-typed-44',
   SHOP_AFTER: 'too-late-555',
+  SHOP_ASKED: 'in-the-address-66',
+  SHOP_EXPECTED: 'only-expected-77',
   SHOP_PASSWORD: 'correct-horse',
 };
 const env = { ...process.env, ...SECRETS, NO_COLOR: '1', XDG_CACHE_HOME: at('cache') };
@@ -36,11 +38,12 @@ const FILES = {
     createServer((request, response) => {
       const password = new URL(request.url, 'http://localhost').searchParams.get('password');
       response.setHeader('content-type', 'text/html; charset=utf-8').end(password ? '<h1>Wrong: ' + password + '</h1>'
-        : '<input aria-label="Name"><input type="password" aria-label="Password">');
+        : '<input aria-label="Name"><input type="password" aria-label="Password">'
+        + '<script>if (location.search) fetch(location.href.replace("4481", "1")).catch(() => { throw new Error("no answer from " + location.href); })</script>');
     }).listen(4481, '127.0.0.1');`,
   'a.spec.ts': `import { test, expect } from '@playwright/test';
 import { writeFileSync } from 'node:fs';
-const { SHOP_FILL: secret, SHOP_SEQUENCE, SHOP_INSERT, SHOP_KEYS, SHOP_CUT, SHOP_AFTER, SHOP_PASSWORD } = process.env as Record<string, string>;
+const { SHOP_FILL: secret, SHOP_SEQUENCE, SHOP_INSERT, SHOP_KEYS, SHOP_CUT, SHOP_AFTER, SHOP_ASKED, SHOP_EXPECTED, SHOP_PASSWORD } = process.env as Record<string, string>;
 const [key, pin] = ['7', '123'];
 test('fills', async ({ page }) => {
   await page.goto('/');
@@ -67,6 +70,16 @@ test('is cut off', async ({ page }) => {
   await page.goto('/');
   await page.getByLabel('Name').focus();
   await page.keyboard.type('Grace\\t' + SHOP_CUT, { delay: 400 });
+});
+test('asks', async ({ page }) => {
+  const failed = page.waitForEvent('pageerror');
+  await page.goto('/?page=2&token=' + SHOP_ASKED);
+  await failed;
+  await expect(page).toHaveURL('/?page=3&token=' + SHOP_ASKED, { timeout: 300 });
+});
+test('expects', async ({ page }) => {
+  await page.goto('/');
+  await expect(page.getByLabel('Password')).toHaveValue(SHOP_EXPECTED, { timeout: 300 });
 });
 test('refuses ' + SHOP_PASSWORD, ({}, info) => writeFileSync(info.outputPath('note.txt'), info.snapshotPath?.() ?? ''));
 test.afterAll(async ({ browser }) => {
@@ -163,7 +176,7 @@ try {
   if (!byNode) assert(names.some((name) => /playwright-report.data.*\.zip.test\.trace$/.test(name)), names.join(', '));
   JSON.parse(files['report.json']);
   const last = files['.everytest/last-run.json'];
-  for (const title of ["fill('Ada')", "press('x')", "fill('•••')", "press('•••')"]) assert(last.includes(title), `${title} is not in ${last}`);
+  for (const title of ["fill('Ada')", "press('x')", "fill('•••')", "press('•••')", 'token=•••']) assert(last.includes(title), `${title} is not in ${last}`);
   console.log(`mask.mjs: nothing leaks into ${names.length} files`);
 } finally {
   await run('stop');

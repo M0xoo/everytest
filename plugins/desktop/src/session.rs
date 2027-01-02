@@ -8,14 +8,15 @@ use std::{
     time::Duration,
 };
 
-use everytest_app_sdk::{Driver, actions, answer, find, view};
+use everytest_app_sdk::{Driver, actions, answer, film_actions, film_goes_to, film_went_to, find, view};
 use everytest_plugin_sdk::{
-    Action, ActionKind, Events, Json, Plugin, PluginError, Result, Setup, Usage, VIEW, View, from_json, to_json,
+    Action, ActionKind, END_FILM, Events, FILM, Json, Plugin, PluginError, Result, Setting, Setup, Usage, VIEW, View, from_json,
+    settings, to_json,
 };
 use serde::Deserialize;
 use tokio::{sync::RwLock, time::Instant};
 
-use crate::{app::App, start::Start};
+use crate::{app::App, film::Films, start::Start};
 
 const ACTIONS: &[(ActionKind, &str, &str)] = &[
     (ActionKind::Act, "launch", "End the app and start it again"),
@@ -49,6 +50,7 @@ pub struct Session {
     path: PathBuf,
     options: Options,
     app: RwLock<Option<App>>,
+    films: Films,
 }
 
 impl Plugin for Desktop {
@@ -62,24 +64,35 @@ impl Plugin for Desktop {
         env!("CARGO_PKG_VERSION")
     }
 
+    fn options(&self) -> Option<Vec<Setting>> {
+        settings(&[
+            ("app", "A program, or on a Mac a folder that ends in `.app`"),
+            ("args", "What it is started with"),
+            ("env", "Added to its environment"),
+            ("shown", "Whether its windows are on the screen"),
+            #[cfg(target_os = "linux")]
+            ("display", "What it shows its windows on: `x11` or `wayland`"),
+        ])
+    }
+
     fn actions(&self) -> Vec<Action> {
         let action = |(kind, name, about): &(ActionKind, &str, &str)| Action {
             name: (*name).into(),
             description: (*about).into(),
             kind: *kind,
         };
-        actions().into_iter().chain(ACTIONS.iter().map(action)).collect()
+        actions().into_iter().chain(film_actions()).chain(ACTIONS.iter().map(action)).collect()
     }
 
     async fn open(&self, config: Option<&serde_json::value::RawValue>, _: Events) -> Result<Session> {
+        let setup: Setup = config.map(|config| from_json(Some(config))).transpose()?.unwrap_or_default();
+        let options: Options = setup.options.map(|options| from_json(Some(&options))).transpose()?.unwrap_or_default();
         #[cfg(target_os = "macos")]
         if !crate::ax::is_allowed() {
             return Err(PluginError::invalid(
                 "macOS does not let this terminal use other apps; allow it in System Settings › Privacy & Security › Accessibility",
             ));
         }
-        let setup: Setup = config.map(|config| from_json(Some(config))).transpose()?.unwrap_or_default();
-        let options: Options = setup.options.map(|options| from_json(Some(&options))).transpose()?.unwrap_or_default();
         #[cfg(windows)]
         if options.shown {
             return Err(PluginError::invalid(
@@ -97,7 +110,7 @@ impl Plugin for Desktop {
         if !app.exists() {
             return Err(PluginError::invalid(format!("there is no app at {}", app.display())));
         }
-        let session = Session { directory: setup.directory, path: app, options, app: RwLock::default() };
+        let session = Session { directory: setup.directory, path: app, options, app: RwLock::default(), films: Films::default() };
         session.launch().await?;
         Ok(session)
     }
@@ -111,6 +124,19 @@ impl Plugin for Desktop {
         if action == "stop" {
             session.stop().await;
             return to_json(&());
+        }
+        match action {
+            FILM | "startRecording" => {
+                #[cfg(target_os = "macos")]
+                crate::picture::may_be_taken()?;
+                return to_json(&session.films.begin());
+            }
+            END_FILM | "stopRecording" => {
+                let to = film_goes_to(action, &usage, &session.directory, "webm").await?;
+                session.films.end(to.clone()).await?;
+                return to_json(&film_went_to(action, to.as_deref())?);
+            }
+            _ => {}
         }
         let app = session.app.read().await;
         let app = app.as_ref().ok_or_else(|| PluginError::closed("the app was stopped"))?;
@@ -157,6 +183,8 @@ impl Plugin for Desktop {
 impl Session {
     async fn stop(&self) {
         if let Some(app) = self.app.write().await.take() {
+            // A film that broke off says so when it ends.
+            _ = self.films.leave().await;
             app.stop().await;
         }
     }
@@ -177,7 +205,9 @@ impl Session {
             #[cfg(target_os = "linux")]
             display: self.options.display,
         };
-        *self.app.write().await = Some(App::start(start).await?);
+        let app = App::start(start).await?;
+        self.films.point_at(app.camera());
+        *self.app.write().await = Some(app);
         Ok(())
     }
 

@@ -1,21 +1,27 @@
-//! Reaches the machine that a server of EveryTest gave a run, through that server.
+//! Reaches the machine that a server of EveryTest gave a run: by itself, if the server says how, or else through that server.
 //!
-//! What the program there writes comes as the body of one long answer; what it is to read goes up as one request after the other.
+//! Through the server, what the program there writes comes as the body of one long answer; what it is to read goes up as one
+//! request after the other.
+
+mod socket;
 
 use std::{env, fs, io::ErrorKind, path::PathBuf, sync::Mutex as Held, time::Duration};
 
 use everytest_plugin_sdk::{
     Action, Events, Json, Plugin, PluginError, Result,
-    connection::{DATA, Data, ENDED, Ended, KIND, SAID, START, Start, Target, WRITE},
-    from_json, serve, to_json,
+    connection::{DATA, Data, ENDED, Ended, KIND, SAID, START, Said, Start, Target, WRITE},
+    from_json,
+    machines::Reach,
+    serve, to_json,
 };
-use reqwest::{Client, RequestBuilder, Response, redirect::Policy};
+use futures_util::StreamExt;
+use reqwest::{Client, RequestBuilder, Response, StatusCode, redirect::Policy};
 use serde::Deserialize;
 use serde_json::value::RawValue;
 use tokio::{
     sync::{Mutex, mpsc},
     task::JoinHandle,
-    time::timeout,
+    time::{sleep, timeout},
 };
 
 /// How long the server may take to answer.
@@ -27,6 +33,8 @@ const SILENCE: Duration = Duration::from_secs(15);
 /// How much goes up in one request at most, and how many parts wait for it.
 const MOST: usize = 4 << 20;
 const PARTS: usize = 64;
+/// Between two questions whether a machine is on.
+const PAUSE: Duration = Duration::from_millis(500);
 
 struct Cloud;
 
@@ -55,6 +63,13 @@ struct Refusal {
 struct Heard {
     state: String,
     why: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct OnMachine {
+    is_on: bool,
+    why: Option<String>,
+    reach: Option<Reach>,
 }
 
 #[derive(Deserialize)]
@@ -91,12 +106,18 @@ impl Plugin for Cloud {
     async fn open(&self, config: Option<&RawValue>, events: Events) -> Result<Machine> {
         let Target { options, .. } = from_json(config)?;
         let run = options.get("host").and_then(|host| host.as_str()).unwrap_or_default().to_owned();
-        let http = Client::builder().connect_timeout(PATIENCE).redirect(Policy::none()).build().map_err(PluginError::internal)?;
+        let http = Client::builder()
+            .user_agent(concat!("everytest/", env!("CARGO_PKG_VERSION")))
+            .connect_timeout(PATIENCE)
+            .redirect(Policy::none())
+            .build()
+            .map_err(PluginError::internal)?;
         let machine = Machine { http, pass: pass(&run)?, run, events, input: Mutex::default(), running: Held::default() };
         let asked = machine.post("events?from=0").timeout(PATIENCE);
         let answer = answered(asked).await?.bytes().await.map_err(lost)?;
         let Heard { state, why } = serde_json::from_slice(&answer).map_err(PluginError::internal)?;
-        if state != "running" {
+        // What the tests of a run that is over left there can still be fetched.
+        if !matches!(&*state, "running" | "passed" | "failed") {
             return Err(PluginError::invalid(
                 why.unwrap_or_else(|| format!("this run is {state}, so it has no machine any more")),
             ));
@@ -145,7 +166,10 @@ fn lost(error: reqwest::Error) -> PluginError {
 
 /// The answer to `request`. An error is `invalid` if it is of no use to ask again.
 async fn answered(request: RequestBuilder) -> Result<Response> {
-    let answer = request.send().await.map_err(lost)?;
+    accepted(request.send().await.map_err(lost)?).await
+}
+
+async fn accepted(answer: Response) -> Result<Response> {
     let status = answer.status();
     if status.is_success() {
         return Ok(answer);
@@ -161,24 +185,53 @@ impl Machine {
         self.http.post(format!("{}/v1/runs/{}/{path}", self.pass.server, self.run)).bearer_auth(&self.pass.key)
     }
 
+    /// How to get to the machine without the server, once it is on. Until then it says what it waits for.
+    async fn reach(&self) -> Result<Option<Reach>> {
+        let mut told = None;
+        loop {
+            let answer = self.post("reach").timeout(PATIENCE).send().await.map_err(lost)?;
+            // An older server does not know the question. If it is the run that it does not know, it says so next.
+            if answer.status() == StatusCode::NOT_FOUND {
+                return Ok(None);
+            }
+            let answer = accepted(answer).await?.bytes().await.map_err(lost)?;
+            let OnMachine { is_on, why, reach } = serde_json::from_slice(&answer).map_err(PluginError::internal)?;
+            if is_on {
+                return Ok(reach);
+            }
+            if why.is_some() && why != told {
+                told.clone_from(&why);
+                self.events.emit(SAID, to_json(&Said { text: why.unwrap_or_default() })?);
+            }
+            sleep(PAUSE).await;
+        }
+    }
+
     async fn start(&self, start: Start) -> Result<()> {
-        let body = serde_json::to_vec(&start).map_err(PluginError::internal)?;
-        let begun = async {
-            let mut answer = answered(self.post("shells").header("content-type", "application/json").body(body)).await?;
-            let mut lines = Lines::default();
-            let line = lines.next(&mut answer).await?;
-            let Shell { shell } = serde_json::from_slice(&line).map_err(PluginError::internal)?;
-            Ok::<_, PluginError>((answer, lines, shell))
-        };
-        let begun = timeout(PATIENCE_FOR_START, begun).await;
-        let (answer, lines, shell) = begun.map_err(|_| PluginError::closed("the machine does not start a program"))??;
+        let late = |_| PluginError::closed("the machine does not start a program");
         let (input, parts) = mpsc::channel(PARTS);
-        *self.input.lock().await = Some(input);
-        let up = self.post(&format!("shells/{shell}")).timeout(PATIENCE * 2);
         let events = self.events.clone();
-        let running = [tokio::spawn(pass_down(answer, lines, events.clone())), tokio::spawn(pass_up(up, parts, events))];
+        let running = if let Some(reach) = timeout(PATIENCE_FOR_START, self.reach()).await.map_err(late)?? {
+            let (up, down) = socket::open(reach, &start).await?.split();
+            [tokio::spawn(socket::pass_down(down, events)), tokio::spawn(socket::pass_up(up, parts))]
+        } else {
+            let (answer, lines, shell) = timeout(PATIENCE_FOR_START, self.shell(start)).await.map_err(late)??;
+            let up = self.post(&format!("shells/{shell}")).timeout(PATIENCE * 2);
+            [tokio::spawn(pass_down(answer, lines, events.clone())), tokio::spawn(pass_up(up, parts, events))]
+        };
+        *self.input.lock().await = Some(input);
         self.running.lock().unwrap().extend(running);
         Ok(())
+    }
+
+    /// Starts it through the server.
+    async fn shell(&self, start: Start) -> Result<(Response, Lines, String)> {
+        let body = serde_json::to_vec(&start).map_err(PluginError::internal)?;
+        let mut answer = answered(self.post("shells").header("content-type", "application/json").body(body)).await?;
+        let mut lines = Lines::default();
+        let line = lines.next(&mut answer).await?;
+        let Shell { shell } = serde_json::from_slice(&line).map_err(PluginError::internal)?;
+        Ok((answer, lines, shell))
     }
 }
 

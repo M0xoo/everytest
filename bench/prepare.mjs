@@ -9,7 +9,7 @@ const LIMIT = 900_000;
 const LONG_LIMIT = 2_700_000;
 
 const must = (command, args, cwd, env = process.env) => {
-  const { status, error } = spawnSync(command, args, { cwd, env, stdio: ['ignore', 'inherit', 'inherit'] });
+  const { status, error } = spawnSync(command, args, { cwd, env, stdio: ['ignore', 'inherit', 'inherit'], shell: process.platform === 'win32' }); // npm is a script there
   if (status !== 0) throw new Error(`${command} ${args.join(' ')}: ${error?.message ?? `exit code ${status}`}`);
 };
 
@@ -50,12 +50,12 @@ export async function prepare(called, choose) {
   const isLong = called.endsWith('-long');
   const name = called.replace(/-long$/, '');
   const source = join(import.meta.dirname, 'suites', name);
-  const { default: suite } = await import(join(source, 'suite.mjs'));
+  const { default: suite } = await import(`./suites/${name}/suite.mjs`);
   const copies = isLong ? suite.copies : 1;
-  const work = realpathSync(mkdtempSync(join(tmpdir(), 'bench-')));
+  const work = realpathSync.native(mkdtempSync(join(tmpdir(), 'bench-')));
   const effects = join(work, 'effects'); // where the apps, not the tools, write down what happened to them
   mkdirSync(effects);
-  const tools = choose(suite.tools);
+  const tools = choose(suite.tools, suite);
   // Warm modes switch themselves off in CI, and colours are for people.
   const environment = { ...process.env, NO_COLOR: '1' };
   for (const variable of ['CI', 'GITHUB_ACTIONS', 'FORCE_COLOR']) delete environment[variable];
@@ -72,13 +72,9 @@ export async function prepare(called, choose) {
   const servers = (suite.servers ?? []).map((script) => spawn(process.execPath, [join(source, script)], { stdio: 'inherit', env: { ...process.env, EFFECTS: effects } }));
   if (servers.length) await suite.ready();
 
+  const lines = (name) => (existsSync(join(effects, name)) ? readFileSync(join(effects, name), 'utf8').split('\n').filter(Boolean) : []);
   /** What a run did, as seen from outside the tool; null where nobody looks. */
-  function effectOf() {
-    if (!suite.effect) return null;
-    const files = readdirSync(effects).map((file) => join(effects, file));
-    const lines = (name) => (files.includes(join(effects, name)) ? readFileSync(join(effects, name), 'utf8').split('\n').filter(Boolean) : []);
-    return suite.effect(lines, files).sort();
-  }
+  const effectOf = () => suite.effect?.(lines, readdirSync(effects).map((file) => join(effects, file))).sort() ?? null;
 
   /** The browsers that opened the app, as its server saw them. */
   const browsersOf = () => {
@@ -127,7 +123,7 @@ export async function prepare(called, choose) {
       clearTimeout(timer);
       if (isSeen) await suite.look?.(effects);
       closeSync(written);
-      return { seconds, code, said: () => readFileSync(log, 'utf8') + failuresOf(report), verdicts: verdictsOf(report, suite.tests, how.only ? 1 : copies), effect: isSeen ? effectOf() : null, browsers: browsersOf() };
+      return { seconds, code, said: () => readFileSync(log, 'utf8') + failuresOf(report), verdicts: verdictsOf(report, suite.tests, how.only ? 1 : copies), effect: isSeen ? effectOf() : null, app: isSeen && suite.app ? suite.app(lines) : null, browsers: browsersOf() };
     },
     /** Breaks a test of a tool on purpose; `repair` leaves only that test to run, and `restore` all of them. */
     breakTest(tool) {
@@ -144,7 +140,7 @@ export async function prepare(called, choose) {
       stopSessions();
       for (const server of servers) server.kill();
       suite.end?.();
-      rmSync(work, { recursive: true, force: true });
+      rmSync(work, { recursive: true, force: true, maxRetries: 10 }); // Windows holds files of a program that just ended
     },
   };
   return bench;

@@ -11,7 +11,7 @@ use hyper::{
     body::{Bytes, Frame, Incoming},
     header::{
         AUTHORIZATION, CACHE_CONTROL, CONTENT_SECURITY_POLICY, CONTENT_TYPE, COOKIE, HeaderValue, LOCATION, ORIGIN,
-        REFERRER_POLICY, SET_COOKIE, X_CONTENT_TYPE_OPTIONS,
+        REFERRER_POLICY, SET_COOKIE, USER_AGENT, X_CONTENT_TYPE_OPTIONS,
     },
     server::conn::http1,
     service::service_fn,
@@ -27,6 +27,7 @@ use crate::{
         self, ABOUT, About, CLOCK, JOBS, KeyFor, Leaving, Linked, Minutes, NewRole, OWNER, ProjectLimit, Refusal, SIGN_IN,
         SIGNED_IN, TOKENS, Way,
     },
+    backup,
     config::{self, Clock},
     jobs::JOB,
     machines::Machines,
@@ -34,6 +35,9 @@ use crate::{
     projects::KEY,
     runs::{Reader, TELLER},
     store::{Opened, Store},
+    tested::Wanted,
+    versions::{self, OLDEST, OWN, VERSION},
+    web,
 };
 
 /// How large a request may be that has no events and no picture.
@@ -44,8 +48,8 @@ const PATIENCE_FOR_PART: Duration = Duration::from_secs(60);
 
 /// Why a request gets no for an answer.
 pub struct Refused {
-    status: StatusCode,
-    message: String,
+    pub status: StatusCode,
+    pub message: String,
 }
 
 impl Refused {
@@ -93,16 +97,17 @@ impl From<Error> for Refused {
     }
 }
 
-type Answer = Response<UnsyncBoxBody<Bytes, Infallible>>;
+pub type Answer = Response<UnsyncBoxBody<Bytes, Infallible>>;
 
-/// Runs the server that the file `config` describes, until it is interrupted.
-pub async fn serve(config: &Path) -> Result<()> {
-    let config = config::read(config)?;
+/// Runs the server that `file` describes, until it is interrupted.
+pub async fn serve(file: &Path) -> Result<()> {
+    let config = config::read(file)?;
     let listening = |source| Error::Io { context: format!("cannot listen on {}", config.listen), source };
     let listener = TcpListener::bind(config.listen).await.map_err(listening)?;
     let here = listener.local_addr().map_err(listening)?;
     let address = config.reached_at(here)?;
     let store = Store::open(config.storage, config.files, &config.directory).await?;
+    backup::ready(&store, &config.directory, file).await?;
     let mut ways = BTreeMap::new();
     for (name, chosen) in config.sign_in {
         let way = Way { id: name.clone(), name: chosen.title.clone().unwrap_or_else(|| name.clone()) };
@@ -178,7 +183,8 @@ async fn answer(accounts: &Arc<Accounts>, request: Request<Incoming>) -> Answer 
     let mut answer =
         route(accounts, request).await.unwrap_or_else(|refused| json(refused.status, &Refusal { error: refused.message }));
     // Addresses and answers have secrets in them.
-    answer.headers_mut().insert(CACHE_CONTROL, "no-store".parse().expect("is a header"));
+    answer.headers_mut().insert(VERSION, HeaderValue::from_static(OWN));
+    answer.headers_mut().entry(CACHE_CONTROL).or_insert("no-store".parse().expect("is a header"));
     answer.headers_mut().insert(REFERRER_POLICY, "no-referrer".parse().expect("is a header"));
     answer
 }
@@ -196,8 +202,17 @@ async fn route(accounts: &Arc<Accounts>, request: Request<Incoming>) -> std::res
             });
         }
         if let Some(way) = path.strip_prefix(SIGNED_IN) {
-            return sent_to(&accounts.come_back(way, query(&request), cookie(&request, LEFT)).await?);
+            return sent_to(&accounts.come_back(way, query(&request), cookie(&request, &accounts.cookie_name(LEFT))).await?);
         }
+        if path != ABOUT
+            && !path.starts_with("/v1/")
+            && let Some(page) = web::answer(&path)
+        {
+            return Ok(page);
+        }
+    }
+    if path != ABOUT {
+        versions::check(request.headers().get(USER_AGENT).and_then(|agent| agent.to_str().ok()))?;
     }
     if let Some(secret) = path.strip_prefix(OWNER).and_then(|rest| rest.strip_prefix('/')) {
         return Ok(by_link(accounts, request.method(), secret).await.unwrap_or_else(|refused| {
@@ -213,21 +228,21 @@ async fn route(accounts: &Arc<Accounts>, request: Request<Incoming>) -> std::res
             let on = accounts.on.clone();
             let minutes =
                 accounts.limits.minutes.map(|proven| Minutes { proven, start: accounts.limits.of(false).unwrap_or(proven) });
-            Ok(json(StatusCode::OK, &About { version: env!("CARGO_PKG_VERSION").into(), on, sign_in, minutes }))
+            Ok(json(StatusCode::OK, &About { version: OWN.into(), oldest: OLDEST.into(), on, sign_in, minutes }))
         }
         ("POST", TOKENS) => Ok(json(StatusCode::OK, &accounts.claim(&body(request).await?).await?)),
         ("POST", OWNER) => Ok(ok(&accounts.command_by_link(&body::<Linked>(request).await?.secret).await?)),
         ("POST", CLOCK) if accounts.clock == Clock::Outside => {
             accounts.clear_rest().await?;
-            accounts.tick(true).await?;
+            accounts.tick_from_outside().await?;
             Ok(json(StatusCode::OK, &()))
         }
         ("POST", JOBS) => Ok(ok(&accounts.begin_job(body(request).await?).await?)),
         ("DELETE", TOKENS) => {
             accounts.end(token(accounts, &request)?).await?;
             let mut answer = json(StatusCode::OK, &());
-            if cookie(&request, SESSION).is_some() {
-                take(&mut answer, &accounts.cookie(SESSION, "", "/", 0))?;
+            if cookie(&request, &accounts.cookie_name(SESSION)).is_some() {
+                take(&mut answer, &accounts.cookie(SESSION, "", 0))?;
             }
             Ok(answer)
         }
@@ -260,6 +275,13 @@ async fn reading(
             let limit = number(&query, "limit")?.unwrap_or(20).clamp(1, 100);
             let project = query.get("project").map(String::as_str).filter(|project| !project.is_empty());
             Ok(ok(&accounts.runs(&reader, account, number(&query, "before")?, limit, project).await?))
+        }
+        ["accounts", account, "tests"] => {
+            let query = query(request);
+            let given = |name: &str| query.get(name).map(String::as_str).filter(|given| !given.is_empty());
+            let runs = number(&query, "runs")?.unwrap_or(50).clamp(1, 50);
+            let wanted = Wanted { project: given("project"), branch: given("branch"), test: given("test"), runs };
+            Ok(ok(&accounts.tests(&reader, account, wanted).await?))
         }
         ["runs", id] => Ok(ok(&accounts.run(&reader, id).await?)),
         ["runs", id, "text"] => Ok(typed("text/plain; charset=utf-8", whole(accounts.text(&reader, id).await?.into_bytes()))),
@@ -305,6 +327,7 @@ async fn for_somebody(accounts: &Arc<Accounts>, request: Request<Incoming>, path
                 Ok(ok(&accounts.take_picture(&key, id, name, &part(request).await?).await?))
             }
             ("POST", ["runs", id, "stop"]) => Ok(ok(&accounts.stop_own_run(&key, id).await?)),
+            ("POST", ["runs", id, "reach"]) => Ok(ok(&accounts.reach(&key, id).await?)),
             ("POST", ["runs", id, "shells"]) => {
                 let Start { command } = body(request).await?;
                 Ok(lines(accounts.shell(&key, id, command).await?))
@@ -312,9 +335,10 @@ async fn for_somebody(accounts: &Arc<Accounts>, request: Request<Incoming>, path
             ("POST", ["runs", id, "shells", name]) => {
                 Ok(ok(&accounts.write_to_shell(&key, id, name, part(request).await?.into()).await?))
             }
-            ("GET", ["accounts", _, "runs"] | ["runs", _] | ["runs", _, "text" | "events"] | ["runs", _, "pictures", _]) => {
-                reading(accounts, Reader::Project(key), &parts, &request).await
-            }
+            (
+                "GET",
+                ["accounts", _, "runs" | "tests"] | ["runs", _] | ["runs", _, "text" | "events"] | ["runs", _, "pictures", _],
+            ) => reading(accounts, Reader::Project(Box::new(key)), &parts, &request).await,
             _ => Err(Refused::forbidden("a key is only for the runs of its project")),
         };
     }
@@ -328,9 +352,10 @@ async fn for_somebody(accounts: &Arc<Accounts>, request: Request<Incoming>, path
         ("DELETE", ["accounts", account, "repositories", name @ ..]) => {
             Ok(ok(&accounts.disallow(&me, account, &name.join("/")).await?))
         }
-        ("GET", ["accounts", _, "runs"] | ["runs", _] | ["runs", _, "text" | "events"] | ["runs", _, "pictures", _]) => {
-            reading(accounts, Reader::Somebody(me), &parts, &request).await
-        }
+        (
+            "GET",
+            ["accounts", _, "runs" | "tests"] | ["runs", _] | ["runs", _, "text" | "events"] | ["runs", _, "pictures", _],
+        ) => reading(accounts, Reader::Somebody(me), &parts, &request).await,
         ("GET", ["accounts", account, "usage"]) => Ok(ok(&accounts.usage(&me, account).await?)),
         ("GET", ["accounts", account, "fixes"]) => Ok(ok(&accounts.fixes(&me, account).await?)),
         ("POST", ["runs", id, "stop"]) => Ok(ok(&accounts.stop_run(&me, id).await?)),
@@ -383,7 +408,7 @@ fn lines(lines: impl Stream<Item = String> + Send + 'static) -> Answer {
 }
 
 /// A body that is there already.
-fn whole(bytes: impl Into<Bytes>) -> UnsyncBoxBody<Bytes, Infallible> {
+pub fn whole(bytes: impl Into<Bytes>) -> UnsyncBoxBody<Bytes, Infallible> {
     Full::new(bytes.into()).boxed_unsync()
 }
 
@@ -454,8 +479,8 @@ fn token<'a>(accounts: &Accounts, request: &'a Request<Incoming>) -> std::result
     if let Some(token) = header(AUTHORIZATION).and_then(|header| header.strip_prefix("Bearer ")) {
         return Ok(token);
     }
-    let session =
-        cookie(request, SESSION).ok_or_else(|| Refused::unauthorized("you are not signed in here. Run `everytest login`"))?;
+    let session = cookie(request, &accounts.cookie_name(SESSION))
+        .ok_or_else(|| Refused::unauthorized("you are not signed in here. Run `everytest login`"))?;
     if request.method() != Method::GET && header(ORIGIN) != Some(&*accounts.address.origin().ascii_serialization()) {
         return Err(Refused::forbidden("this came from a page of somebody else"));
     }

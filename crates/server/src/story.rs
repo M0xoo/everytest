@@ -1,13 +1,23 @@
 //! What the events of a run come to: how many tests failed, and why.
 
-use std::collections::HashMap;
+use std::{collections::HashMap, sync::LazyLock};
 
-use everytest_protocol::event::{Event, Listed, Problem, Shown};
+use everytest_protocol::event::{Event, Listed, Problem, Seen, Shown};
 use regress::Regex;
 use serde::{Deserialize, Serialize};
 
+use crate::{
+    api::{Name, Outcome, Verdict, Went},
+    runs::is_picture,
+};
+
 /// How much of a message or a screen is told where many of them are.
 const LONGEST: usize = 8 * 1024;
+/// How long a name is told, and how many of them.
+const NAME: usize = 1024;
+const NAMES: usize = 20;
+/// How long an error is told where each test has one line.
+const LINE: usize = 200;
 
 /// Tests that failed for the same reason, told by the first of them.
 #[derive(Clone, Serialize, Deserialize)]
@@ -30,20 +40,22 @@ pub struct Reason {
     pub picture: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub text: Option<String>,
+    /// What the screen had then. It is not kept with the reason, only with the run.
+    #[serde(skip)]
+    pub seen: Option<Seen>,
 }
 
 impl Reason {
     /// The same for the same reason, however long it was waited for.
     pub fn essence(&self) -> (Option<String>, String, Option<String>) {
-        let times = Regex::new(r"\d+(\.\d+)?\s?m?s\b").expect("is a regular expression");
+        static TIMES: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\d+(\.\d+)?\s?m?s\b").expect("is a regular expression"));
         // The rest of the error of a step says what was there instead, which may differ.
         let error = if self.step.is_some() { self.error.lines().next().unwrap_or_default() } else { &self.error };
-        (self.title.clone(), times.replace_all(error, ""), self.similar.first().cloned())
+        (self.title.clone(), TIMES.replace_all(error, ""), self.similar.first().cloned())
     }
 }
 
 struct Step {
-    id: u64,
     /// The place of the step it is a part of, which is always an earlier one.
     parent: Option<usize>,
     is_outermost: bool,
@@ -55,17 +67,23 @@ struct Step {
 #[derive(Default)]
 struct Try {
     steps: Vec<Step>,
+    /// Where the last step with this id is among them.
+    places: HashMap<u64, usize>,
     shows: Option<Shown>,
-    similar: Vec<String>,
+    seen: Option<Seen>,
     errors: Vec<Problem>,
-    status: String,
+    has_ended: bool,
+    is_failure: bool,
+    is_skipped: bool,
+    is_aside: bool,
+    /// It was stopped, as the run was.
+    is_cut_off: bool,
+    duration: f64,
+    /// Why the try before this one failed, in one line.
+    failed_before: Option<String>,
 }
 
 impl Try {
-    fn has_failed(&self) -> bool {
-        has_failed(&self.status)
-    }
-
     /// For each step the one inside of it that failed first, or itself.
     fn blamed(&self) -> Vec<Option<&Step>> {
         let mut blamed = vec![None; self.steps.len()];
@@ -78,6 +96,28 @@ impl Try {
             }
         }
         blamed
+    }
+
+    /// Why it failed, in one line.
+    fn line(&self, test: &Listed) -> String {
+        cut(self.reason(test).error.lines().next().unwrap_or_default(), LINE)
+    }
+
+    fn outcome(&self, test: &Listed) -> Outcome {
+        let verdict = match () {
+            () if !self.has_ended || self.is_cut_off => Verdict::NotRun,
+            () if self.is_failure => Verdict::Failed,
+            () if self.is_aside => Verdict::Aside,
+            () if self.is_skipped => Verdict::Skipped,
+            () if self.failed_before.is_some() => Verdict::Flaky,
+            () => Verdict::Passed,
+        };
+        let error = match verdict {
+            Verdict::Failed | Verdict::Aside => Some(self.line(test)),
+            Verdict::Flaky => self.failed_before.clone(),
+            _ => None,
+        };
+        Outcome { verdict, duration: self.has_ended.then_some(self.duration), error }
     }
 
     fn reason(&self, test: &Listed) -> Reason {
@@ -94,38 +134,51 @@ impl Try {
         let whole = self.errors.iter().find(|problem| blamed.is_none_or(|(.., error)| problem.message.contains(error)));
         let error = whole.map(|problem| problem.message.as_str()).or(blamed.map(|(.., error)| error));
         let (picture, text) = match &self.shows {
-            Some(Shown::File(name)) => (Some(name.clone()), None),
-            Some(Shown::Text(text)) => (None, Some(cut(text))),
+            Some(Shown::File(name)) => (Some(name.clone()).filter(|name| is_picture(name)), None),
+            Some(Shown::Text(text)) => (None, Some(cut(text, LONGEST))),
             _ => (None, None),
         };
         Reason {
-            test: test.id.clone(),
-            titles: test.titles.clone(),
-            file: test.file.to_string_lossy().into_owned(),
+            test: cut(&test.id, NAME),
+            titles: names(&test.titles),
+            file: cut(&test.file.to_string_lossy(), NAME),
             line: test.line,
             step: blamed.map(|(at, ..)| at),
-            title: blamed.map(|(_, step, _)| step.title.clone()),
-            error: cut(error.unwrap_or("The test failed, and nothing says why.")),
-            similar: self.similar.clone(),
+            title: blamed.map(|(_, step, _)| cut(&step.title, NAME)),
+            error: cut(error.unwrap_or("The test failed, and nothing says why."), LONGEST),
+            similar: self.seen.as_ref().map(|seen| names(&seen.similar)).unwrap_or_default(),
             tests: 1,
             picture,
             text,
+            seen: self.seen.as_ref().map(|seen| Seen {
+                title: cut(&seen.title, NAME),
+                url: seen.url.as_deref().map(|url| cut(url, NAME)),
+                lines: seen.lines.iter().map(|line| cut(line, NAME)).collect(),
+                ..Seen::default()
+            }),
         }
     }
 }
 
-pub fn has_failed(status: &str) -> bool {
-    matches!(status, "failed" | "timedOut")
+/// Whether a test that ended failed. A command before this one tells only how it ended.
+pub fn has_failed(status: &str, is_failure: Option<bool>) -> bool {
+    is_failure.unwrap_or(matches!(status, "failed" | "timedOut"))
 }
 
-fn cut(text: &str) -> String {
-    text[..text.floor_char_boundary(LONGEST)].to_owned()
+fn cut(text: &str, longest: usize) -> String {
+    text[..text.floor_char_boundary(longest)].to_owned()
+}
+
+fn names(all: &[String]) -> Vec<String> {
+    all.iter().take(NAMES).map(|name| cut(name, NAME)).collect()
 }
 
 /// Everything that is known about a run by now.
 #[derive(Default)]
 pub struct Story {
     listed: Vec<Listed>,
+    /// Where the test with this id is among them.
+    places: HashMap<String, usize>,
     tries: HashMap<String, Try>,
 }
 
@@ -135,25 +188,32 @@ impl Story {
             // A run that is carried on with finds its tests again.
             Event::Found { tests } => {
                 for test in tests {
-                    match self.listed.iter_mut().find(|known| known.id == test.id) {
-                        Some(known) => *known = test,
-                        None => self.listed.push(test),
+                    match self.places.get(&test.id) {
+                        Some(at) => self.listed[*at] = test,
+                        None => {
+                            self.places.insert(test.id.clone(), self.listed.len());
+                            self.listed.push(test);
+                        }
                     }
                 }
             }
-            Event::Began { test, .. } => {
-                self.tries.insert(test, Try::default());
+            Event::Began { test, attempt, .. } => {
+                let before = self.tries.remove(&test).filter(|before| attempt > 0 && before.is_failure);
+                let listed = self.places.get(&test).map(|at| &self.listed[*at]);
+                let failed_before = before.zip(listed).map(|(before, listed)| before.line(listed));
+                self.tries.insert(test, Try { failed_before, ..Try::default() });
             }
             Event::StepBegan { test, step, parent, title, .. } => {
                 if let Some(now) = self.tries.get_mut(&test) {
                     let is_outermost = parent == 0;
-                    let parent = now.steps.iter().rposition(|known| !is_outermost && known.id == parent);
-                    now.steps.push(Step { id: step, parent, is_outermost, title, error: None });
+                    let parent = now.places.get(&parent).copied().filter(|_| !is_outermost);
+                    now.places.insert(step, now.steps.len());
+                    now.steps.push(Step { parent, is_outermost, title, error: None });
                 }
             }
             Event::StepEnded { test, step, title, error, .. } => {
-                let steps = self.tries.get_mut(&test).map(|now| &mut now.steps);
-                if let Some(ended) = steps.and_then(|steps| steps.iter_mut().rfind(|known| known.id == step)) {
+                let now = self.tries.get_mut(&test);
+                if let Some(ended) = now.and_then(|now| now.steps.get_mut(*now.places.get(&step)?)) {
                     ended.error = error;
                     ended.title = title.unwrap_or_else(|| std::mem::take(&mut ended.title));
                 }
@@ -165,12 +225,14 @@ impl Story {
             }
             Event::Seen { test, view } => {
                 if let Some(now) = self.tries.get_mut(&test) {
-                    now.similar = view.similar;
+                    now.seen = Some(view);
                 }
             }
-            Event::Ended { test, status, errors, .. } => {
+            Event::Ended { test, status, is_failure, is_aside, duration, errors, .. } => {
                 let now = self.tries.entry(test).or_default();
-                now.status = status;
+                (now.has_ended, now.is_failure) = (true, has_failed(&status, is_failure));
+                now.is_skipped = status == "skipped";
+                (now.is_aside, now.is_cut_off, now.duration) = (is_aside, status == "interrupted", duration);
                 now.errors = errors;
             }
             _ => {}
@@ -182,11 +244,31 @@ impl Story {
     }
 
     pub fn done(&self) -> usize {
-        self.tries.values().filter(|now| !now.status.is_empty()).count()
+        self.tries.values().filter(|now| now.has_ended).count()
     }
 
     pub fn failed(&self) -> usize {
-        self.tries.values().filter(|now| now.has_failed()).count()
+        self.tries.values().filter(|now| now.is_failure).count()
+    }
+
+    pub fn skipped(&self) -> usize {
+        self.tries.values().filter(|now| now.is_skipped).count()
+    }
+
+    /// How each test went, in their order.
+    pub fn outcomes(&self) -> Vec<Went> {
+        let went = |test: &Listed| {
+            let name = Name {
+                test: cut(&test.id, NAME),
+                project: cut(&test.project, NAME),
+                file: cut(&test.file.to_string_lossy(), NAME),
+                line: test.line,
+                titles: names(&test.titles),
+            };
+            let outcome = self.tries.get(&test.id).map(|now| now.outcome(test));
+            Went { name, outcome: outcome.unwrap_or(Outcome { verdict: Verdict::NotRun, duration: None, error: None }) }
+        };
+        self.listed.iter().map(went).collect()
     }
 
     /// Why tests failed, in the order of the tests.
@@ -194,7 +276,7 @@ impl Story {
         let mut reasons: Vec<Reason> = Vec::new();
         let mut known = HashMap::new();
         for test in &self.listed {
-            let Some(now) = self.tries.get(&test.id).filter(|now| now.has_failed()) else { continue };
+            let Some(now) = self.tries.get(&test.id).filter(|now| now.is_failure) else { continue };
             let reason = now.reason(test);
             let at = *known.entry(reason.essence()).or_insert(reasons.len());
             match reasons.get_mut(at) {
@@ -236,7 +318,7 @@ mod tests {
 
     fn ended(test: &str, status: &str, error: Option<&str>) -> Value {
         let errors: Vec<_> = error.into_iter().map(|message| json!({ "message": message })).collect();
-        json!({ "event": "ended", "test": test, "status": status, "duration": 1, "kept": false, "errors": errors, "page_errors": [] })
+        json!({ "event": "ended", "test": test, "status": status, "is_failure": status != "passed", "duration": 1, "kept": false, "errors": errors, "page_errors": [] })
     }
 
     #[test]
@@ -255,6 +337,45 @@ mod tests {
         let said: Vec<_> = reasons.iter().map(|reason| (reason.test.as_str(), reason.tests, reason.step)).collect();
         assert_eq!(said, [("a", 2, Some(2)), ("c", 1, None)]);
         assert_eq!(reasons[1].error, "too slow");
+    }
+
+    #[test]
+    fn each_test_went_one_way() {
+        let aside = json!({ "event": "ended", "test": "aside", "status": "failed", "is_failure": false, "is_aside": true, "duration": 1,
+            "kept": false, "errors": [{ "message": "known" }], "page_errors": [] });
+        let story = story([
+            found(&["passes", "flaky", "fails", "aside", "skipped", "stopped", "never"]),
+            began("passes", 0),
+            ended("passes", "passed", None),
+            began("flaky", 0),
+            ended("flaky", "failed", Some("late\nand more")),
+            began("flaky", 1),
+            ended("flaky", "passed", None),
+            began("fails", 0),
+            ended("fails", "failed", Some("once")),
+            began("fails", 1),
+            ended("fails", "failed", Some("twice")),
+            began("aside", 0),
+            aside,
+            began("skipped", 0),
+            json!({ "event": "ended", "test": "skipped", "status": "skipped", "duration": 0, "kept": false, "errors": [], "page_errors": [] }),
+            began("stopped", 0),
+            json!({ "event": "ended", "test": "stopped", "status": "interrupted", "duration": 2, "kept": false, "errors": [], "page_errors": [] }),
+        ]);
+        let went: Vec<_> = story.outcomes().into_iter().map(|went| (went.outcome.verdict, went.outcome.error)).collect();
+        let said = |error: &str| Some(error.to_owned());
+        assert_eq!(
+            went,
+            [
+                (Verdict::Passed, None),
+                (Verdict::Flaky, said("late")),
+                (Verdict::Failed, said("twice")),
+                (Verdict::Aside, said("known")),
+                (Verdict::Skipped, None),
+                (Verdict::NotRun, None),
+                (Verdict::NotRun, None),
+            ]
+        );
     }
 
     #[test]

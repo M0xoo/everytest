@@ -38,6 +38,7 @@ static FONTS: LazyLock<Value> = LazyLock::new(|| {
 pub const ACKNOWLEDGE: &str = "Page.screencastFrameAck";
 /// What the browser calls a target that is one of a page.
 const WORKER: &str = "worker";
+pub const NO_SCRIPTS: &str = "Emulation.setScriptExecutionDisabled";
 /// How long a document has to be without requests until its network counts as quiet, as in Playwright.
 const QUIET: Duration = Duration::from_millis(500);
 /// Our own event, for when it is certain that a frame did not move back to its parent's process.
@@ -63,6 +64,16 @@ struct Document {
     #[serde(default)]
     url_fragment: String,
     security_origin: String,
+    /// The browser shows an error instead of this.
+    unreachable_url: Option<String>,
+}
+
+/// What a tab or a frame is about to show instead of its document.
+#[derive(Debug)]
+struct Heading {
+    loader: String,
+    since: Instant,
+    error: Option<String>,
 }
 
 /// One document's place in the tab.
@@ -82,6 +93,9 @@ pub struct Frame {
     idle: bool,
     traffic: Traffic,
     pub navigating: bool,
+    heading: Option<Heading>,
+    /// The address that did not load, if the browser shows an error instead.
+    unloaded: Option<String>,
 }
 
 /// What a document has asked the network for.
@@ -151,6 +165,13 @@ impl Frame {
         self.name = document.name;
         self.url = document.url + &document.url_fragment;
         self.navigating = false;
+        self.unloaded = document.unreachable_url;
+    }
+
+    /// The address that did not load, why, and how many milliseconds ago it was asked for.
+    pub fn unloaded(&self) -> Option<Value> {
+        let (url, heading) = (self.unloaded.as_ref()?, self.heading.as_ref()?);
+        Some(json!({ "url": url, "error": heading.error, "asked": heading.since.elapsed().as_secs_f64() * 1000.0 }))
     }
 
     pub fn waits_for_scripts(&self) -> bool {
@@ -451,7 +472,7 @@ impl Tab {
             "autoAttach": true, "waitForDebuggerOnStart": true, "flatten": true,
             "filter": [{ "type": "iframe" }, { "type": WORKER }],
         });
-        let commands = [
+        let mut commands = vec![
             ("Page.enable", json!({})),
             ("Inspector.enable", json!({})),
             ("Page.setLifecycleEventsEnabled", json!({ "enabled": true })),
@@ -459,8 +480,10 @@ impl Tab {
             ("Log.enable", json!({})),
             ("Page.addScriptToEvaluateOnNewDocument", script),
             ("Target.setAutoAttach", others),
-            ("Page.setFontFamilies", FONTS.clone()),
         ];
+        if !self.cdp.has_fonts.load(Ordering::Relaxed) {
+            commands.push(("Page.setFontFamilies", FONTS.clone()));
+        }
         commands.into_iter().map(|(method, params)| self.cdp.send(Some(session), method, params)).collect()
     }
 
@@ -473,6 +496,10 @@ impl Tab {
     pub fn send_to(&self, frame: &str, method: &str, params: impl Serialize) -> Pending {
         let session = self.state.borrow().place(frame).map(|frame| frame.session.clone());
         self.cdp.send(Some(session.as_ref().unwrap_or(&self.session)), method, params)
+    }
+
+    pub fn is_followed(&self) -> bool {
+        self.state.borrow().is_followed
     }
 
     /// Hears of every request from here on.
@@ -501,6 +528,11 @@ impl Tab {
         self.add_to_all(method, params)
     }
 
+    /// Whether the scripts of its pages are switched off.
+    pub fn is_scriptless(&self) -> bool {
+        self.shared.lock().unwrap().commands.iter().any(|(method, _)| *method == NO_SCRIPTS)
+    }
+
     /// Like [`Self::send_to_all`], next to earlier ones with the same method.
     pub fn add_to_all(&self, method: &'static str, params: Value) -> Pending {
         let mut shared = self.shared.lock().unwrap();
@@ -518,6 +550,10 @@ impl Tab {
     }
 
     /// Tells the test about `data` of this tab.
+    pub fn is_pictured(&self) -> bool {
+        self.is_pictured.load(Ordering::Relaxed)
+    }
+
     pub fn set_pictured(&self, is_pictured: bool) {
         self.is_pictured.store(is_pictured, Ordering::Relaxed);
     }
@@ -653,7 +689,7 @@ impl Tab {
     fn take_picture(&self, event: &Event, reporter: Option<&Reporter>) -> Option<(&'static str, Value)> {
         let film = self.film.lock().unwrap().clone();
         let mut next = film.as_ref().and_then(|film| film.take(event));
-        if self.is_pictured.load(Ordering::Relaxed)
+        if self.is_pictured()
             && let Some(reporter) = reporter
             && let Some((data, received)) = trace::picture(event)
         {
@@ -769,6 +805,7 @@ impl Tab {
         #[serde(rename_all = "camelCase")]
         struct Ended {
             request_id: String,
+            error_text: Option<String>,
         }
         #[derive(Deserialize)]
         struct ContextCreated {
@@ -939,6 +976,13 @@ impl Tab {
                     }
                     "Page.frameStartedNavigating" => {
                         frame.navigating = !matches!(details.navigation_type.as_str(), "sameDocument" | "historySameDocument");
+                        if frame.navigating {
+                            frame.heading = Some(Heading { loader: details.loader_id, since: Instant::now(), error: None });
+                            if !is_followed {
+                                // Otherwise nobody would say why it did not load.
+                                drop(self.cdp.send(Some(&event.session), "Network.enable", json!({})));
+                            }
+                        }
                     }
                     "Page.frameStoppedLoading" => frame.navigating = false,
                     _ => match details.name.as_str() {
@@ -982,7 +1026,11 @@ impl Tab {
                 return None;
             }
             "Network.loadingFinished" | "Network.loadingFailed" => {
-                let Ended { request_id } = event.parse().ok()?;
+                let Ended { request_id, error_text } = event.parse().ok()?;
+                let mut headings = state.frames.values_mut().filter_map(|frame| frame.heading.as_mut());
+                if let Some(heading) = headings.find(|heading| error_text.is_some() && heading.loader == request_id) {
+                    heading.error.clone_from(&error_text);
+                }
                 let is_last = |frame: &mut Frame| frame.traffic.end(&request_id);
                 state.frames.values_mut().any(is_last).then_some(())?;
             }
@@ -1078,5 +1126,19 @@ mod tests {
         assert_eq!(world_after("Runtime.executionContextCreated", created(14)), Some(4));
         assert_eq!(world_after("Runtime.executionContextDestroyed", json!({ "executionContextId": 4 })), None);
         assert_eq!(world_after("Runtime.executionContextCreated", created(16)), Some(16));
+    }
+
+    #[tokio::test]
+    async fn a_browser_with_a_window_keeps_its_fonts() {
+        for has_fonts in [false, true] {
+            let (cdp, mut outgoing) = Cdp::new();
+            cdp.has_fonts.store(has_fonts, Ordering::Relaxed);
+            let (_tab, _replies) = Tab::join_in(&cdp, State::default(), "s".to_owned());
+            let mut sent = String::new();
+            while let Ok(command) = outgoing.try_recv() {
+                sent.push_str(&String::from_utf8(command).unwrap());
+            }
+            assert_eq!(!sent.contains("Page.setFontFamilies"), has_fonts, "{sent}");
+        }
     }
 }

@@ -1,19 +1,20 @@
 //! Runs that are over, and where they are kept.
 
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     fs::{self, File},
     io::{BufRead, BufReader},
     path::{Path, PathBuf},
+    sync::Mutex,
     thread,
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime},
 };
 
 use base64::{Engine, prelude::BASE64_STANDARD};
 use everytest_protocol::event::{EVENTS, Event, PICTURES, RUNS, Run, SOURCE, SOURCES, Shown, VERSION};
 use jiff::{Timestamp, ZonedDateTime, civil::Date, tz::TimeZone};
 
-use crate::runner::News;
+use crate::{model::Status, runner::News, words};
 
 /// A place that keeps runs.
 pub trait Runs: Send + Sync {
@@ -42,11 +43,15 @@ pub struct Past {
 #[derive(Clone, Debug, PartialEq)]
 pub enum End {
     Running,
-    /// How many tests there were, how many passed, how many ran, and which failed.
+    /// How many tests there were, how many passed, and which failed.
     Finished {
         all: usize,
         passed: usize,
+        /// How many passed only after they had failed.
+        flaky: usize,
         failed: Vec<String>,
+        /// How many failed, which the project says is fine for now.
+        aside: usize,
         /// Whether it failed as a whole, and the reason if there is one, such as a clean-up that went wrong.
         problem: Option<String>,
     },
@@ -61,6 +66,7 @@ pub enum End {
 }
 
 const DAMAGED: &str = "Its file is damaged";
+const GONE: &str = "Its file is not there or cannot be read";
 const NEWER: &str = "A newer EveryTest wrote it";
 
 impl Past {
@@ -77,8 +83,12 @@ impl Past {
                 let why = problem.trim().lines().next().map_or_else(|| format!("{passed} passed"), ToOwned::to_owned);
                 ("The run failed".into(), why)
             }
-            End::Finished { passed: 0, .. } => ("All were skipped".into(), from),
-            End::Finished { passed, .. } => (format!("{passed} passed"), from),
+            End::Finished { passed: 0, flaky: 0, aside: 0, .. } => ("All were skipped".into(), from),
+            End::Finished { passed, flaky, aside, .. } => {
+                let counts = [(flaky, "flaky"), (passed, "passed"), (aside, "set aside")];
+                let counts = counts.into_iter().filter(|(count, _)| **count > 0);
+                (counts.map(|(count, word)| format!("{count} {word}")).collect::<Vec<_>>().join(", "), from)
+            }
             End::Stopped { all, ran } => (format!("Stopped after {ran} of {all}"), from),
             End::Problem(problem) => ("The tests did not run".into(), problem.trim().lines().next().unwrap_or_default().into()),
             End::Unreadable(reason) => ("Cannot be opened".into(), (*reason).into()),
@@ -105,30 +115,43 @@ impl Past {
 
     /// The day it was, seen from `today`.
     pub fn day(&self, today: Date) -> String {
-        let day = self.at.date();
-        match () {
-            () if day == today => "Today".into(),
-            () if today.yesterday().is_ok_and(|yesterday| day == yesterday) => "Yesterday".into(),
-            () if day.year() == today.year() => self.at.strftime("%A, %-d %B").to_string(),
-            () => self.at.strftime("%-d %B %Y").to_string(),
-        }
+        words::day(&self.at, today)
     }
 }
 
 /// The folder in which EveryTest keeps the last runs of a project.
 pub struct Folder {
     runs: PathBuf,
+    /// What was found the last time, by its name, and how long its file was and when it changed.
+    known: Mutex<HashMap<String, (Changed, Past)>>,
 }
+
+type Changed = Option<(u64, SystemTime)>;
 
 impl Folder {
     pub fn of(project: &Path) -> Self {
-        Self { runs: project.join(RUNS) }
+        Self { runs: project.join(RUNS), known: Mutex::default() }
     }
 
-    fn look(&self, id: String) -> Option<Past> {
-        let file = File::open(self.runs.join(&id).join(EVENTS)).ok()?;
-        let is_running = is_locked(&file);
-        let mut lines = BufReader::new(file).lines().map_while(Result::ok).peekable();
+    /// Reads a run, unless nothing has happened to it since `known`.
+    fn look(&self, id: String, known: Option<(Changed, Past)>) -> (Changed, Past) {
+        let file = File::open(self.runs.join(&id).join(EVENTS));
+        let about = file.as_ref().ok().and_then(|file| file.metadata().ok());
+        let changed = about.and_then(|about| Some((about.len(), about.modified().ok()?)));
+        let is_running = file.as_ref().is_ok_and(is_locked);
+        if let Some(known) = known
+            && known.0 == changed
+            && changed.is_some()
+            && is_running == (known.1.end == End::Running)
+        {
+            return known;
+        }
+        (changed, self.read(id, file.ok(), is_running))
+    }
+
+    fn read(&self, id: String, file: Option<File>, is_running: bool) -> Past {
+        let is_there = file.is_some();
+        let mut lines = file.into_iter().flat_map(|file| BufReader::new(file).lines().map_while(Result::ok)).peekable();
         let first = lines.next().unwrap_or_default();
         let unreadable = |reason| {
             let started = id.split('-').next().and_then(|started| started.parse().ok()).unwrap_or_default();
@@ -141,10 +164,17 @@ impl Folder {
                 id: id.clone(),
             }
         };
-        let Ok(run) = begins(&first) else { return Some(unreadable(begins(&first).err().unwrap_or(DAMAGED))) };
+        if !is_there {
+            return unreadable(GONE);
+        }
+        let run = match begins(&first) {
+            Ok(run) => run,
+            Err(reason) => return unreadable(reason),
+        };
         let mut titles: HashMap<String, String> = HashMap::new();
         // How each test ended the last time it ran.
-        let mut ended: Vec<(String, String)> = Vec::new();
+        let mut ended: Vec<(String, Status)> = Vec::new();
+        let mut has_failed_before = HashSet::new();
         let mut finished = None;
         while let Some(line) = lines.next() {
             let Ok(event) = serde_json::from_str(&line) else {
@@ -152,43 +182,59 @@ impl Folder {
                 if lines.peek().is_none() {
                     break;
                 }
-                return Some(unreadable(DAMAGED));
+                return unreadable(DAMAGED);
             };
+            let status = Status::after(&event);
             match event {
                 Event::Found { tests } => {
                     titles.extend(tests.into_iter().map(|mut test| (test.id, test.titles.pop().unwrap_or_default())));
                 }
-                Event::Began { test, .. } => {
+                Event::Began { test, attempt, carries_on, .. } => {
+                    if attempt == 0 {
+                        has_failed_before.remove(&test);
+                    } else if !carries_on && ended.iter().any(|(known, status)| *known == test && status.is_bad()) {
+                        has_failed_before.insert(test.clone());
+                    }
                     ended.retain(|(known, _)| *known != test);
                     finished = None;
                 }
-                Event::Ended { test, status, .. } => ended.push((test, status)),
+                Event::Ended { test, .. } => ended.extend(status.map(|status| (test, status))),
                 Event::Finished { passed, problem, .. } => finished = Some((passed, problem)),
                 _ => {}
             }
         }
-        let count = |status: &str| ended.iter().filter(|(_, known)| known == status).count();
-        let (passed, skipped) = (count("passed"), count("skipped"));
-        let failed = ended.iter().filter(|(_, status)| status != "passed" && status != "skipped");
+        let count = |status| ended.iter().filter(|(_, known)| *known == status).count();
+        let (passed, skipped, stopped) = (count(Status::Passed), count(Status::Skipped), count(Status::Stopped));
+        let flaky = ended.iter().filter(|(test, status)| *status == Status::Passed && has_failed_before.contains(test)).count();
+        let failed = ended.iter().filter(|(_, status)| *status == Status::Failed);
         let end = match finished {
             _ if is_running => End::Running,
             Some((_, Some(problem))) if ended.is_empty() => End::Problem(problem),
+            _ if stopped > 0 => End::Stopped { all: titles.len(), ran: ended.len() - stopped },
             None => End::Stopped { all: titles.len(), ran: ended.len() },
             Some((is_ok, problem)) => End::Finished {
                 all: titles.len() - skipped.min(titles.len()),
-                passed,
+                passed: passed - flaky,
+                flaky,
+                aside: count(Status::Aside),
                 failed: failed.map(|(test, _)| titles.get(test).cloned().unwrap_or_default()).collect(),
                 problem: if is_ok { None } else { Some(problem.unwrap_or_default()) },
             },
         };
         let from = [run.agent.or(run.ci), run.branch.clone()].into_iter().flatten().collect::<Vec<_>>().join(" on ");
-        Some(Past { run: run.id, at: time(run.started), from, branch: run.branch, end, id })
+        Past { run: run.id, at: time(run.started), from, branch: run.branch, end, id }
     }
 }
 
-fn time(started: u64) -> ZonedDateTime {
+/// `started` is in milliseconds since 1970.
+pub fn time(started: u64) -> ZonedDateTime {
     let started = i64::try_from(started).ok().and_then(|started| Timestamp::from_millisecond(started).ok());
     started.unwrap_or_default().to_zoned_datetime(TimeZone::system())
+}
+
+/// Whether a folder is called as EveryTest calls that of a run, beginning with the time.
+fn is_run(id: &str) -> bool {
+    id.split_once('-').is_some_and(|(at, _)| at.len() == 13 && at.bytes().all(|digit| digit.is_ascii_digit()))
 }
 
 fn is_locked(file: &File) -> bool {
@@ -214,9 +260,14 @@ fn begins(line: &str) -> Result<Run, &'static str> {
 impl Runs for Folder {
     fn list(&self) -> Vec<Past> {
         let folders = fs::read_dir(&self.runs).into_iter().flatten().flatten();
-        let mut ids: Vec<_> = folders.filter_map(|folder| folder.file_name().into_string().ok()).collect();
+        let mut ids: Vec<_> =
+            folders.filter_map(|folder| folder.file_name().into_string().ok()).filter(|id| is_run(id)).collect();
         ids.sort_by(|one, other| other.cmp(one));
-        ids.into_iter().filter_map(|id| self.look(id)).collect()
+        let mut known = self.known.lock().unwrap();
+        let found: Vec<_> = ids.into_iter().map(|id| (id.clone(), self.look(id.clone(), known.remove(&id)))).collect();
+        let runs = found.iter().map(|(_, (_, past))| past.clone()).collect();
+        *known = found.into_iter().collect();
+        runs
     }
 
     fn tell(&self, id: &str, tell: &dyn Fn(News) -> bool) {

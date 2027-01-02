@@ -45,6 +45,21 @@ test('says where the time went', async ({ project }) => {
   expect(shown).toMatch(/Held up the end: a\.spec\.ts:8 › takes long, alone for the last/);
 });
 
+test('says how long the tries took that failed', async ({ project }) => {
+  project.write({
+    'everytest.config.ts': 'export default {};',
+    'a.spec.ts': `import { test, expect } from 'everytest';
+test('passes the second time', async ({}, { retry }) => { await new Promise((done) => setTimeout(done, 800)); expect(retry).toBe(1); });
+`,
+  });
+  expect((await project.check('--retries=1')).exitCode).toBe(0);
+  const told = JSON.parse((await profile(project, '--json')).stdout);
+  expect(told.tried_ms).toBeGreaterThan(790);
+  expect(told.tried_ms).toBeLessThan(1200);
+  expect(told.before_ms).toBeLessThan(700);
+  expect((await profile(project)).stdout).toMatch(/and \d+ms more on tries that failed and were run again|and 1\.\ds more on tries/);
+});
+
 test('says what became slower', async ({ project }) => {
   project.write(SUITE);
   expect((await project.check('-j2')).exitCode).toBe(0);

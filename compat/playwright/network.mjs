@@ -83,6 +83,9 @@ export class Request extends Headed {
       throw new Error(`POST data is not a valid JSON object: ${text}`);
     }
   }
+  frame() {
+    return this._page._frame(this.#raw.frame);
+  }
   redirectedFrom() {
     return this.#from?._api ?? null;
   }
@@ -117,6 +120,9 @@ export class Response extends Headed {
   }
   request() {
     return this._request._api;
+  }
+  frame() {
+    return this._request.frame();
   }
   url() {
     return this.#raw.url;
@@ -157,20 +163,21 @@ export class Traffic {
   #page;
   #emit;
   #requests = new Map();
-  /** The last request for a document of the main frame. */
-  #document = null;
+  /** The last request for a document of each frame; the main one has no id. */
+  #documents = new Map();
   constructor(page, emit) {
     this.#page = page;
     this.#emit = emit;
   }
 
-  forgetDocument() {
-    this.#document = null;
+  forgetDocument(frame) {
+    this.#documents.delete(frame);
   }
   /** The answer that brought the document, or null if none was asked for since it was forgotten. */
-  async document() {
-    const response = (await this.#document?.response()) ?? null;
-    if (response) this.#document._response._isOfNavigation = true;
+  async document(frame) {
+    const request = this.#documents.get(frame);
+    const response = (await request?.response()) ?? null;
+    if (response) request._response._isOfNavigation = true;
     return response;
   }
 
@@ -185,7 +192,7 @@ export class Traffic {
         request._to = next;
       }
       this.#requests.set(data.id, next);
-      if (data.navigation && !data.frame) this.#document = next;
+      if (data.navigation) this.#documents.set(data.frame ?? undefined, next);
       this.#emit('request', next._api);
     } else if (!request) {
       // It began before anyone listened.

@@ -31,6 +31,8 @@ function user() {
   homes.push(path);
   const project = join(path, 'shop');
   mkdirSync(join(project, 'tests'), { recursive: true });
+  // Every user has it, and Chrome ends without it.
+  mkdirSync(join(path, 'AppData/Local'), { recursive: true });
   writeFileSync(join(project, 'package.json'), '{ "name": "shop", "private": true }\n');
   const hello = `import { test, expect } from 'everytest';\ntest('adds', () => { expect(1 + 1).toBe(2); });\n`;
   writeFileSync(join(project, 'tests/hello.spec.ts'), hello);
@@ -67,15 +69,26 @@ for (const shell of ['powershell', 'pwsh']) {
   });
 }
 
-test('says that a kind of test is not there yet', () => {
+test('tests a web page and a program in a terminal', () => {
   const { project, bin, run, install } = user();
   install();
-  for (const [fixture, what] of [['page', 'web pages'], ['terminal', 'programs in a terminal']]) {
-    writeFileSync(join(project, 'tests/hello.spec.ts'), `import { test } from 'everytest';\ntest('needs it', async ({ ${fixture} }) => {});\n`);
-    const { all, status } = run(`& '${bin}\\everytest.exe' check; exit $LASTEXITCODE`);
-    assert.ok(all.includes(`EveryTest cannot test ${what} on Windows yet`), all);
-    assert.equal(status, 1);
-  }
+  writeFileSync(
+    join(project, 'tests/hello.spec.ts'),
+    `import { test, expect } from 'everytest';
+test('page', async ({ page }) => {
+  await page.goto('data:text/html,<h1>Hello</h1>');
+  await expect(page.getByRole('heading')).toHaveText('Hello');
+});
+test('terminal', async ({ terminal }) => {
+  await terminal.run('echo Hello');
+  await expect(terminal.getByText('Hello')).toBeVisible();
+  await expect(terminal).toHaveExitCode(0);
+});
+`,
+  );
+  const { all, status } = run(`& '${bin}\\everytest.exe' check; exit $LASTEXITCODE`);
+  assert.match(all, /2 passed/);
+  assert.equal(status, 0);
 });
 
 test('updates while it runs, and keeps other plugins', async () => {
@@ -141,6 +154,19 @@ test('the installer itself, cut anywhere, does nothing', () => {
   writeFileSync(join(project, 'parts.json'), JSON.stringify(parts));
   run('foreach ($part in (Get-Content -Raw parts.json | ConvertFrom-Json)) { try { iex $part } catch {} }');
   assert.equal(existsSync(join(path, '.everytest')), false);
+});
+
+test('goes away with what the guide says, also while a session of another folder is kept', () => {
+  const { path, project, bin, install, run } = user();
+  install();
+  const guide = readFileSync(join(import.meta.dirname, '../../site/docs/getting-started.md'), 'utf8');
+  const [, remove] = guide.match(/^```powershell\r?\n(everytest stop[^`]*)```/m);
+  const env = { ...process.env, USERPROFILE: path, CI: undefined };
+  const checked = spawnSync(join(bin, 'everytest.exe'), ['check'], { cwd: project, env, encoding: 'utf8' });
+  assert.match(checked.stdout, /1 passed/);
+  const { all } = run(`$env:Path = '${bin};' + $env:Path; cd $env:USERPROFILE\n${remove}`);
+  assert.match(all, /stopped 1 session/);
+  for (const folder of ['.everytest', '.cache/everytest']) assert.equal(existsSync(join(path, folder)), false, all);
 });
 
 test('says what is wrong', () => {

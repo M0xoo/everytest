@@ -7,6 +7,7 @@ use std::{
     collections::HashSet,
     env,
     fs::File,
+    future::pending,
     io::{ErrorKind, Read, Seek, SeekFrom},
     path::{Path, PathBuf},
     time::{Duration, Instant},
@@ -21,7 +22,7 @@ use everytest_protocol::{
     machines::Wants,
 };
 use everytest_remote::{Telling, Tells};
-use reqwest::{Method, RequestBuilder};
+use reqwest::{Method, RequestBuilder, StatusCode};
 use serde::{Deserialize, de::DeserializeOwned};
 use tokio::{
     fs,
@@ -32,7 +33,8 @@ use tokio::{
 use url::Url;
 
 use crate::{
-    api::{Begun, Heard, JOBS, JobKey, LARGEST, NewJob, NewRun, Refusal},
+    api::{Begun, Heard, JOBS, JobKey, LARGEST, NewJob, NewRun, Refusal, State},
+    checkup::reason,
     client::{Server, chosen, file, read},
 };
 
@@ -83,6 +85,7 @@ pub fn server() -> Result<Server, everytest_engine::Error> {
 pub struct Sender {
     folder: mpsc::UnboundedSender<PathBuf>,
     over: watch::Sender<bool>,
+    stopped: watch::Receiver<bool>,
     sending: JoinHandle<Result<Option<String>, String>>,
 }
 
@@ -91,6 +94,7 @@ impl Sender {
     pub fn new(proof: Proof) -> Self {
         let (folder, mut folders) = mpsc::unbounded_channel();
         let (over, mut is_over) = watch::channel(false);
+        let (stop, stopped) = watch::channel(false);
         let sending = tokio::spawn(async move {
             let folder = tokio::select! {
                 biased;
@@ -98,16 +102,29 @@ impl Sender {
                 _ = is_over.wait_for(|is_over| *is_over) => return Ok(None),
             };
             let server = server().map_err(|error| error.to_string())?;
-            send(&mut Sending::new(server, proof, folder), is_over).await
+            let mut sending = Sending::new(server, proof, folder);
+            let sent = send(&mut sending, is_over).await;
+            stop.send_replace(sending.is_stopped);
+            sent
         });
-        Self { folder, over, sending }
+        Self { folder, over, stopped, sending }
     }
 
     /// Takes the folder that the run is kept in.
-    pub fn folder(&self) -> impl Fn(PathBuf) + Send + 'static {
+    pub fn folder(&self) -> impl Fn(PathBuf) + Clone + Send + 'static {
         let folder = self.folder.clone();
         move |found| {
             let _ = folder.send(found);
+        }
+    }
+
+    /// Waits until somebody stops the run on the server.
+    pub fn stopped(&self) -> impl Future<Output = ()> + Send + 'static {
+        let mut stopped = self.stopped.clone();
+        async move {
+            if stopped.wait_for(|is_stopped| *is_stopped).await.is_err() {
+                pending().await
+            }
         }
     }
 
@@ -202,7 +219,7 @@ pub async fn send(sending: &mut Sending, mut over: watch::Receiver<bool>) -> Res
             late = Some(Instant::now() + PATIENCE);
         }
         match sending.go_on(is_over).await {
-            Ok(()) if is_over => return Ok(sending.page.clone()),
+            Ok(()) if is_over || sending.is_stopped => return Ok(sending.page.clone()),
             Err(Failed::Refused(reason)) => return Err(reason),
             Err(Failed::Unreachable(reason)) if late.is_some_and(|late| Instant::now() > late) => return Err(reason),
             Ok(()) | Err(Failed::Unreachable(_)) => {}
@@ -223,6 +240,8 @@ pub struct Sending {
     /// The id of the run there, once it has begun.
     id: Option<String>,
     pub page: Option<String>,
+    /// Somebody stopped it there.
+    is_stopped: bool,
     /// How much of the file was read.
     read: u64,
     /// Lines that the server does not have.
@@ -242,6 +261,7 @@ impl Sending {
             folder,
             id: None,
             page: None,
+            is_stopped: false,
             read: 0,
             waiting: Vec::new(),
             sent: 0,
@@ -274,7 +294,7 @@ impl Sending {
             None if !is_over && !self.waiting.iter().any(|line| line.starts_with(r#"{"event":"began""#)) => return Ok(()),
             None => self.begin().await?,
         };
-        while !self.waiting.is_empty() {
+        while !self.waiting.is_empty() && !self.is_stopped {
             let mut size = 0;
             let fits = |line: &&String| {
                 size += line.len();
@@ -287,7 +307,7 @@ impl Sending {
             let before = self.sent;
             let text = self.waiting[..count].concat();
             self.tell(&id, text).await?;
-            if self.sent == before {
+            if self.sent == before && !self.is_stopped {
                 return Err(Failed::Refused("it does not take more of it".into()));
             }
         }
@@ -328,6 +348,7 @@ impl Sending {
             id: run.id,
             branch: run.branch,
             commit: run.commit,
+            message: run.message,
             person: run.person,
             agent: run.agent,
             ci: run.ci,
@@ -378,8 +399,10 @@ impl Sending {
 
     async fn tell(&mut self, id: &str, text: String) -> Result<(), Failed> {
         let path = format!("/v1/runs/{id}/events?from={}", self.sent);
-        let Heard { lines, .. } = self.ask(self.server.request(Method::POST, &path).body(text)).await?;
+        let Heard { lines, state, why } = self.ask(self.server.request(Method::POST, &path).body(text)).await?;
         self.said = Instant::now();
+        // One of which nothing was heard for a while is called stopped too, without a reason, and goes on now.
+        self.is_stopped = state == State::Stopped && why.is_some();
         self.has(lines)
     }
 
@@ -409,22 +432,30 @@ impl Sending {
 
     pub async fn ask<T: DeserializeOwned>(&self, request: RequestBuilder) -> Result<T, Failed> {
         let address = &self.server.address;
-        let unreachable = |error: reqwest::Error| Failed::Unreachable(format!("cannot reach {address}: {}", error.without_url()));
+        let unreachable =
+            |error: reqwest::Error| Failed::Unreachable(format!("cannot reach {address}: {}", reason(&error.without_url())));
         let request = match &self.key {
             Some(key) => request.bearer_auth(key),
             None => request,
         };
         let answer = request.send().await.map_err(unreachable)?;
         let status = answer.status();
+        let hint = self.server.versions.hear(address, &answer);
         let body = answer.bytes().await.map_err(unreachable)?;
         if status.is_success() {
-            let odd = |error| Failed::Refused(format!("{address} does not answer like a server of EveryTest: {error}"));
-            return serde_json::from_slice(&body).map_err(odd);
+            return serde_json::from_slice(&body).map_err(|error| {
+                let odd = format!("{address} does not answer like a server of EveryTest: {error}");
+                // AWS Lambda says so, with a 200, when the server ended in the middle. The next one may answer.
+                let has_crashed = body.starts_with(br#"{"errorType""#);
+                if has_crashed { Failed::Unreachable(odd) } else { Failed::Refused(odd) }
+            });
         }
         let refusal =
             serde_json::from_slice(&body).map_or_else(|_| format!("it answered {status}"), |refusal: Refusal| refusal.error);
-        let refusal = format!("{address}: {refusal}");
-        Err(if status.is_client_error() { Failed::Refused(refusal) } else { Failed::Unreachable(refusal) })
+        let refusal = format!("{address}: {refusal}{hint}");
+        // 429: AWS Lambda has no place for the server at this moment.
+        let is_refused = status.is_client_error() && status != StatusCode::TOO_MANY_REQUESTS;
+        Err(if is_refused { Failed::Refused(refusal) } else { Failed::Unreachable(refusal) })
     }
 }
 

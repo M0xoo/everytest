@@ -1,14 +1,19 @@
 import { access, mkdir, readFile, writeFile } from 'node:fs/promises';
 import { dirname, extname, resolve } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
-import { apiCall, current, perform, refuse, strictApi, timeLeft } from './current.mjs';
+import { apiCall, current, pause, perform, refuse, strictApi, timeLeft } from './current.mjs';
+import { Clock } from './clock.mjs';
+import { DOWNLOADS, Download } from './downloads.mjs';
 import { Emitter } from './emitter.mjs';
+import { Exposed, answer } from './exposed.mjs';
 import { isRead } from './journal.mjs';
 import { loaded } from './loader.mjs';
-import { Finders, isCharacter, Locator, parseSelector, pattern } from './locator.mjs';
+import { Documents, Frame } from './frames.mjs';
+import { hold } from './handles.mjs';
+import { Finders, isCharacter, join, Locator } from './locator.mjs';
 import { Routes, Traffic, handleRoute } from './network.mjs';
 import { APIRequestContext, isSentTo, readState, saveState } from './request.mjs';
-import { inPage, pack, unpack, untilInPage } from './values.mjs';
+import { inPage, pack, unpack } from './values.mjs';
 
 const PLUGIN = 'chromium';
 
@@ -135,11 +140,36 @@ class Mouse {
 /** What has to be watched for an event to be told. */
 const TOPICS = {
   request: 'network', response: 'network', requestfinished: 'network', requestfailed: 'network', console: 'console', pageerror: 'console',
-  dialog: 'dialog', filechooser: 'filechooser', close: null,
+  dialog: 'dialog', filechooser: 'filechooser', domcontentloaded: 'lifecycle', load: 'lifecycle', close: null, download: null, frameattached: null,
+  framenavigated: null, framedetached: null, page: null, popup: null,
 };
 function topicOf(name, event) {
   if (!(event in TOPICS)) throw new Error(`the event "${event}" of a ${name} is not supported by EveryTest yet`);
   return TOPICS[event];
+}
+
+/** What was printed as Playwright writes it. */
+function shownArgument({ type, subtype, value, unserializableValue, description, preview }) {
+  if (type === 'string') return value;
+  const members = preview?.properties;
+  if (description === 'Object' && members) return `{${members.map((member) => `${member.name}: ${member.value}`).join(', ')}}`;
+  if (subtype === 'node') return 'JSHandle@node';
+  if (subtype === 'array' && members) return listOf(members);
+  if (unserializableValue === '-0') return '0';
+  if (type === 'bigint') return 'undefined';
+  return unserializableValue ?? description ?? String(value);
+}
+/** A list from the preview of its members, which says nothing of the empty ones. */
+function listOf(members) {
+  const shown = [];
+  let next = 0;
+  for (const { name, value } of members.filter(({ name }) => /^\d+$/.test(name)).sort((a, b) => a.name - b.name)) {
+    const missing = name - next;
+    if (missing) shown.push(missing === 1 ? 'empty' : `empty x ${missing}`);
+    shown.push(value);
+    next = Number(name) + 1;
+  }
+  return `[${shown.join(', ')}]`;
 }
 
 class ConsoleMessage {
@@ -154,7 +184,7 @@ class ConsoleMessage {
     return this.#raw.type;
   }
   text() {
-    return this.#raw.args.map(({ type, value, unserializableValue, description }) => (type === 'string' ? value : unserializableValue ?? description ?? String(value))).join(' ');
+    return this.#raw.args.map(shownArgument).join(' ');
   }
   page() {
     return this.#page;
@@ -198,10 +228,15 @@ class Dialog {
 class FileChooser {
   #raw;
   #page;
-  constructor(page, raw) {
+  #element;
+  constructor(page, raw, element) {
     this.#page = page;
     this.#raw = raw;
+    this.#element = element;
     return strictApi(this, 'fileChooser');
+  }
+  element() {
+    return this.#element;
   }
   page() {
     return this.#page._api;
@@ -260,7 +295,7 @@ class CDPSession extends Emitter(Object) {
 /** Events of a page that its context tells, too. */
 const SHARED = ['console', 'dialog', 'request', 'requestfailed', 'requestfinished', 'response'];
 
-export class Page extends Emitter(Finders(Object)) {
+export class Page extends Emitter(Documents(Finders(Object))) {
   _name = 'page';
   #topics = new Set();
   /** Watching has begun once this settles; what the test does next waits for it. */
@@ -274,6 +309,10 @@ export class Page extends Emitter(Finders(Object)) {
   #id;
   #closed = false;
   #sessions = new Map();
+  #exposed = new Exposed();
+  #opener;
+  /** The same frame is always the same object for the test. The main one has no id. */
+  #frames = new Map();
 
   constructor(context, id) {
     super();
@@ -290,8 +329,40 @@ export class Page extends Emitter(Finders(Object)) {
     return this._api;
   }
 
+  /** For a window that waits: sets it up like the other pages, before it loads anything, and answers whether it is there. */
+  async _begin(opener, calls, events) {
+    this.#opener = opener;
+    for (const topic of new Set(events.map((event) => topicOf('page', event)).filter(Boolean))) {
+      this.#topics.add(topic);
+      calls.push(['watch', { topic }]);
+    }
+    const [isThere] = await this.#prepare(this._ask('begin_page', { calls: calls.map(([action, params]) => [action, { ...params, page: this.#id }]) })).then((all) => all.slice(-1));
+    return isThere;
+  }
+  async opener() {
+    return this.#opener && !this.#opener.isClosed() ? this.#opener : null;
+  }
+  get clock() {
+    return this.#context.clock;
+  }
+  exposeFunction(name, run) {
+    return this.#expose('exposeFunction', name, run);
+  }
+  exposeBinding(name, run, options) {
+    return this.#expose('exposeBinding', name, run, options);
+  }
+  #expose(method, name, run, options) {
+    return apiCall(`page.${method}('${name}')`, async () => {
+      const source = this.#exposed.add(name, run, options, method === 'exposeBinding', [this.#context._exposed]);
+      await this._call('expose', { source });
+    });
+  }
+  get _exposed() {
+    return this.#exposed;
+  }
+
   /** Straight to the plugin: these belong to no step of the test. */
-  #ask(action, params) {
+  _ask(action, params) {
     return this.#context._ask(action, { ...params, page: this.#id });
   }
   #prepare(asked) {
@@ -303,7 +374,7 @@ export class Page extends Emitter(Finders(Object)) {
     const topic = topicOf('page', event);
     if (!topic || this.#topics.has(topic)) return;
     this.#topics.add(topic);
-    this.#prepare(this.#ask('watch', { topic }));
+    this.#prepare(this._ask('watch', { topic }));
   }
   _tell(event, value) {
     if (!SHARED.includes(event)) return this._emit(event, value);
@@ -313,16 +384,23 @@ export class Page extends Emitter(Finders(Object)) {
   /** What the plugin tells about this page. */
   _hear(event, data) {
     if (event === 'route') {
-      const decide = (id, decision) => this.#ask('decide_request', { id, decision });
+      const decide = (id, decision) => this._ask('decide_request', { id, decision });
       return handleRoute(this, data, decide, [this.#routes, this.#context._routes]);
     }
+    if (event === 'page_gone') return this._end();
+    if (event === 'download') return this._tell('download', this.#context._download(this, data));
+    if (event === 'call') return answer(this, data, [this.#exposed, this.#context._exposed]);
+    if (event === 'load' || event === 'domcontentloaded') return this._tell(event, this._api);
     if (event === 'cdp') return this.#sessions.get(data.session)?._emit(data.method, data.params);
     if (event === 'console') return this._tell('console', new ConsoleMessage(this._api, data));
     if (event === 'exception') return this._tell('pageerror', thrownError(data));
-    if (event === 'file_chooser') return this._tell('filechooser', new FileChooser(this, data));
+    if (event === 'file_chooser') {
+      const tell = (kept) => this._tell('filechooser', new FileChooser(this, data, hold(this, kept)));
+      return this._ask('node_element', { node: data.backendNodeId, frame: data.frameId }).then(tell, () => {});
+    }
     if (['request', 'response', 'headers', 'request_ended'].includes(event)) return this.#traffic.hear(event, data);
     if (event !== 'dialog') return;
-    const dialog = new Dialog(this._api, data, (accept, text) => this.#ask('answer_dialog', { accept, text }));
+    const dialog = new Dialog(this._api, data, (accept, text) => this._ask('answer_dialog', { accept, text }));
     return this._tell('dialog', dialog) || dialog.dismiss();
   }
 
@@ -349,18 +427,18 @@ export class Page extends Emitter(Finders(Object)) {
   }
   /** Answers every request with an empty document, to reach what an origin stores without the site itself. */
   async _useOrigin(origin, fn, argument) {
-    await this.#ask('hold_requests', { patterns: ['*'] });
+    await this._ask('hold_requests', { patterns: ['*'] });
     this.#routes.add('', () => true, (route) => route.fulfill({ contentType: 'text/html', body: '' }));
     await this._call('goto', { url: origin });
     const result = await this._call('evaluate', { function: inPage(fn), argument: pack(argument) });
     this.#routes.clear();
-    await this.#ask('hold_requests', { patterns: [] });
+    await this._ask('hold_requests', { patterns: [] });
     return unpack(result);
   }
 
   _holdRequests() {
     if (current.journal) current.journal.cannotRepeat = true;
-    return this.#prepare(this.#ask('hold_requests', { patterns: [...this.#routes.patterns, ...this.#context._routes.patterns] }));
+    return this.#prepare(this._ask('hold_requests', { patterns: [...this.#routes.patterns, ...this.#context._routes.patterns] }));
   }
   route(url, handler, options) {
     this.#routes.add(url, urlMatcher(url, this.#context.options.baseURL), handler, options);
@@ -388,9 +466,14 @@ export class Page extends Emitter(Finders(Object)) {
   }
 
   _find(parts, title) {
-    return new Locator(this, parts, title);
+    return new Locator(this, join([], parts), title);
   }
-  async _call(action, params, timeout, around) {
+  _call(action, params, timeout, around) {
+    const asked = this.#request(action, params, timeout, around);
+    if (action === 'expect') this.#context._follow(asked);
+    return asked;
+  }
+  async #request(action, params, timeout, around) {
     const { test } = current;
     if (this.#preparing) await this.#preparing;
     if (test) test.lastCall = { page: this, target: undefined };
@@ -421,43 +504,58 @@ export class Page extends Emitter(Finders(Object)) {
     this._defaults.navigation = timeout;
   }
 
-  async goto(url, { waitUntil, referer, timeout = this._defaults.navigation } = {}) {
-    const headers = Object.entries({ ...this.#context._headers, ...this.#headers });
-    const header = headers.findLast(([name]) => name.toLowerCase() === 'referer')?.[1];
-    if (referer !== undefined && header !== undefined && referer !== header) throw new Error('"referer" is already specified as extra HTTP header');
-    const address = resolveUrl(url, this.#context.options.baseURL);
-    return this.#navigate(`page.goto('${url}')`, 'goto', { url: address, referrer: referer ?? header, until: waitUntil }, timeout);
-  }
   reload({ waitUntil, timeout = this._defaults.navigation } = {}) {
-    return this.#navigate('page.reload()', 'reload', { until: waitUntil }, timeout);
+    return this._navigate('page.reload()', 'reload', { until: waitUntil }, timeout);
   }
   goBack({ waitUntil, timeout = this._defaults.navigation } = {}) {
-    return this.#navigate('page.goBack()', 'traverse', { delta: -1, until: waitUntil }, timeout);
+    return this._navigate('page.goBack()', 'traverse', { delta: -1, until: waitUntil }, timeout);
   }
   goForward({ waitUntil, timeout = this._defaults.navigation } = {}) {
-    return this.#navigate('page.goForward()', 'traverse', { delta: 1, until: waitUntil }, timeout);
+    return this._navigate('page.goForward()', 'traverse', { delta: 1, until: waitUntil }, timeout);
   }
   /** Answers with the response that brought the document, or null if nothing was asked of a server. */
-  #navigate(title, action, params, timeout) {
+  _navigate(title, action, params, timeout, frame) {
     return apiCall(title, () => {
       this._expect('response');
       return this._call(action, params, timeout, async (navigate) => {
-        this.#traffic.forgetDocument();
+        this.#traffic.forgetDocument(frame);
         await navigate();
-        return this.#traffic.document();
+        return this.#traffic.document(frame);
       });
     });
   }
-  waitForLoadState(until = 'load', { timeout = this._defaults.navigation } = {}) {
-    return apiCall(`page.waitForLoadState('${until}')`, () => this._call('wait_for_load', { until }, timeout));
+  /** Where a frame of this page is to go, and from where. */
+  _way(url, referer) {
+    const headers = Object.entries({ ...this.#context._headers, ...this.#headers });
+    const header = headers.findLast(([name]) => name.toLowerCase() === 'referer')?.[1];
+    if (referer !== undefined && header !== undefined && referer !== header) throw new Error('"referer" is already specified as extra HTTP header');
+    return { url: resolveUrl(url, this._baseURL), referrer: referer ?? header };
   }
-  waitForURL(url, { waitUntil = 'load', timeout = this._defaults.navigation } = {}) {
-    if (typeof url === 'function') throw new Error('page.waitForURL() with a function is not supported by EveryTest yet');
-    const expected = pattern(urlPattern(url, this.#context.options.baseURL));
-    return apiCall(`page.waitForURL('${url}')`, async () => {
-      await this._call('expect', { matcher: 'toHaveURL', expected, not: false }, timeout);
-      if (waitUntil !== 'commit') await this._call('wait_for_load', { until: waitUntil }, timeout);
-    });
+  get _baseURL() {
+    return this.#context.options.baseURL;
+  }
+
+  /** The frame with that id, or the main one. */
+  _frame(id) {
+    const key = id ?? undefined;
+    if (!this.#frames.has(key)) this.#frames.set(key, new Frame(this, key)._api);
+    return this.#frames.get(key);
+  }
+  /** What is known of its frames, except the main one. */
+  get _known() {
+    return this.#context._framesOf(this.#id);
+  }
+  mainFrame() {
+    return this._frame();
+  }
+  frames() {
+    return [this._frame(), ...[...this._known.keys()].map((id) => this._frame(id))];
+  }
+  frame(wanted) {
+    const { name, url } = typeof wanted === 'string' ? { name: wanted } : wanted;
+    if (name === undefined && url === undefined) throw new Error('page.frame(): Either name or url matcher should be specified');
+    const matches = url === undefined ? () => true : urlMatcher(url, this._baseURL);
+    return this.frames().find((frame) => (name === undefined || frame.name() === name) && matches(frame.url())) ?? null;
   }
   async _openSession() {
     // What it changes in the browser is not part of the steps a later attempt remembers.
@@ -470,69 +568,19 @@ export class Page extends Emitter(Finders(Object)) {
   bringToFront() {
     return apiCall('page.bringToFront()', () => this._call('bring_to_front', {}));
   }
-  /** Nobody is there to go on by hand. */
-  async pause() {}
+  pause() {
+    return pause();
+  }
   waitForTimeout(ms) {
     return apiCall(`page.waitForTimeout(${ms})`, () => perform(`wait ${ms}`, {}, () => sleep(ms)));
   }
-  dragAndDrop(source, target, { strict, ...options } = {}) {
-    const [from, to] = [source, target].map((selector) => (strict ? this.locator(selector) : this.locator(selector).first()));
-    return from.dragTo(to, options);
-  }
-  waitForSelector(selector, options) {
-    return this.locator(selector).first().waitFor(options);
-  }
-
   /** The address as of the last call; it is read without a round trip, as in Playwright. */
   url() {
     return this.#context._urls.get(this.#id) ?? 'about:blank';
   }
-  title() {
-    return apiCall('page.title()', () => this._call('title', {}));
-  }
-  content() {
-    return apiCall('page.content()', () => this._call('content', {}));
-  }
-  setContent(html, { waitUntil = 'load', timeout = this._defaults.navigation } = {}) {
-    const replace = (text) => {
-      window.stop();
-      document.open();
-      document.write(text);
-      document.close();
-    };
-    return apiCall('page.setContent()', async () => {
-      await this._call('evaluate', { function: inPage(replace), argument: pack(html) }, timeout);
-      if (waitUntil !== 'commit') await this._call('wait_for_load', { until: waitUntil }, timeout);
-    });
-  }
-  async evaluate(fn, argument) {
-    return unpack(await apiCall('page.evaluate()', () => this._call('evaluate', { function: inPage(fn), argument: pack(argument) })));
-  }
-  $eval(selector, fn, argument) {
-    return this.locator(selector).first().evaluate(fn, argument);
-  }
-  $$eval(selector, fn, argument) {
-    return this.locator(selector).evaluateAll(fn, argument);
-  }
-  async waitForFunction(fn, argument, { timeout = this._defaults.action, polling } = {}) {
-    const asked = { function: untilInPage(fn, polling), argument: pack(argument) };
-    const value = unpack(await apiCall('page.waitForFunction()', () => this._call('wait_for_function', asked, timeout)));
-    return strictApi({ jsonValue: async () => value, dispose: async () => {}, toString: () => String(value) }, 'jsHandle');
-  }
   async addInitScript(script, argument) {
     const source = await initScript(script, argument);
     return apiCall('page.addInitScript()', () => this._call('add_init_script', { source }));
-  }
-  addStyleTag(tag) {
-    return this.#addTag('addStyleTag', 'style', tag);
-  }
-  addScriptTag(tag) {
-    return this.#addTag('addScriptTag', 'script', tag);
-  }
-  async #addTag(name, kind, { url, path, content, type }) {
-    const text = path ? await readFile(path, 'utf8') : content;
-    const asked = { function: inPage(insertTag), argument: pack({ kind, url, text, type }) };
-    await apiCall(`page.${name}()`, () => this._call('evaluate', asked));
   }
   emulateMedia(options = {}) {
     // Only what is mentioned changes.
@@ -566,22 +614,10 @@ export class Page extends Emitter(Finders(Object)) {
     this._end();
   }
   _end() {
+    if (this.#closed) return;
     this.#closed = true;
     this._tell('close', this._api);
   }
-}
-
-// The older style, where the page takes the selector itself.
-const DELEGATED = [
-  'blur', 'check', 'click', 'dblclick', 'dispatchEvent', 'fill', 'focus', 'getAttribute', 'hover', 'innerHTML', 'innerText', 'inputValue', 'isChecked',
-  'isDisabled', 'isEditable', 'isEnabled', 'isHidden', 'isVisible', 'press', 'selectOption', 'setChecked', 'setInputFiles', 'tap', 'textContent', 'type', 'uncheck',
-];
-for (const name of DELEGATED) {
-  Page.prototype[name] = function (selector, ...args) {
-    parseSelector(selector);
-    const locator = this.locator(selector);
-    return (args.at(-1)?.strict ? locator : locator.first())[name](...args);
-  };
 }
 
 /** What the plugin has to know to take a picture. */
@@ -603,17 +639,6 @@ async function initScript(script, argument) {
 }
 
 // These run in the page.
-const insertTag = ({ kind, url, text, type }) =>
-  new Promise((resolve, reject) => {
-    const tag = document.createElement(kind === 'style' && url ? 'link' : kind);
-    if (url) Object.assign(tag, kind === 'style' ? { rel: 'stylesheet', href: url } : { src: url });
-    else tag.append(text);
-    if (type) tag.type = type;
-    tag.onload = () => resolve();
-    tag.onerror = () => reject(new Error(`could not load ${url ?? 'it'}`));
-    document.head.append(tag);
-    if (!url) resolve();
-  });
 const expectMultiple = (input) => {
   if (!input.multiple && !input.webkitdirectory) throw new Error('Non-multiple file input can only accept single file');
 };
@@ -665,6 +690,9 @@ const UNSUPPORTED = [
   'clientCertificates', 'proxy',
 ];
 
+/** Milliseconds. */
+const LAST_LOOK = 200;
+
 export class BrowserContext extends Emitter(Object) {
   _name = 'context';
   _routes = new Routes();
@@ -676,12 +704,19 @@ export class BrowserContext extends Emitter(Object) {
   #services = [];
   #closed = false;
   #request;
+  /** How the browser introduces itself, once a request has asked. */
+  #agent;
   #initScripts = [];
   /** Settings changed since it was opened. */
   #changes = [];
   #granted = new Map();
+  _exposed = new Exposed();
+  #clock;
+  #downloads = [];
+  #checks = new Set();
   /** Kept by session: a test that is replayed makes this object again, but not the session. */
   static #urls = new Map();
+  static #frames = new Map();
   /** By session too: the origins its pages have shown. */
   static #origins = new Map();
   errors = [];
@@ -689,7 +724,8 @@ export class BrowserContext extends Emitter(Object) {
   static async open(options) {
     const unsupported = UNSUPPORTED.filter((name) => options[name] !== undefined && options[name] !== null);
     if (unsupported.length) throw new Error(`the option "${unsupported.join('", "')}" is not supported by EveryTest yet`);
-    const config = { isolate: options.isolate ?? true, settings: settingsFrom(options) };
+    const downloads = (options.acceptDownloads ?? true) ? DOWNLOADS : undefined;
+    const config = { isolate: options.isolate ?? true, settings: settingsFrom(options), downloads, holds_windows: true };
     if ([...loaded.values()].some((source) => source.includes('networkidle'))) config.settings.followsRequests = true;
     const launch = launchFrom(options);
     if (launch) config.launch = launch;
@@ -709,6 +745,7 @@ export class BrowserContext extends Emitter(Object) {
     this._headers = options.extraHTTPHeaders ?? {};
     if (!BrowserContext.#urls.has(session)) {
       BrowserContext.#urls.set(session, new Map());
+      BrowserContext.#frames.set(session, new Map());
       BrowserContext.#origins.set(session, new Set());
     }
     this._urls = BrowserContext.#urls.get(session);
@@ -718,11 +755,80 @@ export class BrowserContext extends Emitter(Object) {
         this._urls.set(data.page, data.url);
         if (/^https?:/.test(data.url)) BrowserContext.#origins.get(session)?.add(new URL(data.url).origin);
         current.journal?.loaded();
-      } else if (event === 'service_worker') this.#services.push(new Page(this, data.page));
+        const page = this.#pageOf(data);
+        page?._emit('framenavigated', page.mainFrame());
+      } else if (event === 'frame' || event === 'frame_gone') this.#follow(event, data);
+      else if (event === 'window') this.#welcome(data);
+      else if (event === 'download_over') this.#downloads.find(({ _id }) => _id === data.id)?._end(data.completed);
+      else if (event === 'service_worker') this.#services.push(new Page(this, data.page));
       else [...this.#pages, ...this.#services].find((page) => page._id === data.page)?._hear(event, data.data);
     });
     this._api = strictApi(this, 'context');
     return this._api;
+  }
+
+  #pageOf(data) {
+    return this.#pages.find((page) => page._id === data.page);
+  }
+  _framesOf(page) {
+    const known = BrowserContext.#frames.get(this.#session);
+    if (!known.has(page)) known.set(page, new Map());
+    return known.get(page);
+  }
+  #follow(event, { page: id, frame, ...told }) {
+    const known = this._framesOf(id);
+    const isNew = !known.has(frame);
+    if (event === 'frame') known.set(frame, told);
+    else known.delete(frame);
+    const page = this.#pageOf({ page: id });
+    page?._emit(event === 'frame_gone' ? 'framedetached' : isNew ? 'frameattached' : 'framenavigated', page._frame(frame));
+  }
+
+  /** Sets a window up that a page opened, and tells the test. */
+  async #welcome({ page: id, opener }) {
+    // A later attempt would have no such window.
+    if (current.journal) current.journal.cannotRepeat = true;
+    const from = this.#pageOf({ page: opener });
+    const page = this.#open(id);
+    const calls = this.#initScripts.map((source) => ['add_init_script', { source }]);
+    calls.push(...this._exposed.scripts.map((source) => ['expose', { source }]), ...this.#changes.map((settings) => ['emulate', { settings }]));
+    if (Object.keys(this._headers).length) calls.push(['set_headers', { headers: this._headers }]);
+    if (this._routes.patterns.length) calls.push(['hold_requests', { patterns: this._routes.patterns }]);
+    const isThere = await page._begin(from, calls, [...this.#topicEvents]).catch((error) => {
+      if (!this.#closed) this.errors.push(`a new window could not be set up: ${error.message}`);
+      return false;
+    });
+    // One that is gone before it showed anything was only there for a download.
+    if (!isThere) return;
+    this._emit('page', page);
+    from?._emit('popup', page);
+  }
+  /** Remembers a check for as long as it runs. */
+  _follow(check) {
+    this.#checks.add(check);
+    const forget = () => this.#checks.delete(check);
+    check.then(forget, forget);
+  }
+  _download(page, told) {
+    const download = new Download(page, told, this.options.acceptDownloads ?? true);
+    this.#downloads.push(download);
+    return download._api;
+  }
+  get clock() {
+    this.#clock ??= strictApi(new Clock(this), 'clock');
+    return this.#clock;
+  }
+  exposeFunction(name, run) {
+    return this.#expose('exposeFunction', name, run);
+  }
+  exposeBinding(name, run, options) {
+    return this.#expose('exposeBinding', name, run, options);
+  }
+  #expose(method, name, run, options) {
+    return apiCall(`context.${method}('${name}')`, async () => {
+      const source = this._exposed.add(name, run, options, method === 'exposeBinding', this.pages().map((page) => page._exposed));
+      await Promise.all(this.pages().map((page) => page._call('expose', { source })));
+    });
   }
 
   /** `around` is given what sends the request, and its answer is the one that is kept. */
@@ -799,13 +905,21 @@ export class BrowserContext extends Emitter(Object) {
       // A browser drops a cookie it does not accept without a word.
       write: (cookie) => this._request('call', 'add_cookie', { cookie }).catch(() => {}),
       storageState: (options) => this.storageState(options),
+      userAgent: () => (this.#agent ??= this._request('call', 'user_agent', {})),
     });
     return this.#request;
   }
   async addInitScript(script, argument) {
     const source = await initScript(script, argument);
+    await apiCall('context.addInitScript()', () => this._addToDocuments(source));
+  }
+  /** `source` runs in every new document, and `change` is made to every page there is. */
+  async _addToDocuments(source, change) {
     this.#initScripts.push(source);
-    await apiCall('context.addInitScript()', () => Promise.all(this.pages().map((page) => page._call('add_init_script', { source }))));
+    await Promise.all(this.pages().map(async (page) => {
+      await page._call('add_init_script', { source });
+      await change?.(page);
+    }));
   }
 
   async cookies(urls = []) {
@@ -878,6 +992,7 @@ export class BrowserContext extends Emitter(Object) {
     await page._call('close_page', {});
     this.#pages = this.#pages.filter((other) => other !== page);
     this._urls.delete(page._id);
+    BrowserContext.#frames.get(this.#session).delete(page._id);
   }
 
   async newCDPSession(page) {
@@ -893,11 +1008,13 @@ export class BrowserContext extends Emitter(Object) {
     this.#first = false;
     const page = new Page(this, id);
     for (const source of this.#initScripts) await page._call('add_init_script', { source });
+    for (const source of this._exposed.scripts) await page._call('expose', { source });
     for (const settings of this.#changes) await page._call('emulate', { settings });
     this.#pages.push(page);
     for (const event of this.#topicEvents) page._expect(event);
     if (Object.keys(this._headers).length) await page._sendHeaders();
     if (this._routes.patterns.length) await page._holdRequests();
+    this._emit('page', page);
     return page;
   }
   async close() {
@@ -907,9 +1024,12 @@ export class BrowserContext extends Emitter(Object) {
     if (this.#closed) return;
     this.#closed = true;
     const pages = this.pages();
+    // A check that the test did not wait for gets the time for a look.
+    if (this.#checks.size) await Promise.race([Promise.allSettled(this.#checks), sleep(LAST_LOOK, undefined, { ref: false })]);
     const close = () => current.connection.request(PLUGIN, 'close', { session: this.#session });
     await perform(JSON.stringify(['close', this.#session]), {}, close);
     for (const page of pages) page._end();
+    await Promise.all(this.#downloads.map((download) => download._forget()));
   }
 }
 

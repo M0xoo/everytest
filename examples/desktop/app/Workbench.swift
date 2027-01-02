@@ -42,10 +42,21 @@ final class Workbench: NSObject, NSApplicationDelegate {
         field.placeholderString = "Copy from here"
         let other = NSTextField(string: "")
         other.placeholderString = "Paste here"
+        let (customer, password) = (NSTextField(string: ""), NSSecureTextField(string: ""))
+        customer.placeholderString = "Customer"
+        password.placeholderString = "Password"
+        [customer, password].forEach { $0.isEnabled = false }
+        [field, other, customer, password].forEach { $0.widthAnchor.constraint(equalToConstant: 110).isActive = true }
         let web = WKWebView()
         web.loadHTMLString(page, baseURL: nil)
         let (table, tree) = (shelf.view(), folders.view())
-        let (source, target) = (Card(text: "Card"), Tray(say: shelf.say))
+        let source = Card(text: "Card")
+        let targets = ["Tray", "Bin"].map { Tray(name: $0, say: shelf.say) }
+        for target in targets {
+            target.widthAnchor.constraint(equalToConstant: 236).isActive = true
+            target.heightAnchor.constraint(equalToConstant: 40).isActive = true
+        }
+        let target = NSStackView(views: targets)
         let sizes: [(NSView, CGFloat)] = [(table, 110), (tree, 90), (web, 170), (source, 30), (target, 40)]
         sizes.forEach { $0.0.heightAnchor.constraint(equalToConstant: $0.1).isActive = true }
         let stack = NSStackView(views: [
@@ -53,7 +64,7 @@ final class Workbench: NSObject, NSApplicationDelegate {
                 button("Ask", #selector(ask)), button("Warn", #selector(warn)), button("New window", #selector(newWindow)),
                 button("Open…", #selector(open)), button("Save…", #selector(save)),
             ]),
-            status, NSStackView(views: [field, other]), table, tree, source, target, web,
+            status, NSStackView(views: [field, other, customer, password]), table, tree, source, target, web,
         ])
         stack.orientation = .vertical
         stack.alignment = .leading
@@ -131,11 +142,11 @@ final class Shelf: NSObject, NSTableViewDataSource, NSTableViewDelegate {
     var say: (String) -> Void = { _ in }
 
     func view() -> NSView {
-        for name in ["Name", "Weight"] {
+        for name in ["Name", "Weight", "Packed"] {
             let column = NSTableColumn(identifier: .init(name))
             column.title = name
-            column.width = 200
-            column.sortDescriptorPrototype = NSSortDescriptor(key: name, ascending: true)
+            column.width = name == "Packed" ? 50 : 180
+            if name != "Packed" { column.sortDescriptorPrototype = NSSortDescriptor(key: name, ascending: true) }
             table.addTableColumn(column)
         }
         table.dataSource = self
@@ -145,16 +156,39 @@ final class Shelf: NSObject, NSTableViewDataSource, NSTableViewDelegate {
         table.doubleAction = #selector(opened)
         table.menu = NSMenu()
         table.menu?.addItem(withTitle: "Lend out", action: #selector(lend), keyEquivalent: "").target = self
+        table.menu?.addItem(withTitle: "Rename", action: #selector(rename), keyEquivalent: "").target = self
         return scrolling(table)
     }
 
-    @objc private func lend() { say("Lent out \(tools[max(table.clickedRow, 0)].0)") }
+    @objc private func rename() {
+        guard table.clickedRow >= 0, let name = table.view(atColumn: 0, row: table.clickedRow, makeIfNecessary: false) as? NSTextField else { return }
+        name.isEditable = true
+        name.target = self
+        name.action = #selector(renamed)
+        table.window?.makeFirstResponder(name)
+    }
+
+    @objc private func renamed(_ name: NSTextField) {
+        let row = table.row(for: name)
+        guard row >= 0, name.isEditable else { return }
+        name.isEditable = false
+        say("Renamed \(tools[row].0) to \(name.stringValue)")
+        tools[row].0 = name.stringValue
+    }
+
+    @objc private func pack(_ box: NSButton) { say("\(box.state == .on ? "Packed" : "Unpacked") \(tools[table.row(for: box)].0)") }
+    @objc private func lend() { say("Lent out \(table.clickedRow < 0 ? "nothing" : tools[table.clickedRow].0)") }
     @objc private func opened() { say("Opened \(tools[table.clickedRow].0)") }
 
     func numberOfRows(in _: NSTableView) -> Int { tools.count }
 
     func tableView(_: NSTableView, viewFor column: NSTableColumn?, row: Int) -> NSView? {
-        NSTextField(labelWithString: column?.title == "Name" ? tools[row].0 : tools[row].1)
+        if column?.title == "Packed" {
+            let box = NSButton(checkboxWithTitle: "", target: self, action: #selector(pack))
+            box.setAccessibilityLabel("Pack \(tools[row].0)")
+            return box
+        }
+        return NSTextField(labelWithString: column?.title == "Name" ? tools[row].0 : tools[row].1)
     }
 
     func tableView(_: NSTableView, sortDescriptorsDidChange _: [NSSortDescriptor]) {
@@ -213,11 +247,12 @@ final class Card: NSTextField, NSDraggingSource {
 /// Where to drop it.
 final class Tray: NSBox {
     private let say: (String) -> Void
+    private var drops = 0
 
-    init(say: @escaping (String) -> Void) {
+    init(name: String, say: @escaping (String) -> Void) {
         self.say = say
         super.init(frame: .zero)
-        title = "Tray"
+        title = name
         registerForDraggedTypes([.string, .fileURL])
     }
 
@@ -226,7 +261,8 @@ final class Tray: NSBox {
 
     override func performDragOperation(_ info: NSDraggingInfo) -> Bool {
         let file = NSURL(from: info.draggingPasteboard)?.lastPathComponent
-        say("Dropped \(file ?? info.draggingPasteboard.string(forType: .string) ?? "nothing")")
+        drops += 1
+        say("Dropped \(file ?? info.draggingPasteboard.string(forType: .string) ?? "nothing") into \(title)\(drops > 1 ? ", \(drops) drops" : "")")
         return true
     }
 }
@@ -245,7 +281,7 @@ private func scrolling(_ view: NSView) -> NSScrollView {
 
 private let page = """
 <h1>Orders</h1>
-<label>Customer <input id="customer" placeholder="Who"></label>
+<label>Customer <input id="customer" placeholder="Who" onclick="said.textContent = 'Who is it for?'"></label>
 <label><input type="checkbox"> Express</label>
 <select aria-label="Color"><option>Red</option><option>Blue</option></select>
 <button onclick="said.textContent = 'Ordered for ' + customer.value">Order</button>

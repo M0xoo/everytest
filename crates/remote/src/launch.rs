@@ -51,7 +51,8 @@ pub async fn launch(way: &Way, name: &str, is_windows: bool, act: Act, say: &(dy
         match attempt(way, script, name, say).await? {
             Ok(agent) => return Ok(agent),
             Err(said) => {
-                let is_other_shell = ["not recognized", "not found", "CommandNotFound"].iter().any(|text| said.contains(text));
+                let is_other_shell =
+                    ["not recognized", "not found", "CommandNotFound", "syntax error"].iter().any(|text| said.contains(text));
                 if problem.is_empty() {
                     problem = said;
                 }
@@ -76,30 +77,18 @@ async fn attempt(
         let said = if said.is_empty() { said } else { format!(". What came instead:\n    {said}") };
         Error::Setup(format!("{name} did not answer within {} s{said}", PATIENCE.as_secs()))
     };
-    let mut stream = timeout(PATIENCE, way.start(script)).await.map_err(|_| silent(String::new()))??;
+    let told = Told::default();
+    let mut patience = Patience { name, say, told: told.clone(), deadline: Instant::now() + PATIENCE, has_said: false };
+    let started = patience.wait(way.start(script, told)).await;
+    let mut stream = started.ok_or_else(|| silent(patience.told.text()))??;
     let mut reader = BufReader::with_capacity(PIECE, std::mem::replace(&mut stream.reader, Box::new(tokio::io::empty())));
-    let (mut other, mut shown) = (String::new(), String::new());
+    let mut other = String::new();
     let mut is_reached = false;
-    let mut deadline = Instant::now() + PATIENCE;
+    patience.renew();
     loop {
         let mut line = Vec::new();
-        let read = {
-            let mut reading = pin!(reader.read_until(b'\n', &mut line));
-            loop {
-                tokio::select! {
-                    read = &mut reading => break read,
-                    () = sleep_until(deadline) => return Err(silent(said(&stream.told, &other)).into()),
-                    () = sleep(QUIET) => {
-                        // It may want something from the user, such as a visit to a page.
-                        let told = stream.told.text();
-                        if !told.is_empty() && told != shown {
-                            say(format!("Waiting for {name}. Its connection says:\n    {told}"));
-                            shown = told;
-                        }
-                    }
-                }
-            }
-        };
+        let read = patience.wait(reader.read_until(b'\n', &mut line)).await;
+        let read = read.ok_or_else(|| silent(said(&stream.told, &other)))?;
         if !matches!(read, Ok(1..)) {
             // What it says about its end may come a moment later.
             sleep(Duration::from_millis(100)).await;
@@ -134,9 +123,47 @@ async fn attempt(
                 return Err(not_set_up(name, &if said.is_empty() { error.to_string() } else { said }));
             }
             is_reached = true;
-            deadline = Instant::now() + PATIENCE;
+            patience.renew();
         } else if other.len() < 2000 {
             other += &line;
+        }
+    }
+}
+
+/// Waits for the machine `name` as long as its connection goes on saying something.
+struct Patience<'s> {
+    name: &'s str,
+    say: &'s (dyn Fn(String) + Sync),
+    told: Told,
+    deadline: Instant,
+    has_said: bool,
+}
+
+impl Patience<'_> {
+    fn renew(&mut self) {
+        self.deadline = Instant::now() + PATIENCE;
+    }
+
+    /// `None` if it was silent for too long.
+    async fn wait<T>(&mut self, what: impl Future<Output = T>) -> Option<T> {
+        let mut what = pin!(what);
+        loop {
+            tokio::select! {
+                result = &mut what => return Some(result),
+                () = sleep_until(self.deadline) => return None,
+                () = sleep(QUIET) => {
+                    // It may want something from the user, such as a visit to a page, or be busy with a download.
+                    let news = self.told.news();
+                    if !news.is_empty() {
+                        (self.say)(if std::mem::replace(&mut self.has_said, true) {
+                            format!("  {news}")
+                        } else {
+                            format!("Waiting for {}. Its connection says:\n    {news}", self.name)
+                        });
+                        self.renew();
+                    }
+                }
+            }
         }
     }
 }
@@ -167,14 +194,20 @@ fn for_unix(build: &str, act: &str) -> String {
     )
 }
 
-/// The same for Windows, encoded, so that it does not matter whether its shell is cmd or PowerShell.
+/// The same for Windows, encoded, so that it does not matter whether its shell is cmd or PowerShell. It reads its input as a
+/// file, as the console's own stream stops when much arrives over SSH.
 fn for_windows(build: &str, act: &str) -> String {
     let script = format!(
         r#"$ErrorActionPreference = 'Stop'
+$ProgressPreference = 'SilentlyContinue'
+trap {{ [Console]::Error.WriteLine("$_"); exit 1 }}
 $c = Join-Path $HOME '.cache\everytest\builds'
 $b = Join-Path $c '{build}'
 if (-not (Test-Path (Join-Path $b 'everytest.exe'))) {{
-  $in = [Console]::OpenStandardInput()
+  $kernel = Add-Type -PassThru -Name Kernel -Namespace EveryTest -MemberDefinition `
+    '[DllImport("kernel32.dll")] public static extern IntPtr GetStdHandle(int which);'
+  $handle = New-Object Microsoft.Win32.SafeHandles.SafeFileHandle($kernel::GetStdHandle(-10), $false)
+  $in = New-Object IO.FileStream($handle, [IO.FileAccess]::Read)
   [Console]::Out.Write("`n{WANTS}Windows $env:PROCESSOR_ARCHITECTURE`n")
   $n = ''
   while (($byte = $in.ReadByte()) -ne 10) {{ $n += [char]$byte }}
@@ -190,7 +223,8 @@ if (-not (Test-Path (Join-Path $b 'everytest.exe'))) {{
     $left -= $count
   }}
   $file.Close()
-  tar -xzf "$draft.tgz" -C $draft
+  & "$env:SystemRoot\System32\tar.exe" -xzf "$draft.tgz" -C $draft
+  if ($LASTEXITCODE) {{ throw 'tar cannot unpack EveryTest' }}
   Remove-Item "$draft.tgz"
   Move-Item $draft $b
 }}
@@ -203,7 +237,7 @@ exit $LASTEXITCODE"#
 }
 
 /// Tells one build of EveryTest from another by its content, with what it has for other systems.
-fn build() -> Result<String> {
+pub fn build() -> Result<String> {
     let folder = beside().ok_or_else(|| Error::Setup("cannot tell where EveryTest is".into()))?;
     let mut parts = String::new();
     let mut folders = vec![folder.clone()];
@@ -276,4 +310,32 @@ fn pack(programs: &[PathBuf]) -> io::Result<Vec<u8>> {
         archive.append_data(&mut header, program.file_name().unwrap_or_default(), content.as_slice())?;
     }
     archive.into_inner()?.finish()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test(start_paused = true)]
+    async fn waits_as_long_as_the_connection_says_something_new() {
+        let heard = std::sync::Mutex::new(Vec::new());
+        let say = |text: String| heard.lock().unwrap().push(text);
+        let told = Told::default();
+        let mut patience =
+            Patience { name: "box", say: &say, told: told.clone(), deadline: Instant::now() + PATIENCE, has_said: false };
+        let slow = async {
+            for part in 1..=4 {
+                told.add(&format!("part {part}"));
+                sleep(PATIENCE - QUIET * 2).await;
+            }
+        };
+        assert!(patience.wait(slow).await.is_some());
+        let parts = ["Waiting for box. Its connection says:\n    part 1", "  part 2", "  part 3", "  part 4"];
+        assert_eq!(*heard.lock().unwrap(), parts);
+
+        patience.renew();
+        let since = Instant::now();
+        assert!(patience.wait(std::future::pending::<()>()).await.is_none());
+        assert_eq!(since.elapsed(), PATIENCE);
+    }
 }

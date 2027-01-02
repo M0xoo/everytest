@@ -19,7 +19,7 @@ for (const figure of $$('.code')) {
 
 for (const button of $$('.ways button')) button.onclick = () => {
   for (const other of button.parentElement.children) other.ariaPressed = other === button;
-  for (const part of button.parentElement.parentElement.querySelectorAll(':scope > [data-way]')) part.hidden = part.dataset.way !== button.dataset.way;
+  for (const part of button.parentElement.parentElement.querySelectorAll(':scope > [data-way]')) part.hidden = !part.dataset.way.split(' ').includes(button.dataset.way);
 };
 
 const side = $('.side details');

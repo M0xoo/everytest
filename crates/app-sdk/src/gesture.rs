@@ -73,7 +73,7 @@ impl Direction {
 }
 
 const STEPS: u32 = 20;
-const STEP: Duration = Duration::from_millis(8);
+pub const SWIPES_IN: Duration = Duration::from_millis(160);
 /// A finger that rests before it is lifted does not fling the list away.
 const REST: Duration = Duration::from_millis(60);
 
@@ -87,7 +87,7 @@ pub fn line(from: Point, to: Point, duration: Duration) -> Finger {
 }
 
 /// Moves a finger through the middle of an area, over a part of its size.
-pub fn stroke(area: &Area, direction: Direction, distance: f64) -> Finger {
+pub fn stroke(area: &Area, direction: Direction, distance: f64, lasts: Duration) -> Finger {
     let middle = area.middle();
     let half = |size: f64| size * distance / 2.0;
     let (x, y) = match direction {
@@ -98,9 +98,9 @@ pub fn stroke(area: &Area, direction: Direction, distance: f64) -> Finger {
     };
     let at = |step: u32| {
         let part = f64::from(step) / f64::from(STEPS) * 2.0 - 1.0;
-        (Point { x: middle.x + x * part, y: middle.y + y * part }, STEP * step)
+        (Point { x: middle.x + x * part, y: middle.y + y * part }, lasts * step / STEPS)
     };
     let mut path: Vec<_> = (0..=STEPS).map(at).collect();
-    path.push((path[path.len() - 1].0, STEP * STEPS + REST));
+    path.push((path[path.len() - 1].0, lasts + REST));
     Finger { held: Duration::ZERO, path, on: None }
 }

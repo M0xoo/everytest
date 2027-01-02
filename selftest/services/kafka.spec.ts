@@ -1,7 +1,7 @@
 // Kafka: brokers in containers, and one that runs.
 import { expect, test } from '../project';
 import { checkWithout } from './outside';
-import { containers, has, killed } from './shared';
+import { containers, gone, has, killed } from './shared';
 
 const address = process.env.SELFTEST_KAFKA;
 const image = process.env.SELFTEST_KAFKA_IMAGE ?? 'apache/kafka-native:4.4.0';
@@ -87,12 +87,12 @@ test('a group begins anew in the next test', async ({ project }) => {
 test('a container goes away with a plugin that is killed', async ({ project }) => {
   test.skip(!(await has(project, 'docker')), 'docker is not installed');
   // Those of the test before may still be going away.
-  await expect.poll(() => containers(project), { timeout: 30_000 }).toBe('');
+  await gone(project, () => containers(project), 30_000);
   project.write({ 'everytest.config.ts': config(`server: '${image}'`), 'a.spec.ts': HOLDS });
   const run = killed(project, 'everytest-kafka');
   await expect.poll(() => containers(project), { timeout: 60_000 }).not.toBe('');
   expect((await run).said).toContain('the kafka plugin failed');
-  await expect.poll(() => containers(project), { timeout: 30_000 }).toBe('');
+  await gone(project, () => containers(project), 30_000);
 });
 
 test('does what each step asks for, as another client sees it', async ({ project }) => {

@@ -11,6 +11,7 @@ clap.workspace = true
 everytest-cypress.workspace = true
 everytest-engine.workspace = true
 everytest-maestro.workspace = true
+everytest-proof.workspace = true
 everytest-protocol.workspace = true
 everytest-remote.workspace = true
 everytest-sandbox.workspace = true

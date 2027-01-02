@@ -2,6 +2,7 @@
 
 mod for_node;
 mod jsx;
+pub mod outline;
 mod plain;
 mod translate;
 
@@ -18,6 +19,9 @@ use oxc_span::SourceType;
 /// What the name of something begins with that a file reads as a member of `globalThis`.
 pub const GLOBAL: &str = "globalThis.";
 
+/// What comes before the names of functions of `process`.
+pub const OF_PROCESS: &str = "process.";
+
 /// A file in EveryTest's language, with what it expects from its surroundings.
 #[derive(Debug, Default)]
 pub struct Translation {
@@ -26,7 +30,7 @@ pub struct Translation {
     pub obstacles: Vec<Obstacle>,
     /// Names the file uses without declaring them.
     pub globals: Vec<(Name, Position)>,
-    /// Functions called as members of something.
+    /// Functions called as members of something. Those of `process` are there with that before their name too.
     pub methods: Vec<(Name, Position)>,
     /// Everything the file gives a name to, functions of objects and classes included.
     pub declared: HashSet<Name>,

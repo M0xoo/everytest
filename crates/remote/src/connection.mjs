@@ -1,6 +1,7 @@
 // A connection for EveryTest: starts a program on another machine and passes bytes both ways.
 // EveryTest writes a request per line to stdin, and reads answers and events from stdout, all in JSON.
 import { spawn } from 'node:child_process';
+import { constants } from 'node:os';
 import { createInterface } from 'node:readline';
 
 // This is the part to change. As it is, the "other machine" is this computer: the command goes to a shell here.
@@ -14,7 +15,13 @@ const programs = new Map();
 const send = message => process.stdout.write(JSON.stringify(message) + '\n');
 
 const methods = {
-  hello: () => ({ name: 'NAME', version: '1.0.0', protocol: 1, kinds: ['connection'] }),
+  hello: () => ({
+    name: 'NAME',
+    version: '1.0.0',
+    protocol: 1,
+    kinds: ['connection'],
+    options: [{ name: 'host', description: 'The machine' }],
+  }),
 
   // A session is one program on the machine. The number of the request will do as its name.
   open({ id, params }) {
@@ -45,7 +52,7 @@ function start(session, program, command) {
   child.stdin.on('error', () => {});
   child.on('error', error => tell('ended', { lost: error.message }));
   // `close` comes after the last data, and `exit` might not.
-  child.on('close', code => tell('ended', { code }));
+  child.on('close', (code, signal) => tell('ended', { code: code ?? 128 + constants.signals[signal] }));
 }
 
 // Answers once there is room for more, so that a slow connection is not flooded.

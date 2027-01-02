@@ -3,6 +3,7 @@
 use std::{
     collections::{HashMap, VecDeque},
     fs,
+    net::IpAddr,
     path::{Path, PathBuf},
     process::Stdio,
     sync::{Arc, Mutex},
@@ -16,7 +17,7 @@ use reqwest::{Client, StatusCode, Url, redirect::Policy};
 use serde::Deserialize;
 use tokio::{
     io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWriteExt, BufReader},
-    net::TcpStream,
+    net::{TcpStream, lookup_host},
     process::{Child, Command},
     sync::mpsc,
     task::JoinSet,
@@ -36,6 +37,7 @@ use crate::{
     Error, Result,
     ground::Server,
     output::{Console, Output},
+    starting,
 };
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -347,6 +349,19 @@ impl WebServer {
         Some(found)
     }
 
+    /// Its `host:port`, for a server that another machine reaches through this computer.
+    pub fn place(&self) -> Result<String> {
+        let Some(url) = &self.url else {
+            return Err(Error::Setup(format!("--app-here needs the `url` or `port` of `{}` in `webServer`", self.command)));
+        };
+        let place = address_of(url)?;
+        let host = place.rsplit_once(':').map_or("", |(host, _)| host).trim_matches(['[', ']']);
+        if host != "localhost" && !host.parse::<IpAddr>().is_ok_and(|ip| ip.is_loopback()) {
+            return Err(Error::Setup(format!("--app-here shows only what runs on this computer, and {url} is not `localhost`")));
+        }
+        Ok(place)
+    }
+
     /// Starts the server and waits until it is ready; `None` when one already runs. `on` is what the user calls this
     /// machine, if it is not their own.
     pub async fn start(self, console: Console, color: bool, on: Option<String>) -> Result<Option<Running>> {
@@ -378,15 +393,15 @@ impl WebServer {
             };
             return Err(Error::Setup(format!("{address} is already in use{place}; {help}")));
         }
-        let mut process = shell(&self.command)
+        let mut command = shell(&self.command);
+        command
             .current_dir(&self.cwd)
             .env_clear()
             .envs(&self.env)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .map_err(Error::io(format!("cannot run `{}`", self.command)))?;
+            .stderr(Stdio::piped());
+        let mut process = starting::start(&mut command).map_err(Error::io(format!("cannot run `{}`", self.command)))?;
         let (ready, mut is_ready) = mpsc::unbounded_channel();
         let name = self.name.as_deref().unwrap_or("WebServer");
         let prefix = if color { format!("\x1b[2m[{name}]\x1b[22m ") } else { format!("[{name}] ") };
@@ -531,15 +546,31 @@ fn without_colors(text: &str) -> String {
 }
 
 async fn accepts(address: &str) -> bool {
-    matches!(timeout(Duration::from_secs(1), TcpStream::connect(address)).await, Ok(Ok(_)))
+    connect(address).await.is_some()
+}
+
+/// A name can stand for several places, of which the server may use only one.
+pub async fn connect(address: &str) -> Option<TcpStream> {
+    let mut tries = JoinSet::new();
+    for place in lookup_host(address).await.ok()? {
+        // Windows takes two seconds to find that a port of this computer is closed, and no time if it is open.
+        let is_told_at_once = cfg!(windows) && place.ip().is_loopback();
+        let patience = Duration::from_millis(if is_told_at_once { 100 } else { 1000 });
+        tries.spawn(async move { timeout(patience, TcpStream::connect(place)).await.ok()?.ok() });
+    }
+    while let Some(tried) = tries.join_next().await {
+        if let Ok(Some(stream)) = tried {
+            return Some(stream);
+        }
+    }
+    None
 }
 
 /// Whether somebody is behind the port. A program that only looks whether it is free opens it for a moment, too, and
 /// all connections of that moment break. Servers end theirs at once when we end ours; few keep them.
 async fn serves(address: &str) -> bool {
-    let limit = Duration::from_secs(1);
-    let Ok(Ok(mut stream)) = timeout(limit, TcpStream::connect(address)).await else { return false };
-    stream.shutdown().await.is_ok() && !matches!(timeout(limit, stream.read(&mut [0])).await, Ok(Err(_)))
+    let Some(mut stream) = connect(address).await else { return false };
+    stream.shutdown().await.is_ok() && !matches!(timeout(Duration::from_secs(1), stream.read(&mut [0])).await, Ok(Err(_)))
 }
 
 /// `host:port` of a URL.
@@ -720,6 +751,20 @@ while True: listener.accept()";
         assert!(error.contains("stopped before it was ready") && error.ends_with("It printed:\n    no licence"), "{error}");
     }
 
+    #[tokio::test]
+    async fn finds_a_server_in_one_of_the_places_of_its_name() {
+        use super::accepts;
+
+        let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = format!("localhost:{}", server.local_addr().unwrap().port());
+        assert!(accepts(&address).await);
+
+        // A port that nobody gets by chance.
+        let asked = std::time::Instant::now();
+        assert!(!accepts("localhost:1").await);
+        assert!(asked.elapsed().as_millis() < 500, "{:?}", asked.elapsed());
+    }
+
     #[cfg(windows)]
     #[tokio::test]
     async fn ends_what_the_shell_starts_meanwhile() {
@@ -744,6 +789,16 @@ while True: listener.accept()";
                 }
             };
             assert!(timeout(Duration::from_secs(10), gone).await.is_ok(), "still there when stopped after {delay} ms");
+        }
+    }
+
+    #[test]
+    fn shows_another_machine_only_what_is_here() {
+        let place = |url: Option<&str>| WebServer { url: url.map(ToOwned::to_owned), ..WebServer::default() }.place();
+        assert_eq!(place(Some("http://localhost:3000/health")).unwrap(), "localhost:3000");
+        assert_eq!(place(Some("https://[::1]:3001")).unwrap(), "[::1]:3001");
+        for url in [None, Some("http://192.168.1.1:80"), Some("http://localhost.example.com:80")] {
+            assert!(place(url).is_err(), "{url:?}");
         }
     }
 

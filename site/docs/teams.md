@@ -1,6 +1,6 @@
 ---
 title: Teams
-description: See the runs of a whole team on your own server, and what to fix first.
+description: See the runs of a whole team on your own server, and why tests fail.
 feature: teams
 ---
 
@@ -10,17 +10,17 @@ On a server of your own. `everytest server` is one program that keeps everything
 
 Your tests run where they do now, on your computer or in CI. Each run is [sent to the server](/docs/server/#runs) with a key.
 
-## What to fix first
+## The runs
 
-The first page has one line for each reason why tests fail, not one for each failed test. Open a line to see the tests and the runs behind it.
+The first page lists the runs of all projects, the newest first: the commit, its branch, how many tests failed, and who started it. Show only the failed ones, or find one by its words.
 
-{{shot teams-fix "The first page of a team: the reasons why tests fail, the most important one on top"}}
+{{shot teams-fix "The runs of a team, the newest first"}}
 
 ## One run
 
-A run has the same page while it goes on and afterwards. Its time line shows when each test ran. Open a test to see its steps, its screen, and what came closest to what it looked for.
+A run opens on the first test that failed. Choose a step to see the screen after it. The failed step says why, and what came closest to what it looked for. While the run goes on, the page follows it.
 
-{{shot teams-run "One run on the server, with its time line and the steps of a test that failed"}}
+{{shot teams-run "One run on the server: a test that failed, its screen and its steps"}}
 
 ## Members and roles
 

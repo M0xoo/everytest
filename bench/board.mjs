@@ -9,8 +9,9 @@ const FILE = join(import.meta.dirname, 'board.json');
 const PLATFORMS = ['web', 'android', 'iphone', 'mac', 'windows', 'linux', 'electron', 'terminal', 'api', 'database'];
 const MODES = { first: 'first run', next: 'later runs', failure: 'after a repair' };
 
-export const rowId = ({ platform, suite, tool, mode, atOnce }) =>
-  [platform, suite, tool, mode, atOnce].join(' ').toLowerCase().replaceAll(/[^a-z0-9]+/g, '-');
+/** The web suites run on Linux, and some on Windows too. */
+export const rowId = ({ platform, suite, tool, mode, atOnce, machine }) =>
+  [platform, suite, tool, mode, atOnce, ...(platform === 'web' && machine === 'windows' ? [machine] : [])].join(' ').toLowerCase().replaceAll(/[^a-z0-9]+/g, '-');
 
 export function median(values) {
   const sorted = values.toSorted((a, b) => a - b);
@@ -52,6 +53,16 @@ const total = ({ median, low, high, rounds }) => `${seconds(median)}${low === un
 /** Whole projects and long suites say how fast tests run. The short ones say what a start and one small change take. */
 const isLong = ({ isProject, suite }) => Boolean(isProject || suite.endsWith(', long'));
 
+/** What the same tests take when they share one browser context. It is no result when one of them needs a clean browser. */
+function sharedIn(row) {
+  if (row.platform !== 'web') return '–';
+  if (!row.shared) return 'not measured';
+  const { everytest, differ, orders, ...shared } = row.shared;
+  if (differ.length && row.same[0] === row.same[1]) return `does not count, need a clean browser: ${differ.join(', ')}`;
+  const { word, isSpeed } = judge({ ...row, ...shared, total: { ...row.total, everytest } });
+  return isSpeed ? `${total(everytest)}, ${word}${orders === undefined ? ', not tried in another order' : ''}` : word;
+}
+
 function browserIn({ platform, browser }) {
   if (platform !== 'web') return '–';
   if (!browser?.tool || !browser.everytest) return 'not checked';
@@ -61,14 +72,14 @@ export function table(rows, machines) {
   const lines = [];
   const known = rows.toSorted((a, b) => PLATFORMS.indexOf(a.platform) - PLATFORMS.indexOf(b.platform) || isLong(b) - isLong(a));
   for (const [platform, all] of Map.groupBy(known, (row) => row.platform)) {
-    lines.push(`\n### ${platform}\n`, '| Suite | Run | At once | Rival | Rival takes | EveryTest takes | App | Waits in the tests | Browser | Same results | Effect | Broken test seen | Result | Bar | Measured |', `|${'---|'.repeat(15)}`);
+    lines.push(`\n### ${platform}\n`, '| Suite | Run | At once | Rival | Rival takes | EveryTest takes | EveryTest, shared browser | App | Waits in the tests | Browser | Same results | Effect | Broken test seen | Result | Bar | Measured |', `|${'---|'.repeat(16)}`);
     for (const row of all) {
       const { word, isSpeed, bar } = judge(row);
       const times = row.total.tool.median / row.total.everytest.median;
       const where = `${machines[row.machine] ?? row.machine}, ${row.commit}${row.run ? `, [${row.date}](https://github.com/M0xoo/everytest/actions/runs/${row.run})` : ''}`;
       lines.push(`| ${[
         `${row.suite}, ${row.count}${row.scope ? `, ${row.scope}` : ''}`, MODES[row.mode], row.atOnce ?? 'not known', `${row.tool} ${row.versions.tool}${row.how ? `, ${row.how}` : ''}`,
-        ...(isSpeed ? [total(row.total.tool), total(row.total.everytest)] : ['–', '–']), row.app === null ? 'not measured' : `${seconds(row.app)}${row.appRun ? `, [measured apart](https://github.com/M0xoo/everytest/actions/runs/${row.appRun})` : ''}`, row.own === undefined ? 'not measured' : seconds(row.own), browserIn(row), row.same.join(' of '), { true: 'the same', false: 'different' }[row.effect] ?? 'not checked',
+        ...(isSpeed ? [total(row.total.tool), total(row.total.everytest)] : ['–', '–']), sharedIn(row), row.app === null ? 'not measured' : `${seconds(row.app)}${row.appRun ? `, [measured apart](https://github.com/M0xoo/everytest/actions/runs/${row.appRun})` : ''}`, row.own === undefined ? 'not measured' : seconds(row.own), browserIn(row), row.same.join(' of '), { true: 'the same', false: 'different' }[row.effect] ?? 'not checked',
         row.planted ? row.planted.join(' of ') : 'not tried', isSpeed ? `${word}, ${times.toFixed(times < 10 ? 2 : 0)}x` : word, bar, where,
       ].join(' | ')} |`);
     }

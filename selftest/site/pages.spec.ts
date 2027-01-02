@@ -37,7 +37,7 @@ test('what is not there yet leaves no trace, and what is shown needs its picture
   const copy = mkdtempSync('/tmp/everytest-site-');
   cpSync(join(ROOT, 'site'), join(copy, 'site'), { recursive: true, filter: (file) => !/site\/(node_modules|dist)|shots\/teams-/.test(file) });
   symlinkSync(join(ROOT, 'site/node_modules'), join(copy, 'site/node_modules'));
-  for (const file of ['install.ps1', 'install.sh']) cpSync(join(ROOT, file), join(copy, file));
+  for (const file of ['bench/board.json', 'container/compose.yml', 'install.ps1', 'install.sh', 'examples/order']) cpSync(join(ROOT, file), join(copy, file), { recursive: true });
   const build = (features: Record<string, boolean>, show = '') => {
     writeFileSync(join(copy, 'site/src/features.json'), JSON.stringify(features));
     return terminal.exec(['node', join(copy, 'site/build.mjs')], { env: { SITE_SHOW: show } });
@@ -53,7 +53,9 @@ test('what is not there yet leaves no trace, and what is shown needs its picture
     expect(readdirSync(join(copy, 'site/dist')).filter((name) => name.startsWith('compare'))).toEqual([]);
     expect(readFileSync(join(copy, 'site/dist/search.json'), 'utf8')).not.toContain('compare/');
 
-    expect((await build(none, 'compare')).exitCode).toBe(0);
+    const compare = await build(none, 'compare');
+    expect(compare.exitCode).toBe(0);
+    expect(compare.stdout).not.toContain('is not shown');
     expect(home().match(/href="\.\/compare\/"/g)).toHaveLength(2);
     expect(existsSync(join(copy, 'site/dist/compare/index.html'))).toBe(true);
 
@@ -87,7 +89,7 @@ test('the guides from other tools all have the same parts', () => {
   }
 });
 
-const TYPES = { html: 'text/html', css: 'text/css', js: 'text/javascript', json: 'application/json', svg: 'image/svg+xml', jpg: 'image/jpeg', webp: 'image/webp' };
+const TYPES = { html: 'text/html', css: 'text/css', js: 'text/javascript', json: 'application/json', svg: 'image/svg+xml', jpg: 'image/jpeg', webp: 'image/webp', woff2: 'font/woff2' };
 
 const serve = (page: Page, site: string) => page.route('**/*', async (route) => {
   const url = new URL(route.request().url());
@@ -95,6 +97,24 @@ const serve = (page: Page, site: string) => page.route('**/*', async (route) => 
   const file = join(site, url.pathname.endsWith('/') ? `${url.pathname}index.html` : url.pathname);
   await route.fulfill({ body: readFileSync(file), contentType: TYPES[file.split('.').pop()!] });
 });
+
+for (const width of [390, 900, 1440]) {
+  test(`the cards of the plugins show all that is in them, ${width} pixels`, async ({ page, site }) => {
+    await page.setViewportSize({ width, height: 900 });
+    await serve(page, site);
+    await page.goto('http://site.test/plugins/');
+    const cards = page.locator('.card .printed');
+    await expect(cards).toHaveCount(CATALOG.filter((plugin) => !plugin.picture).length);
+    // Each name and sentence is inside of its card, under the picture.
+    expect(await page.locator('.card').evaluateAll((all) => all.filter((card) => {
+      const edge = card.getBoundingClientRect().bottom, parts = [...card.children].map((part) => part.getBoundingClientRect());
+      return parts.some(({ top, bottom }, i) => bottom > edge || (i > 0 && top < parts[i - 1].bottom));
+    }).map((card) => card.textContent))).toEqual([]);
+    // With larger letters a word may break. As the page comes, none has to.
+    await page.addStyleTag({ content: '.printed { overflow-wrap: normal !important }' });
+    expect(await cards.evaluateAll((all) => all.filter((card) => card.scrollHeight > card.clientHeight || card.scrollWidth > card.clientWidth).map((card) => card.textContent))).toEqual([]);
+  });
+}
 
 for (const width of [390, 1440]) {
   test(`the names above the large picture change it, and the page keeps its height, ${width} pixels`, async ({ page, terminal }) => {
@@ -106,9 +126,10 @@ for (const width of [390, 1440]) {
       await page.goto('http://site.test/');
       const height = () => page.evaluate(() => document.documentElement.scrollHeight);
       const before = await height();
-      for (const name of ['Profiler', 'Teams', 'Studio']) {
+      for (const [name, head] of [['Profiler', 'It was slow. Here is why.'], ['Teams', 'It failed. Here is why.'], ['Studio', 'It failed. Here is why.']]) {
         await page.locator('#look').getByRole('button', { name }).press('Enter');
         await expect(page.locator('#look .view:visible')).toHaveCount(1);
+        await expect(page.locator('#look').getByRole('heading', { level: 2 })).toHaveText(head);
         await expect(page.locator('#look').getByRole('link', { name: `${name} guide` })).toBeVisible();
         expect(await height()).toBe(before);
       }
@@ -118,8 +139,8 @@ for (const width of [390, 1440]) {
   });
 }
 
-for (const [width, theme] of [[390, 'light'], [720, 'dark'], [1440, 'light'], [1440, 'dark']] as const) {
-  test(`every page fits ${width} pixels, ${theme}`, async ({ site, page }) => {
+for (const [width, theme, text = 100] of [[390, 'light'], [720, 'dark'], [1440, 'light'], [1440, 'dark'], [390, 'dark', 200]] as const) {
+  test(`every page fits ${width} pixels, ${theme}, text at ${text} %`, async ({ site, page }) => {
     const problems: string[] = [];
     page.on('pageerror', (error) => problems.push(`${page.url()}: ${error.message}`));
     await page.emulateMedia({ colorScheme: theme, reducedMotion: 'reduce' });
@@ -128,6 +149,7 @@ for (const [width, theme] of [[390, 'light'], [720, 'dark'], [1440, 'light'], [1
     for (const path of PATHS) {
       await page.goto(`http://site.test/${path}`);
       expect(await page.locator('html').getAttribute('data-theme')).toBe(theme);
+      await page.addStyleTag({ content: `html { font-size: ${text}% }` });
       const wide = await page.evaluate(() => {
         for (const part of document.querySelectorAll<HTMLElement>('[hidden]')) if (part.dataset.way) part.hidden = false;
         const scrolls = [...document.querySelectorAll('pre')].filter((code) => code.scrollWidth > code.clientWidth + 1);

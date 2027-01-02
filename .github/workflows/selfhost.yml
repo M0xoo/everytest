@@ -1,0 +1,155 @@
+name: Self-hosting
+# A server as teams set it up: in containers, and as a service of the computer.
+on:
+  push:
+    branches: [main]
+    paths:
+      - .github/workflows/selfhost.yml
+      - Cargo.lock
+      - container/**
+      - crates/cli/**
+      - crates/server/**
+      - plugins/containers/**
+      - plugins/oauth/**
+      - plugins/oidc/**
+      - plugins/storage/**
+      - scripts/release/**
+      - selftest/container/**
+      - selftest/own-server.ts
+  workflow_dispatch:
+    inputs:
+      push:
+        description: Publish the image as `preview`, once all is green; only on main
+        type: boolean
+        default: false
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+    paths:
+      - .github/workflows/selfhost.yml
+      - Cargo.lock
+      - container/**
+      - crates/cli/**
+      - crates/server/**
+      - plugins/containers/**
+      - plugins/oauth/**
+      - plugins/oidc/**
+      - plugins/storage/**
+      - scripts/release/**
+      - selftest/container/**
+      - selftest/own-server.ts
+permissions:
+  contents: read
+concurrency:
+  group: selfhost-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+jobs:
+  selfhost:
+    if: ${{ !github.event.pull_request.draft }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { system: linux-x86_64, runner: ubuntu-24.04 }
+          - { system: linux-arm64, runner: ubuntu-24.04-arm }
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: ${{ matrix.system }}
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
+        with:
+          version: 0.17.1
+          use-cache: false
+      - uses: taiki-e/install-action@b36b4e6350e00acc48a8ae693c5e5a637a0b4786 # v2.91.11
+        with:
+          tool: cargo-zigbuild@0.24.1
+      - run: rustup target add "$(node scripts/release/workspace.mjs triple ${{ matrix.system }})"
+      - run: scripts/release/build.sh ${{ matrix.system }}
+      - run: scripts/release/checksums.sh && container/pack.sh
+      - run: |
+          version=$(target/dist/everytest-${{ matrix.system }}/everytest --version | cut -d' ' -f2)
+          docker build --build-arg "VERSION=$version" --build-arg "REVISION=$GITHUB_SHA" --tag everytest-tried container
+      - name: It runs as a user without rights, and says where it comes from
+        run: |
+          [ "$(docker run --rm everytest-tried id -un)" = everytest ]
+          label() { docker image inspect everytest-tried --format "{{index .Config.Labels \"org.opencontainers.image.$1\"}}"; }
+          [ "$(label licenses)" = Apache-2.0 ]
+          [ "$(label revision)" = "$GITHUB_SHA" ]
+          [ "everytest $(label version)" = "$(docker run --rm everytest-tried everytest --version)" ]
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: inputs.push
+        with:
+          name: tried-${{ matrix.system }}
+          path: target/dist/everytest-${{ matrix.system }}.tar.gz
+          if-no-files-found: error
+          retention-days: 1
+      # the build that judges the other
+      - id: known
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: target/selftest
+          key: selfhost-runner-${{ matrix.system }}-${{ hashFiles('selftest/runner') }}
+      - if: steps.known.outputs.cache-hit != 'true'
+        run: |
+          commit=$(cat selftest/runner)
+          git fetch --depth=1 origin "$commit"
+          git worktree add --detach /tmp/runner "$commit"
+          (cd /tmp/runner && cargo build --release --locked -p everytest -p everytest-terminal)
+          mkdir -p "target/selftest/$commit"
+          cp /tmp/runner/target/release/everytest /tmp/runner/target/release/everytest-terminal "target/selftest/$commit"
+      - run: node selftest/run.mjs container
+        env:
+          EVERYTEST_UNDER_TEST: ${{ github.workspace }}/target/dist/everytest-${{ matrix.system }}/everytest
+          SELFTEST_SERVER_IMAGE: everytest-tried
+          SELFTEST_SERVICE: 1
+      - if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: failed-${{ matrix.system }}
+          path: selftest/container/.everytest
+          include-hidden-files: true
+          retention-days: 3
+
+  # The programs that were tried, for both processors in one image.
+  image:
+    needs: selfhost
+    if: inputs.push && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: tried-*
+          merge-multiple: true
+          path: target/dist
+      - id: programs
+        run: |
+          scripts/release/checksums.sh && container/pack.sh
+          echo "version=$(container/programs/amd64/bin/everytest --version | cut -d' ' -f2)" >> "$GITHUB_OUTPUT"
+      - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+      - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: container
+          platforms: linux/amd64,linux/arm64
+          push: true
+          build-args: |
+            VERSION=${{ steps.programs.outputs.version }}
+            REVISION=${{ github.sha }}
+          tags: ghcr.io/m0xoo/everytest:preview

@@ -18,19 +18,29 @@ const isOn = name => existsSync(file('on')) && readdirSync(file('on')).some(owne
 const say = message => process.stdout.write(`${JSON.stringify(message)}\n`);
 
 /** Where a machine is, also after this program was started again. The way there has to be short, for the sockets in it. */
-function home(name) {
-  const known = file(`${name}.home`);
+export function home(folder, name) {
+  const known = join(folder, `${name}.home`);
   if (!existsSync(known)) writeFileSync(known, mkdtempSync('/tmp/em-'));
   return readFileSync(known, 'utf8');
 }
 
-function connect(session, name, command) {
-  const at = home(name);
+/** Runs `command` on a machine. */
+export function begin(folder, name, command) {
+  const at = home(folder, name);
   mkdirSync(join(at, '.cache'), { recursive: true });
   const env = { PATH: process.env.PATH, HOME: at, XDG_CACHE_HOME: join(at, '.cache'), XDG_CONFIG_HOME: join(at, '.config') };
-  const program = spawn('sh', ['-c', command], { cwd: at, env });
+  return spawn('sh', ['-c', command], { cwd: at, env });
+}
+
+function connect(session, name, command) {
+  const program = begin(folder, name, command);
   programs.set(session, program);
-  program.stdout.on('data', data => say({ session, event: 'data', data: { data: data.toString('base64') } }));
+  let isMute = false;
+  program.stdout.on('data', data => {
+    // From the first word of a run on, nothing comes back over this connection.
+    if (existsSync(file('mute')) && data.includes('{"reply":')) isMute = true;
+    if (!isMute) say({ session, event: 'data', data: { data: data.toString('base64') } });
+  });
   program.stderr.on('data', data => say({ session, event: 'said', data: { text: String(data) } }));
   program.stdin.on('error', () => {});
   program.on('close', code => say({ session, event: 'ended', data: { code } }));
@@ -38,7 +48,10 @@ function connect(session, name, command) {
 }
 
 const connection = {
-  start: ({ command }, session) => connect(session, machines.get(session), command),
+  start({ command }, session) {
+    if (existsSync(file('cut-off'))) throw new Error(`nothing answers to ${options.token}`);
+    return connect(session, machines.get(session), command);
+  },
   write({ data }, session) {
     programs.get(session).stdin.write(Buffer.from(data, 'base64'));
     return null;
@@ -46,8 +59,8 @@ const connection = {
 };
 
 const actions = {
-  offer: () => ({ processors: 2, memory: 4, start: options.start ?? 0, minute: options.minute ?? 0 }),
-  async start({ owner, name, minutes, wants: { region, ...others } }) {
+  offer: () => ({ processors: 2, memory: 4, start: options.start ?? 0, minute: options.minute ?? 0, least: options.least ?? 60 }),
+  async start({ owner, name, seconds, wants: { region, ...others } }) {
     if (existsSync(file('broken'))) throw new Error('there are no machines today');
     const [unknown] = Object.keys(others);
     if (unknown) throw new Never(`nobody can choose the ${unknown} here`);
@@ -59,7 +72,7 @@ const actions = {
     mkdirSync(file('on', owner), { recursive: true });
     if (!existsSync(file('on', owner, name))) {
       writeFileSync(file('on', owner, name), '');
-      appendFileSync(file('machines.log'), `start ${name} ${minutes}\n`);
+      appendFileSync(file('machines.log'), `start ${name} ${seconds / 60}\n`);
       if (options.slow) return { is_on: false };
     }
     return { is_on: true };
@@ -67,12 +80,21 @@ const actions = {
   stop({ owner, name }) {
     if (!existsSync(file('on', owner, name))) return {};
     // Whatever runs there, runs from there.
-    if (existsSync(file(`${name}.home`))) spawnSync('pkill', ['-9', '-f', home(name)]);
+    if (existsSync(file(`${name}.home`))) spawnSync('pkill', ['-9', '-f', home(folder, name)]);
     appendFileSync(file('machines.log'), `stop ${name}\n`);
     rmSync(file('on', owner, name), { force: true });
     return options.cost === undefined ? {} : { cost: options.cost };
   },
-  list: ({ owner }) => (existsSync(file('on', owner)) ? readdirSync(file('on', owner)) : []),
+  /** Only where door.mjs is. */
+  reach({ name }) {
+    if (!existsSync(file('door.json'))) throw Object.assign(new Error('nobody gets there alone'), { code: 'unsupported' });
+    const { url, token } = JSON.parse(readFileSync(file('door.json'), 'utf8'));
+    return { url: `${url}/${name}`, headers: { 'x-aws-proxy-auth': token } };
+  },
+  list({ owner }) {
+    appendFileSync(file('looks.log'), 'look\n');
+    return existsSync(file('on', owner)) ? readdirSync(file('on', owner)) : [];
+  },
 };
 
 const methods = {
@@ -82,6 +104,8 @@ const methods = {
       [folder, options] = [given.place ?? directory, given];
       return 1;
     }
+    const { machine, ...others } = given;
+    if (JSON.stringify(others) !== JSON.stringify(options)) throw new Never('the way to a machine has to get the options of server.yml');
     if (!isOn(given.machine)) throw new Never('there is no such machine');
     machines.set(++last, given.machine);
     return last;
@@ -98,8 +122,8 @@ async function answer(line) {
   try {
     say({ id, result: await methods[method](params, action, session) });
   } catch (error) {
-    say({ id, error: { code: error instanceof Never ? 'invalid' : 'internal', message: error.message } });
+    say({ id, error: { code: error.code === 'unsupported' ? error.code : error instanceof Never ? 'invalid' : 'internal', message: error.message } });
   }
 }
 
-for await (const line of createInterface({ input: process.stdin })) answer(line);
+if (process.argv[1] === import.meta.filename) for await (const line of createInterface({ input: process.stdin })) answer(line);

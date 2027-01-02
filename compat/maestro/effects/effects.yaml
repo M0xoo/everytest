@@ -1,0 +1,395 @@
+# What the commands that change something have to change. `reads` is the state that shows it, read from outside both tools.
+# `proves` names what is taken out of the flow once, after which that state has to be another one. `first` comes before the flow.
+# `after` is how many seconds later the state is read, for what the system only tells apps now and then.
+- {name: start, platforms: [android, ios, web], reads: [starts], proves: [launchApp], commands: [launchApp]}
+- name: arguments
+  platforms: [android, ios]
+  reads: [arguments]
+  proves: [launchApp.arguments]
+  commands:
+    - launchApp: {arguments: {name: Ada, times: 3, half: 0.5, isNew: true}}
+- name: stays-open
+  platforms: [android, ios]
+  reads: [starts]
+  proves: [launchApp.stopApp]
+  commands: [launchApp, launchApp: {stopApp: false}]
+- name: starts-clean
+  platforms: [android, ios, web]
+  reads: [starts]
+  proves: [launchApp.clearState]
+  commands: [launchApp, launchApp: {clearState: true}]
+- {name: cleared, platforms: [android, ios, web], reads: [starts], proves: [clearState], commands: [launchApp, clearState, launchApp]}
+- {name: forgets-secrets, platforms: [ios], reads: [starts in keychain], proves: [clearKeychain], commands: [launchApp, stopApp, clearKeychain, launchApp]}
+# Maestro 2.14.0 leaves the keychain as it was in 4 of 10 runs.
+- name: starts-without-secrets
+  platforms: [ios]
+  reads: [starts in keychain]
+  proves: [launchApp.clearKeychain]
+  commands: [launchApp, launchApp: {clearKeychain: true}]
+  on purpose: {EveryTest: {starts in keychain: 1}}
+- {name: stopped, platforms: [android, ios], reads: [is running], proves: [stopApp], commands: [launchApp, assertVisible: Tap me, stopApp]}
+- {name: killed, platforms: [android, ios], reads: [is running], proves: [killApp], commands: [launchApp, pressKey: Home, killApp]}
+- name: denied-at-start
+  platforms: [android]
+  reads: [permissions]
+  proves: [launchApp.permissions]
+  commands: [launchApp: {permissions: {all: deny, camera: allow}}]
+# What the system tells an app that asks. The tools write it down in different ways.
+- name: denied-at-start
+  platforms: [ios]
+  reads: [answers]
+  proves: [launchApp.permissions]
+  commands: [launchApp: {permissions: {all: deny, camera: allow}}]
+- name: allowed-at-start
+  platforms: [android]
+  reads: [permissions]
+  proves: [launchApp]
+  commands: [launchApp]
+- name: allowed-at-start
+  platforms: [ios]
+  reads: [answers, may be found]
+  proves: [launchApp.permissions]
+  commands: [launchApp: {permissions: {camera: deny, photos: allow}}]
+# Maestro knows no `deny` for the location of an iPhone.
+- name: allowed
+  platforms: [ios]
+  reads: [permissions]
+  proves: [setPermissions]
+  commands: [setPermissions: {permissions: {camera: allow, location: never}}]
+- name: allowed
+  platforms: [android]
+  reads: [permissions]
+  proves: [setPermissions]
+  commands: [setPermissions: {permissions: {camera: allow, location: deny}}]
+# From a flow of another app, which is what they mean without the name.
+- name: launched-by-name
+  app: com.android.settings
+  platforms: [android]
+  reads: [starts]
+  proves: [launchApp.appId]
+  commands: [launchApp: {appId: dev.everytest.effects}]
+- name: stopped-by-name
+  app: com.android.settings
+  platforms: [android]
+  reads: [is running]
+  proves: [stopApp.appId]
+  commands: [launchApp: {appId: dev.everytest.effects}, assertVisible: Tap me, stopApp: {appId: dev.everytest.effects}]
+- name: killed-by-name
+  app: com.android.settings
+  platforms: [android]
+  reads: [is running]
+  proves: [killApp.appId]
+  commands: [launchApp: {appId: dev.everytest.effects}, pressKey: Home, killApp: {appId: dev.everytest.effects}]
+- name: cleared-by-name
+  app: com.android.settings
+  platforms: [android]
+  reads: [starts]
+  proves: [clearState.appId]
+  commands:
+    - launchApp: {appId: dev.everytest.effects}
+    - clearState: {appId: dev.everytest.effects}
+    - launchApp: {appId: dev.everytest.effects}
+- name: allowed-by-name
+  app: com.android.settings
+  platforms: [android]
+  reads: [permissions]
+  proves: [setPermissions.appId]
+  commands: [setPermissions: {appId: dev.everytest.effects, permissions: {camera: allow, location: deny}}]
+- name: launched-by-name
+  app: com.apple.Preferences
+  platforms: [ios]
+  reads: [starts]
+  proves: [launchApp.appId]
+  commands: [launchApp: {appId: dev.everytest.effects}]
+- name: stopped-by-name
+  app: com.apple.Preferences
+  platforms: [ios]
+  reads: [is running]
+  proves: [stopApp.appId]
+  commands: [launchApp: {appId: dev.everytest.effects}, assertVisible: Tap me, stopApp: {appId: dev.everytest.effects}]
+- name: killed-by-name
+  app: com.apple.Preferences
+  platforms: [ios]
+  reads: [is running]
+  proves: [killApp.appId]
+  commands: [launchApp: {appId: dev.everytest.effects}, pressKey: Home, killApp: {appId: dev.everytest.effects}]
+- name: cleared-by-name
+  app: com.apple.Preferences
+  platforms: [ios]
+  reads: [starts]
+  proves: [clearState.appId]
+  commands:
+    - launchApp: {appId: dev.everytest.effects}
+    # Without the name it is for Settings, which nobody can clear.
+    - clearState: {appId: dev.everytest.effects, optional: true}
+    - launchApp: {appId: dev.everytest.effects}
+- name: allowed-by-name
+  app: com.apple.Preferences
+  platforms: [ios]
+  reads: [permissions]
+  proves: [setPermissions.appId]
+  commands: [setPermissions: {appId: dev.everytest.effects, permissions: {camera: allow, location: never}}]
+# `url` is another word for it.
+- name: launched-by-url
+  app: com.android.settings
+  platforms: [android]
+  reads: [starts]
+  proves: [launchApp.url]
+  commands: [launchApp: {url: dev.everytest.effects}]
+- name: allowed-by-url
+  app: com.android.settings
+  platforms: [android]
+  reads: [permissions]
+  proves: [setPermissions.url]
+  commands: [setPermissions: {url: dev.everytest.effects, permissions: {camera: allow, location: deny}}]
+- name: launched-by-url
+  app: com.apple.Preferences
+  platforms: [ios]
+  reads: [starts]
+  proves: [launchApp.url]
+  commands: [launchApp: {url: dev.everytest.effects}]
+- name: allowed-by-url
+  app: com.apple.Preferences
+  platforms: [ios]
+  reads: [permissions]
+  proves: [setPermissions.url]
+  commands: [setPermissions: {url: dev.everytest.effects, permissions: {camera: allow, location: never}}]
+- {name: tap, platforms: [android, ios, web], reads: [taps], proves: [tapOn], commands: [launchApp, tapOn: Tap me]}
+- name: tap-often
+  platforms: [android, ios, web]
+  reads: [taps]
+  proves: [tapOn.repeat]
+  commands: [launchApp, tapOn: {text: Tap me, repeat: 3, delay: 400}]
+- name: tap-again
+  platforms: [android]
+  reads: [taps]
+  proves: [tapOn.retryTapIfNoChange]
+  commands: [launchApp, tapOn: {text: Tap me, retryTapIfNoChange: true}]
+# Maestro never taps again on an iPhone.
+- name: tap-again
+  platforms: [ios]
+  reads: [taps]
+  proves: [tapOn]
+  commands: [launchApp, tapOn: {text: Tap me, retryTapIfNoChange: true}]
+- name: tap-at-leisure
+  platforms: [android, ios]
+  reads: [apart]
+  proves: [tapOn.delay]
+  like: "[12][0-9]{3}"
+  commands: [launchApp, tapOn: {text: Double me, repeat: 2, delay: 1500}]
+# The other end of the pair is empty on a phone with Android.
+- name: tap-a-point
+  platforms: [android]
+  reads: [side]
+  proves: [tapOn.point]
+  commands: [launchApp, tapOn: {id: ".*pair", point: "10%,50%"}]
+- name: tap-a-point
+  platforms: [ios, web]
+  reads: [side]
+  proves: [tapOn.point]
+  commands: [launchApp, tapOn: {id: ".*pair", point: "90%,50%"}]
+# `apart` is from one touch to the next, and `between` from the end of the one to the next, in milliseconds.
+- name: tap-twice
+  platforms: [android]
+  reads: [touches, doubles, apart, between]
+  proves: [doubleTapOn]
+  commands: [launchApp, assertVisible: Double me, doubleTapOn: Double me]
+  on purpose: {Maestro: {touches: 2, doubles: 0}, EveryTest: {touches: 2, doubles: 1}}
+- {name: tap-twice, platforms: [ios], reads: [touches, doubles], proves: [doubleTapOn], commands: [launchApp, doubleTapOn: Double me]}
+- name: tap-twice
+  platforms: [web]
+  reads: [clicks, doubles]
+  proves: [doubleTapOn]
+  commands: [launchApp, doubleTapOn: Double me]
+- {name: hold, platforms: [android, ios, web], reads: [holds], proves: [longPressOn], commands: [launchApp, longPressOn: Hold me]}
+- name: type
+  platforms: [android, ios, web]
+  reads: [text]
+  proves: [inputText]
+  commands: [launchApp, tapOn: Write here, inputText: "Ada & Grace, 1+1=2?"]
+- name: erase-some
+  platforms: [android, ios, web]
+  reads: [text]
+  proves: [eraseText, eraseText.charactersToErase]
+  commands: [launchApp, tapOn: Write here, inputText: camera, eraseText: {charactersToErase: 3}]
+- name: erase-all
+  platforms: [android, ios, web]
+  reads: [text]
+  proves: [eraseText]
+  commands: [launchApp, tapOn: Write here, inputText: camera, eraseText, inputText: x]
+- name: paste
+  platforms: [android, ios, web]
+  reads: [text]
+  proves: [setClipboard, pasteText]
+  commands: [launchApp, tapOn: Write here, setClipboard: Grace, pasteText]
+- name: copy
+  platforms: [android, ios, web]
+  reads: [text]
+  proves: [copyTextFrom]
+  commands: [launchApp, copyTextFrom: Tap me, tapOn: Write here, pasteText]
+- name: key
+  platforms: [android, ios, web]
+  reads: [text]
+  proves: [pressKey]
+  commands: [launchApp, tapOn: Write here, inputText: camera, pressKey: Backspace]
+- {name: home, platforms: [android], reads: [in front], proves: [pressKey], commands: [launchApp, pressKey: Home]}
+- {name: home, platforms: [ios], reads: [leaves], proves: [pressKey], commands: [launchApp, pressKey: Home]}
+- {name: enter, platforms: [ios], reads: [returns], proves: [pressKey], commands: [launchApp, tapOn: Write here, pressKey: Enter]}
+- {name: back, platforms: [android], reads: [backs], proves: [back], commands: [launchApp, back]}
+- name: hides-keyboard
+  platforms: [android]
+  reads: [keyboard]
+  proves: [hideKeyboard]
+  commands: [launchApp, tapOn: Write here, hideKeyboard]
+# Only a page that puts it away when it is dragged.
+- name: hides-keyboard
+  platforms: [ios]
+  reads: [keyboard]
+  proves: [hideKeyboard]
+  commands: [launchApp: {arguments: {dismisses: "yes"}}, tapOn: Write here, hideKeyboard]
+- {name: random-email, platforms: [android, ios, web], reads: [text], proves: [inputRandomEmail], like: ".+@.+[.].+", commands: [launchApp, tapOn: Write here, inputRandomEmail]}
+- {name: random-name, platforms: [android, ios, web], reads: [text], proves: [inputRandomPersonName], like: "[^ ]+( [^ ]+)+", commands: [launchApp, tapOn: Write here, inputRandomPersonName]}
+- {name: random-city, platforms: [android, ios, web], reads: [text], proves: [inputRandomCityName], like: "[A-Z].+", commands: [launchApp, tapOn: Write here, inputRandomCityName]}
+- {name: random-country, platforms: [android, ios, web], reads: [text], proves: [inputRandomCountryName], like: "[A-Z].+", commands: [launchApp, tapOn: Write here, inputRandomCountryName]}
+- {name: random-color, platforms: [android, ios, web], reads: [text], proves: [inputRandomColorName], like: "[a-z ]+", commands: [launchApp, tapOn: Write here, inputRandomColorName]}
+- name: random-text
+  platforms: [android, ios, web]
+  reads: [text]
+  proves: [inputRandomText, inputRandomText.length]
+  like: "[a-zA-Z]{5}"
+  commands: [launchApp, tapOn: Write here, inputRandomText: {length: 5}]
+- name: random-number
+  platforms: [android, ios, web]
+  reads: [text]
+  proves: [inputRandomNumber, inputRandomNumber.length]
+  like: "[0-9]{5}"
+  commands: [launchApp, tapOn: Write here, inputRandomNumber: {length: 5}]
+- {name: scroll, platforms: [android, ios, web], reads: [scrolled], proves: [scroll], commands: [launchApp, assertVisible: Tap me, scroll]}
+- {name: swipe-direction, platforms: [android, ios, web], reads: [scrolled], proves: [swipe], commands: [launchApp, assertVisible: Tap me, swipe: {direction: UP}]}
+- name: swipe-points
+  platforms: [android, ios]
+  reads: [scrolled]
+  proves: [swipe, swipe.duration]
+  commands: [launchApp, assertVisible: Tap me, swipe: {start: "50%,70%", end: "50%,40%", duration: 1500}]
+- name: swipe-from
+  platforms: [android, ios]
+  reads: [scrolled]
+  proves: [swipe]
+  commands: [launchApp, swipe: {from: Row 2, direction: UP, duration: 1500}]
+- name: scroll-until
+  platforms: [android, ios, web]
+  reads: [scrolled]
+  proves: [scrollUntilVisible]
+  commands: [launchApp, scrollUntilVisible: {element: Row 40, timeout: 60000}]
+- name: scroll-to-the-middle
+  platforms: [android]
+  reads: [scrolled]
+  proves: [scrollUntilVisible.centerElement]
+  commands: [launchApp, scrollUntilVisible: {element: Row 20, centerElement: true, timeout: 60000}]
+# Row 20 comes up in the middle of an iPhone by itself.
+- name: scroll-to-the-middle
+  platforms: [ios]
+  reads: [scrolled]
+  proves: [scrollUntilVisible.centerElement]
+  commands: [launchApp, scrollUntilVisible: {element: Row 22, centerElement: true, timeout: 60000}]
+- name: scroll-fast
+  platforms: [android, ios]
+  reads: [scrolled]
+  proves: [scrollUntilVisible.speed]
+  commands: [launchApp, scrollUntilVisible: {element: Row 40, speed: 80, timeout: 60000}]
+- name: scroll-back-until
+  platforms: [android, ios, web]
+  reads: [taps]
+  proves: [scrollUntilVisible.direction]
+  commands:
+    - launchApp
+    - scrollUntilVisible: {element: Row 20, timeout: 60000}
+    - scrollUntilVisible: {element: Tap me, direction: UP, timeout: 30000}
+    - tapOn: Tap me
+# The same without waiting for the app, and in an app that is not ours.
+# Right after a start Maestro's finger moves nothing.
+- name: scroll-at-once
+  platforms: [android]
+  reads: [scrolled]
+  proves: [scroll]
+  commands: [launchApp, scroll]
+  on purpose: {Maestro: {scrolled: 0}}
+- name: swipe-at-once
+  platforms: [android]
+  reads: [scrolled]
+  proves: [swipe]
+  commands: [launchApp, swipe: {direction: UP}]
+  on purpose: {Maestro: {scrolled: 0}}
+- name: scroll-settings
+  app: com.android.settings
+  platforms: [android]
+  reads: [on the screen]
+  proves: [scroll]
+  commands: [launchApp, assertVisible: "Network & internet", scroll]
+- {name: link, platforms: [android], reads: [link], proves: [openLink], commands: [launchApp, openLink: "effects://list?of=1&more=2"]}
+# An iPhone asks whether to open it, and both leave the answer to the flow.
+- name: link
+  platforms: [ios]
+  reads: [link]
+  proves: [openLink]
+  commands: [launchApp, openLink: "effects://list?of=1&more=2", tapOn: {text: Open, optional: true}]
+- name: link-of-the-app
+  platforms: [android]
+  after: 3
+  reads: [link, in front]
+  proves: [openLink]
+  commands: [launchApp, assertVisible: Tap me, pressKey: Home, openLink: "https://effects.example/list"]
+- name: link-in-the-browser
+  platforms: [android]
+  after: 3
+  reads: [in front]
+  proves: [openLink.browser]
+  commands: [launchApp, assertVisible: Tap me, openLink: {link: "https://effects.example/list", browser: true}]
+- {name: link, platforms: [web], reads: [link], proves: [openLink], commands: [launchApp, openLink: "http://127.0.0.1:8791/effects.html?of=1&more=2"]}
+# A page only gets to say that it is dark when the browser is not closed at once.
+- {name: dark, platforms: [android], reads: [is dark], proves: [setDarkMode], commands: [launchApp, setDarkMode: enabled]}
+# Maestro's iPhone is light again once Maestro is done, and only the app knows that it was dark.
+- {name: dark, platforms: [ios], reads: [was dark], proves: [setDarkMode], commands: [launchApp, setDarkMode: enabled, assertVisible: It is dark]}
+- {name: dark, platforms: [web], reads: [is dark], proves: [setDarkMode], commands: [launchApp, setDarkMode: enabled, assertVisible: It is dark]}
+- {name: dark-toggled, platforms: [android], reads: [is dark], proves: [toggleDarkMode], commands: [launchApp, toggleDarkMode]}
+- {name: dark-toggled, platforms: [ios], reads: [was dark], proves: [toggleDarkMode], commands: [launchApp, setDarkMode: disabled, toggleDarkMode, assertVisible: It is dark]}
+- {name: dark-toggled, platforms: [web], reads: [is dark], proves: [toggleDarkMode], commands: [launchApp, toggleDarkMode, assertVisible: It is dark]}
+- {name: offline, platforms: [android], reads: [is offline], proves: [setAirplaneMode], commands: [setAirplaneMode: enabled]}
+- {name: offline-toggled, platforms: [android], reads: [is offline], proves: [toggleAirplaneMode], commands: [toggleAirplaneMode]}
+- {name: turned, platforms: [android], reads: [turned], proves: [setOrientation], commands: [launchApp, setOrientation: LANDSCAPE_LEFT]}
+- {name: upside-down, platforms: [android], reads: [turned], proves: [setOrientation], commands: [launchApp, setOrientation: UPSIDE_DOWN]}
+- name: turned
+  platforms: [ios]
+  reads: [held]
+  first: [setOrientation: PORTRAIT]
+  proves: [setOrientation]
+  commands: [launchApp, setOrientation: LANDSCAPE_LEFT]
+# Until the app says so: a tool that lets go of the place at its end may do so before the app hears of it.
+- name: place
+  platforms: [android, ios]
+  reads: [place, heard from]
+  proves: [setLocation]
+  commands:
+    - launchApp
+    - setLocation: {latitude: 52.3676, longitude: 4.9041}
+    - extendedWaitUntil: {visible: Now at 52.3676 and 4.9041, timeout: 20000}
+- name: journey
+  platforms: [android, ios]
+  reads: [place, heard from, on the way, took long]
+  proves: [travel, travel.speed]
+  commands:
+    - launchApp
+    - travel: {points: ["52.3676,4.9041", "52.3696,4.9061"], speed: 100}
+    - extendedWaitUntil: {visible: Now at 52.3696 and 4.9061, timeout: 60000}
+- {name: media, platforms: [android, ios], reads: [added], proves: [addMedia], commands: [addMedia: [teal.png], addMedia: [teal.png, gold.png]]}
+- {name: picture, platforms: [android, ios, web], reads: [picture], proves: [takeScreenshot], commands: [launchApp, takeScreenshot: shot]}
+- name: picture-of-part
+  platforms: [android, ios, web]
+  reads: [picture]
+  proves: [takeScreenshot.cropOn]
+  commands: [launchApp, takeScreenshot: {path: shot, cropOn: Tap me}]
+- name: film
+  platforms: [android, ios, web]
+  reads: [is filmed]
+  proves: [startRecording]
+  commands: [launchApp, startRecording: film, tapOn: Tap me, stopRecording]

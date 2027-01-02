@@ -49,6 +49,22 @@ An Electron app is only started with `shown: true`, because it shows its windows
 
 Better for an Electron app are [Playwright's own tests of it](/docs/playwright/#electron-apps): they reach the page and the main process, and on a Mac the windows stay invisible.
 
+## Pictures and videos
+
+```ts
+use: { screenshot: 'only-on-failure', video: 'retain-on-failure' }
+```
+
+Both work as they do [for the web](/docs/web/#videos-pictures-and-traces): the files are in `test-results`, and reports name them. Videos are WebM, with up to ten pictures a second. On a Mac and on Windows they show the window in front, on a Mac with its sheet, and on Linux the whole display of the app. They go on when a test stops the app and starts it again.
+
+To film a part of a test, into `videos/adding.webm` next to your config:
+
+```ts
+await desktop.startRecording();
+await desktop.getByRole('button', { name: 'Add' }).click();
+await desktop.stopRecording({ path: 'videos/adding' });
+```
+
 ## On Windows
 
 Name the program, and nothing else changes:
@@ -59,13 +75,9 @@ test.use({ desktopOptions: { app: 'build/Notes.exe' } });
 
 The apps run on a desktop of their own that nobody sees, so there is no `shown`, and double clicks, dragging and context menus work without it. What an app drags for other apps to take cannot be dropped, and shortcuts with the Windows key are refused. Somebody has to be signed in: a service or an SSH session has no desktop.
 
-To build only what works on Windows so far:
+An app that shows its pages with WebView2, such as one made with Tauri, gets the rights of a normal user, also where the tests have those of an administrator. Its browser would not start on that desktop otherwise. What the browser keeps, such as cookies, is not that of the app you use yourself: tests that run side by side each have their own, empty at the start of a run. Set `WEBVIEW2_USER_DATA_FOLDER` in `env` to choose the folder.
 
-```sh
-cargo build --release -p everytest -p everytest-desktop
-```
-
-It is tested on Windows Server 2025, with Windows Forms, WPF and Notepad. Other kinds of apps are not tested yet.
+It is tested on Windows Server 2025, with Windows Forms, WPF, Notepad and Tauri. Other kinds of apps are not tested yet.
 
 ## On Linux
 
@@ -98,6 +110,8 @@ It is tested on Ubuntu 24.04, on both kinds of display, with GTK 3, GTK 4, Qt 6 
 ## Allow it once on a Mac
 
 macOS asks once whether your terminal may use other apps. Allow it in Privacy & Security › Accessibility.
+
+For videos, also allow it in Privacy & Security › Screen Recording. EveryTest does not open that question by itself: without the permission, the video fails and says so.
 
 There is a whole project in [examples/desktop](https://github.com/M0xoo/everytest/tree/main/examples/desktop).
 

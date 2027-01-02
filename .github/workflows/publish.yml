@@ -1,7 +1,8 @@
 name: Publish
 # Publishes the release that release.yml drafted, once its Mac programs are signed: started by hand on the tag, with
-# `gh workflow run publish.yml --ref v0.1.0`. It stops if they are not signed by us and notarized, or if any program is not
-# the one that release.yml built. npm trusts this file in the environment `npm`. See scripts/release/README.md.
+# `gh workflow run publish.yml --ref v0.1.0`. It stops if a newest nightly run on main is not green, if they are not signed by
+# us and notarized, or if any program is not the one that release.yml built. npm trusts this file in the environment `npm`.
+# See scripts/release/README.md.
 #
 # On a branch it is a rehearsal with the files of a run of release.yml, which starts it: every step but those that others
 # would see. It has no draft, no token and no secret.
@@ -29,6 +30,10 @@ jobs:
       GH_REPO: ${{ github.repository }}
       RUN: ${{ inputs.run }}
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: scripts/release/nightly.sh
       - name: What is in the draft, and what was built
         run: |
           [ "$(gh release view "$GITHUB_REF_NAME" --json isDraft --jq .isDraft)" = true ] || { echo "::error::$GITHUB_REF_NAME is not a draft"; exit 1; }
@@ -71,6 +76,7 @@ jobs:
           export EVERYTEST_DIST=$PWD/files/draft
           scripts/release/checksums.sh
           node scripts/release/formula.mjs
+      - run: scripts/release/nightly.sh || echo '::warning::a release would stop here'
       - name: This machine can tell whether a program is notarized
         run: |
           spctl --status || true
@@ -132,6 +138,7 @@ jobs:
           name: release
           path: |
             target/dist/*.tar.gz
+            target/dist/SHA256SUMS
             target/dist/npm
           if-no-files-found: error
 
@@ -223,3 +230,29 @@ jobs:
       - run: |
           gh workflow run site.yml --repo "$GITHUB_REPOSITORY" --ref main ||
             { echo "::error::the release is out, but the site did not start; start it by hand: gh workflow run site.yml --repo $GITHUB_REPOSITORY --ref main"; exit 1; }
+
+  # The server as a container, out of the archives of the release, for both processors. It is only built: selfhost.yml
+  # publishes the preview of it.
+  container:
+    needs: [signed, publish]
+    if: ${{ !cancelled() && (needs.publish.result == 'success' || (needs.signed.result == 'success' && github.ref_type != 'tag')) }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release
+          path: target/dist
+      - run: container/pack.sh
+      - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: container
+          platforms: linux/amd64,linux/arm64
+          push: false

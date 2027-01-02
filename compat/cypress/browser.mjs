@@ -49,9 +49,10 @@ const OUTER = `(?<![\\w$.])(?:${WHOLE}${member('(?:top|parent)')}|top\\b)`;
 const OWN_WINDOW = `(?<![\\w$.])(?:${WHOLE}${member('(?:self|window)')}|(?:self|window)\\b(?!\\s*[.[(]))`;
 const LEAVES = new RegExp(`${OUTER}(?=${member('location')}|\\s*[!=]==?\\s*${OWN_WINDOW})|(?=[wgt])(?<=${OWN_WINDOW}\\s*[!=]==?\\s*)${OUTER}`, 'g');
 /** A page or script that takes itself for the outermost one also where it looks for frames around it. Its bytes stay as they are otherwise. */
+export const settledText = (text) => text.replace(LEAVES, (outer) => (outer.includes('parent') ? '__everytest_parent' : '__everytest_top'));
 const settled = (bytes) => {
   const text = bytes.toString('latin1');
-  const changed = text.replace(LEAVES, (outer) => (outer.includes('parent') ? '__everytest_parent' : '__everytest_top'));
+  const changed = settledText(text);
   return changed === text ? null : Buffer.from(changed, 'latin1');
 };
 const isText = (type = '') => !type || /text|json|xml|javascript|urlencoded|svg|graphql/.test(type);
@@ -106,7 +107,7 @@ export class Tab {
     const settings = { viewport: { width: config.viewportWidth, height: config.viewportHeight } };
     // Without it a page may read frames and answers of other origins.
     const args = [...ONE_PROCESS, ...(config.chromeWebSecurity === false ? ['--disable-web-security'] : [])];
-    tab.#session = await connection.request(PLUGIN, 'open', { params: { isolate: true, settings, launch: { args, headed: config.headed, ...(config.showsScrollbars && { ignored: ['--hide-scrollbars'] }) } } });
+    tab.#session = await connection.request(PLUGIN, 'open', { params: { isolate: true, settings, launch: { args, headed: config.headed, ignored: ['--hide-scrollbars'] } } });
     connection.listen(PLUGIN, tab.#session, (event, data) => {
       if (event === 'cdp') tab.#event(data.data ?? data);
     });
@@ -332,8 +333,8 @@ export class Tab {
 
   #pass(requestId, request, changes = {}, more = {}) {
     if (this.#files && request && new URL(request.url).origin === this.#files.origin) {
-      const { status, body, type } = fileFor(this.#files.folder, request.url);
-      return this.send('Fetch.fulfillRequest', { requestId, responseCode: status, responseHeaders: listed({ 'content-type': type }), body: body.toString('base64') });
+      const { status, body, type, location } = fileFor(this.#files.folder, request.url);
+      return this.send('Fetch.fulfillRequest', { requestId, responseCode: status, responseHeaders: listed({ 'content-type': type, ...(location && { location }) }), body: body.toString('base64') });
     }
     const { method, text } = this.#changes.get(requestId) ?? {};
     this.#changes.delete(requestId);
@@ -458,7 +459,12 @@ export class Tab {
       this.#call('look', { target: [{ kind: 'css', value: 'iframe[name="everytest-page"]' }, { kind: 'frame' }, { kind: 'css', value: selector }], timeout: 1000 });
     // jQuery knows selectors that the browser does not.
     const view = (missing && (await look(missing).catch(() => null))) || (await look('html').catch(({ message }) => void console.error(`EveryTest could not look at the page: ${message}`)));
-    return view?.url === 'about:blank' ? null : view;
+    return view?.url === 'about:blank' && !view.outline.length ? null : view;
+  }
+
+  /** What the page looks like now, for those who watch. */
+  glance() {
+    return this.#call('glance', { timeout: 1000 });
   }
 
   async picture(clip) {

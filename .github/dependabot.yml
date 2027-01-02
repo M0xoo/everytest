@@ -5,7 +5,7 @@ updates:
     schedule: { interval: monthly }
     groups: { cargo: { patterns: ["*"] } }
   - package-ecosystem: npm
-    directories: [/site, /compat/playwright/conformance]
+    directories: [/site, /examples/order, /compat/playwright/conformance]
     schedule: { interval: monthly }
     groups: { npm: { patterns: ["*"] } }
   - package-ecosystem: github-actions

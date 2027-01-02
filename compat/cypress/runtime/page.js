@@ -94,6 +94,7 @@ const page = {
     this.hasVisited = false;
     this.elsewhere = null;
     this.address = null;
+    journal.left();
     bridges.remove();
     const frame = document.createElement('iframe');
     frame.name = 'everytest-page';
@@ -110,7 +111,9 @@ const page = {
   begin(win) {
     if (win.location.href === 'about:blank') return;
     win.Cypress = Cypress;
+    if (component) share(win);
     this.come();
+    journal.loaded(win);
     // Before the page listens, as its window has the focus all along.
     if (!isBridge) win.focus();
     watchErrors(win);
@@ -151,6 +154,7 @@ const page = {
   moved(win) {
     if (this.address === win.location.href) return;
     this.address = win.location.href;
+    if (!this.coming) journal.loaded(win);
     tell('url:changed', this.address);
   },
 
@@ -214,6 +218,8 @@ const page = {
 const watchErrors = (win) => {
   const judge = (thrown, promise) => {
     if (!state.runnable) return;
+    // The test file of a component loads in this page too.
+    if (component && !state.interrupt) return void loadErrors.push(thrown);
     const error = fromApplication(thrown, Boolean(promise));
     const isForgiven = () => {
       const { runnable } = state;
@@ -264,6 +270,7 @@ const loadErrors = [];
 
 /** What a test finds, before its first hook. */
 const isolate = async (test) => {
+  if (journal.beginTry()) return;
   chosenSize = null;
   sizePage();
   state.aliases = new Map();
@@ -276,7 +283,7 @@ const isolate = async (test) => {
   mouse.over = null;
   const isShared = settingsOf(test).testIsolation ?? config.values.testIsolation;
   if (isShared === false && page.frame) return void (await call('begin', { keeps: true }));
-  page.renew();
+  if (!component) page.renew();
   localStorage.clear();
   sessionStorage.clear();
   await elsewhereStored({ clear: true });
@@ -284,9 +291,11 @@ const isolate = async (test) => {
 };
 
 const endOfTest = async (test, errors) => {
-  if (!errors.length) return;
-  const missing = String(errors[0].message).includes(`Expected to find element: \`${state.missing}\``) ? state.missing : null;
-  await call('failed', { titles: test.titlePath(), attempt: test.attempt, view: { missing }, hasPicture: setting('screenshotOnRunFailure') !== false }).catch(() => {});
+  if (errors.length) await showPage(test, errors, setting('screenshotOnRunFailure') !== false);
+};
+const showPage = async (test, [error], hasPicture) => {
+  const missing = error && String(error.message).includes(`Expected to find element: \`${state.missing}\``) ? state.missing : null;
+  await call('failed', { titles: test.titlePath(), attempt: test.attempt, view: { missing }, hasPicture }).catch(() => {});
 };
 
 // --- commands about the page ---
@@ -295,12 +304,10 @@ const endOfTest = async (test, errors) => {
 const baseOf = () => (isBridge ? location.origin : config.values.baseUrl);
 const address = (url) => {
   const baseUrl = baseOf();
-  try {
-    return new URL(url, baseUrl ? `${baseUrl.replace(/\/$/, '')}${/^[/?#]/.test(url) ? '' : '/'}` : page.address && page.address !== 'about:blank' ? page.address : undefined);
-  } catch {
-    return stop(`\`cy.visit()\` failed because \`${url}\` is no address, and there is no \`baseUrl\` in the config.`);
-  }
+  // Without a `baseUrl` it is a file of the project.
+  return new URL(url, baseUrl ? `${baseUrl.replace(/\/$/, '')}${/^[/?#]/.test(url) ? '' : '/'}` : config.files.origin);
 };
+const isFile = (url) => new URL(url).origin === config.files?.origin;
 /** `/a` with `http://host/sub` is `http://host/sub/a`, as Cypress joins them. */
 const joined = (url) => {
   const baseUrl = baseOf();
@@ -379,7 +386,7 @@ parent('visit', async function (url, options = {}) {
       else page.frame.src = target.href;
       await page.stable();
       if (isLed) return new Promise(() => {});
-      await checkLoaded(target.href, failOnStatusCode);
+      await checkLoaded(target.href, url, failOnStatusCode);
       if (!isAppHere()) {
         page.hasVisited = true;
         this.keeps = null;
@@ -402,7 +409,7 @@ const differing = (target) => {
 };
 
 /** Whether the page that came is one, and the one that was asked for. */
-const checkLoaded = async (url, failOnStatusCode) => {
+const checkLoaded = async (url, given, failOnStatusCode) => {
   let win;
   try {
     win = page.frame.contentWindow;
@@ -417,12 +424,17 @@ const checkLoaded = async (url, failOnStatusCode) => {
     stop(LOAD_FAILED(url, `We attempted to make an http request to this URL but the request failed without a response.\n\nWe received this error at the network level:\n\n  > ${why}\n\nCommon situations why this would fail:\n  - you don't have internet access\n  - you forgot to run / boot your web server\n  - your web server isn't accessible\n  - you have weird network configuration settings on your computer`));
   }
   const [{ responseStatus: status = 200 } = {}] = win.performance.getEntriesByType('navigation');
+  // A file is called what the test called it.
+  const asked = isFile(url) ? given : url;
+  if (isFile(url) && failOnStatusCode && status === 404) {
+    stop(LOAD_FAILED(asked, `We failed looking for this file at the path:\n\n${config.files.shown}${decodeURIComponent(new URL(url).pathname)}\n\nThe internal Cypress web server responded with:\n\n  > 404: Not Found`));
+  }
   if (failOnStatusCode && status >= 400) {
     stop(LOAD_FAILED(url, `The response we received from your web server was:\n\n  > ${status}: ${STATUS_TEXTS[status] ?? ''}\n\nThis was considered a failure because the status code was not \`2xx\`.\n\nIf you do not want status codes to cause failures pass the option: \`failOnStatusCode: false\``));
   }
   const { contentType } = win.document;
   if (!/html|xml/.test(contentType)) {
-    stop(LOAD_FAILED(url, `The \`content-type\` of the response we received from your web server was:\n\n  > \`${contentType}\`\n\nThis was considered a failure because responses must have \`content-type: 'text/html'\`\n\nHowever, you can likely use \`cy.request()\` instead of \`cy.visit()\`.\n\n\`cy.request()\` will automatically get and set cookies and enable you to parse responses.`));
+    stop(LOAD_FAILED(asked, `The \`content-type\` of the response we received from ${isFile(url) ? 'this local file' : 'your web server'} was:\n\n  > \`${contentType}\`\n\nThis was considered a failure because responses must have \`content-type: 'text/html'\`\n\nHowever, you can likely use \`cy.request()\` instead of \`cy.visit()\`.\n\n\`cy.request()\` will automatically get and set cookies and enable you to parse responses.`));
   }
 };
 

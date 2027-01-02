@@ -1,4 +1,5 @@
 // What happens to a run when the connection does not last, or is not made at all.
+import { createHash } from 'node:crypto';
 import { counted, counting, expect, pairs, test, upTo } from './office';
 
 const AFAR = ['check', '--on', 'office'];
@@ -77,6 +78,30 @@ test('stops over there when it is interrupted here', async ({ terminal, office }
   expect(exitCode).toBe(1);
   expect(stderr).toContain('this run was stopped before it was over');
 });
+
+for (const kind of ['command', 'plugin']) {
+  test(`leaves no program of its ${kind} behind`, async ({ office, host }) => {
+    // Found by a number that no other test has.
+    const seconds = 100_000 + (process.pid % 100_000) * 10 + (kind === 'plugin' ? 1 : 0);
+    office.write({ 'tools/way': `#!/bin/sh\nsleep ${seconds} 2>/dev/null &\nexec ssh -T -o BatchMode=yes ${host} "$1"\n` });
+    await office.here('chmod +x tools/way');
+    let connection = `command: "${office.project}/tools/way"`;
+    if (kind === 'plugin') {
+      await office.run(['plugin', 'new', 'connection', 'tools/tunnel.mjs']);
+      const way = JSON.stringify(`${office.project}/tools/way`);
+      office.write({ 'tools/tunnel.mjs': office.read('tools/tunnel.mjs').replace(`spawn('/bin/sh', ['-c', command])`, `spawn(${way}, [command])`) });
+      connection = 'plugin: ./tools/tunnel.mjs';
+    }
+    office.write({ 'machines.yml': `office:\n  connection: { ${connection} }\n` });
+    const name = kind === 'plugin' ? './tools/tunnel.mjs' : `${office.project}/tools/way`;
+    const content = kind === 'plugin' ? office.read('tools/tunnel.mjs') : name;
+    const sha256 = createHash('sha256').update(content).digest('hex');
+    office.write({ 'everytest.lock': JSON.stringify({ programs: { [name]: { sha256 } } }) });
+    const { stdout } = await office.run(AFAR, { CI: '1' });
+    expect(stdout).toContain('1 passed');
+    expect(await office.here(`pgrep -f "[s]leep ${seconds}" || true`)).toBe('');
+  });
+}
 
 test('has nothing to attach to in a new folder', async ({ office }) => {
   expect((await office.run(['attach'])).stderr).toContain('no run on another machine was started in this folder');

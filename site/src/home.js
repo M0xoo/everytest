@@ -11,7 +11,7 @@ const tests = {
   terminal: [`await <span class="fx">terminal</span>.run(${S("'tinmug cart'")});`, `await <span class="fx">terminal</span>.press(${S("'Enter'")});`, see('terminal')],
   android: [`await <span class="fx">android</span>.launch();`, `await <span class="fx">android</span>.${role}.tap();`, see('android')],
   ios: [`await <span class="fx">ios</span>.launch();`, `await <span class="fx">ios</span>.${role}.tap();`, see('ios')],
-  redis: [`await <span class="fx">redis</span>.seed({ ${S("'cart:42'")}: ${S("'2 mugs'")} });`, `await placeOrder(${S("'cart:42'")});`, `await expect(<span class="fx">redis</span>).toHaveKey(${S("'order:1042'")});`],
+  redis: [`await <span class="fx">redis</span>.set(${S("'cart:42'")}, ${S("'2 mugs'")});`, `await placeOrder(${S("'cart:42'")});`, `await expect(<span class="fx">redis</span>.key(${S("'order:1042'")})).toExist();`],
 };
 const steps = {}; let current = 'page', scene;
 function code() {

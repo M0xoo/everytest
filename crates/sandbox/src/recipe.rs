@@ -8,6 +8,7 @@ use std::{
 
 use everytest_engine::{Error, Ground, Result, Server, Step};
 use everytest_maestro::yaml::{self, Kind, Node};
+use serde_json::{Map, Value};
 
 pub const FILE: &str = "everytest.yml";
 
@@ -16,6 +17,8 @@ pub const FILE: &str = "everytest.yml";
 pub struct Recipe {
     /// Where the file is; commands run there.
     pub folder: PathBuf,
+    /// What starts a machine for each run. Without it, a run gets a folder of its own.
+    pub machine: Option<Machine>,
     pub setup: Vec<Setup>,
     pub services: Vec<Service>,
     pub app: Option<App>,
@@ -23,6 +26,13 @@ pub struct Recipe {
     /// The names of variables that tests and the app get from whoever starts the run.
     pub secrets: Vec<String>,
     pub needs: Vec<Need>,
+}
+
+/// A plugin for sandboxes, and what it is told.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Machine {
+    pub plugin: String,
+    pub options: Map<String, Value>,
 }
 
 #[derive(Debug, PartialEq)]
@@ -44,9 +54,8 @@ pub enum Service {
     /// One that a plugin starts, such as `postgres: 17`.
     Plugin {
         name: String,
-        kind: String,
-        version: String,
-        setup: Vec<String>,
+        plugin: String,
+        options: Map<String, Value>,
     },
     Command {
         name: String,
@@ -77,6 +86,46 @@ pub enum System {
     Linux,
     Mac,
     Windows,
+}
+
+/// A service with a word of its own, and what starts it.
+struct Stocked {
+    word: &'static str,
+    plugin: &'static str,
+    /// The image, without its version.
+    image: &'static str,
+    /// A version, for examples.
+    like: &'static str,
+    /// The version for whoever names none, where it says nothing to them.
+    usual: Option<&'static str>,
+}
+
+const STOCK: &[Stocked] = &[
+    Stocked { word: "postgres", plugin: "database", image: "postgres", like: "17", usual: None },
+    Stocked { word: "mysql", plugin: "database", image: "mysql", like: "9", usual: None },
+    Stocked { word: "mariadb", plugin: "database", image: "mariadb", like: "12", usual: None },
+    Stocked { word: "redis", plugin: "redis", image: "redis", like: "8", usual: None },
+    Stocked { word: "mongodb", plugin: "mongodb", image: "mongo", like: "8", usual: None },
+    Stocked { word: "rabbitmq", plugin: "rabbitmq", image: "rabbitmq", like: "4", usual: None },
+    Stocked { word: "kafka", plugin: "kafka", image: "apache/kafka", like: "3.9.1", usual: None },
+    Stocked { word: "s3", plugin: "s3", image: "versity/versitygw", like: "v1.12.0", usual: Some("v1.12.0") },
+];
+
+impl Stocked {
+    fn find(word: &str) -> Option<&'static Self> {
+        STOCK.iter().find(|kind| kind.word == word)
+    }
+
+    /// `version` can also be a whole image, such as `pgvector/pgvector:pg17`.
+    fn service(&self, name: &str, version: &str, setup: Vec<String>) -> Service {
+        let is_image = version.contains(['/', ':']);
+        let server = if is_image { version.to_owned() } else { format!("{}:{version}", self.image) };
+        let mut options = Map::from_iter([("server".to_owned(), server.into())]);
+        if !setup.is_empty() {
+            options.insert("setup".to_owned(), setup.into());
+        }
+        Service::Plugin { name: name.to_owned(), plugin: self.plugin.to_owned(), options }
+    }
 }
 
 impl Service {
@@ -141,14 +190,22 @@ impl Recipe {
             within: app.within,
             port: None,
         };
-        let mut servers = Vec::new();
+        let (mut servers, mut services) = (Vec::new(), Vec::new());
         for service in &self.services {
             match service {
                 Service::Command { name, app } => servers.push(server(name, app)),
-                Service::Plugin { name, kind, version, .. } => {
+                Service::Plugin { name, .. } if self.machine.is_some() => {
                     return Err(Error::Setup(format!(
-                        "EveryTest cannot start the service `{name}` ({kind} {version}) of {FILE} yet, only one with `run` and `ready`"
+                        "the service `{name}` of {FILE} needs a plugin, and with `machine` only services with `run` and `ready` \
+                         start yet. Take `machine` out, or install and start it in the machine yourself"
                     )));
+                }
+                Service::Plugin { name, plugin, options } => {
+                    services.push(everytest_engine::Service {
+                        name: name.clone(),
+                        plugin: plugin.clone(),
+                        options: options.clone(),
+                    });
                 }
             }
         }
@@ -156,6 +213,7 @@ impl Recipe {
         Ok(Ground {
             folder: self.folder.clone(),
             root: None,
+            services,
             steps: self.setup.iter().map(step).collect(),
             servers,
             env: self.env.clone(),
@@ -285,6 +343,7 @@ impl Reader<'_> {
     fn sandbox(&mut self, node: &Node, recipe: &mut Recipe) {
         for (name, value) in self.fields(node, "`sandbox`", SANDBOX, EXAMPLE) {
             match name {
+                "machine" => recipe.machine = self.machine(value),
                 "setup" => {
                     let steps = if let Kind::List(steps) = &value.kind { steps.as_slice() } else { std::slice::from_ref(value) };
                     recipe.setup = steps.iter().filter_map(|step| self.setup(step)).collect();
@@ -317,11 +376,30 @@ impl Reader<'_> {
         let servers = recipe.services.iter().filter_map(Service::command).chain(&recipe.app);
         let texts = servers.map(|app| &app.run).chain(recipe.setup.iter().map(|setup| &setup.run));
         let texts: Vec<_> = texts.chain(recipe.env.iter().map(|(_, value)| value)).cloned().collect();
-        for text in texts {
-            for name in places(&text).filter(|name| !names.contains(name)) {
+        for text in &texts {
+            for name in places(text).filter(|name| !names.contains(name)) {
                 let known =
                     if names.is_empty() { "nothing is started here".to_owned() } else { format!("there is {}", listed(&names)) };
                 self.wrong(node, format!("`{text}` means the address of `{name}`, which is not started; {known}"));
+            }
+        }
+        let commands = recipe.services.iter().filter(|service| service.command().is_some()).map(Service::name);
+        for name in commands.chain(recipe.app.as_ref().map(|_| "app")) {
+            for text in PARTS[2..]
+                .iter()
+                .map(|part| format!("{{{name}.{part}}}"))
+                .filter(|part| texts.iter().any(|text| text.contains(part)))
+            {
+                self.wrong(node, format!("there is no `{text}`; of `{name}` there is `{{{name}.port}}` and `{{{name}.url}}`"));
+            }
+        }
+        for setup in recipe.setup.iter().filter(|setup| setup.when != When::Always) {
+            let served = recipe.services.iter().filter(|service| service.command().is_none()).map(Service::name);
+            for name in served.filter(|name| places(&setup.run).any(|place| place == *name)) {
+                self.wrong(
+                    node,
+                    format!("`{}` works on `{name}`, which is new and empty in every run, so it needs `when: always`", setup.run),
+                );
             }
         }
         for (name, _) in &recipe.env {
@@ -332,6 +410,25 @@ impl Reader<'_> {
                 );
             }
         }
+    }
+
+    fn machine(&mut self, node: &Node) -> Option<Machine> {
+        const EXAMPLE: &str = "machine: { plugin: vm, memory: 4096 }";
+        if node.entries().is_empty() {
+            return Some(Machine { plugin: self.text(node, "`machine`", "machine: vm")?, options: Map::new() });
+        }
+        let (mut plugin, mut options) = (None, Map::new());
+        for (key, name, value) in self.entries(node, "`machine`", EXAMPLE) {
+            match name {
+                "plugin" => plugin = Some(self.text(value, "`plugin`", "plugin: vm")?),
+                "from" => self.wrong(key, "`from` is for EveryTest itself, which keeps what `setup` made; take it out"),
+                _ => drop(options.insert(name.to_owned(), value.value(&str::to_owned))),
+            }
+        }
+        if plugin.is_none() {
+            self.wrong(node, format!("`machine` needs `plugin`, which starts it, like `{EXAMPLE}`"));
+        }
+        Some(Machine { plugin: plugin?, options })
     }
 
     fn setup(&mut self, node: &Node) -> Option<Setup> {
@@ -362,6 +459,24 @@ impl Reader<'_> {
             let example = format!("{name}: {{ run: node queue.js, ready: \"http://localhost:4000\" }}");
             return Some(Service::Command { name: name.to_owned(), app: self.app(node, &what, &example)? });
         }
+        if node.get("plugin").is_some() {
+            let example = format!("{name}: {{ plugin: ./tools/{name}.mjs }}");
+            let (mut plugin, mut options) = (None, Map::new());
+            for (_, field, value) in self.entries(node, &what, &example) {
+                match field {
+                    "plugin" => plugin = Some(self.text(value, "`plugin`", &example)?),
+                    _ => drop(options.insert(field.to_owned(), value.value(&str::to_owned))),
+                }
+            }
+            return Some(Service::Plugin { name: name.to_owned(), plugin: plugin?, options });
+        }
+        if let Some(kind) = node.text().and_then(Stocked::find) {
+            let Some(usual) = kind.usual else {
+                self.wrong(node, format!("{what} needs a version, like `{name}: {{ {}: {} }}`", kind.word, kind.like));
+                return None;
+            };
+            return Some(kind.service(name, usual, Vec::new()));
+        }
         let example = format!("{name}: {{ postgres: 17, setup: schema.sql }}");
         let (mut kinds, mut setup) = (Vec::new(), Vec::new());
         for (_, field, value) in self.entries(node, &what, &example) {
@@ -373,7 +488,19 @@ impl Reader<'_> {
             }
         }
         match <[_; 1]>::try_from(kinds) {
-            Ok([(kind, version)]) => Some(Service::Plugin { name: name.to_owned(), kind, version, setup }),
+            Ok([(kind, version)]) => {
+                let Some(stocked) = Stocked::find(&kind) else {
+                    let words: Vec<_> = STOCK.iter().map(|kind| kind.word).collect();
+                    let own = format!("a plugin of your own goes like `{name}: {{ plugin: ./tools/{name}.mjs }}`");
+                    self.wrong(node, format!("there is no service `{kind}`, but {}; {own}", listed(&words)));
+                    return None;
+                };
+                if !setup.is_empty() && stocked.plugin != "database" {
+                    self.wrong(node, format!("`setup` is for databases with SQL, and {what} is none"));
+                    return None;
+                }
+                Some(stocked.service(name, &version, setup))
+            }
             Err(kinds) => {
                 if !node.entries().is_empty() {
                     let names: Vec<_> = kinds.iter().map(|(kind, _)| kind.as_str()).collect();
@@ -458,15 +585,19 @@ impl Reader<'_> {
     }
 }
 
-const SANDBOX: &[&str] = &["setup", "services", "app", "env", "secrets"];
+const SANDBOX: &[&str] = &["machine", "setup", "services", "app", "env", "secrets"];
 const APP: &str = "app:\n  run: npm run dev\n  ready: http://localhost:3000";
 const EXAMPLE: &str = "sandbox:\n  setup: { run: npm ci, when: [package-lock.json] }\n  app: { run: npm run dev, ready: \"http://localhost:3000\" }";
 
-/// What `{name.port}` and `{name.url}` in a text name.
+/// What there is to know of a service: `{name.url}`. Of a command only the first two.
+const PARTS: &[&str] = &["port", "url", "host", "user", "password", "name"];
+
+/// What `{name.port}`, `{name.url}` and the like in a text name.
 fn places(text: &str) -> impl Iterator<Item = &str> {
     text.split('{').skip(1).filter_map(|rest| {
         let (inside, _) = rest.split_once('}')?;
-        inside.strip_suffix(".port").or_else(|| inside.strip_suffix(".url"))
+        let (name, part) = inside.rsplit_once('.')?;
+        PARTS.contains(&part).then_some(name)
     })
 }
 
@@ -547,6 +678,7 @@ mod tests {
         let folder = project("all");
         let text = r#"
 sandbox:
+  machine: { plugin: vm, memory: 4096, network: [example.com], may-leave: "5" }
   setup:
     run: npm ci
     when: [package-lock.json]
@@ -565,13 +697,16 @@ needs:
         let app = |run: &str, ready: &str| App { run: run.to_owned(), ready: ready.to_owned(), within: 60_000 };
         let expected = Recipe {
             folder: folder.clone(),
+            machine: Some(Machine {
+                plugin: "vm".to_owned(),
+                options: serde_json::from_str(r#"{ "memory": 4096, "network": ["example.com"], "may-leave": "5" }"#).unwrap(),
+            }),
             setup: vec![Setup { run: "npm ci".to_owned(), when: When::Changed(vec!["package-lock.json".to_owned()]) }],
             services: vec![
                 Service::Plugin {
                     name: "db".to_owned(),
-                    kind: "postgres".to_owned(),
-                    version: "17".to_owned(),
-                    setup: vec!["schema.sql".to_owned()],
+                    plugin: "database".to_owned(),
+                    options: serde_json::from_str(r#"{ "server": "postgres:17", "setup": ["schema.sql"] }"#).unwrap(),
                 },
                 Service::Command { name: "queue".to_owned(), app: app("node queue.js", "http://localhost:4000") },
             ],
@@ -584,6 +719,8 @@ needs:
             ],
         };
         assert_eq!(read(text, &folder).unwrap(), expected);
+        let short = read("sandbox: { machine: vm }", &folder).unwrap();
+        assert_eq!(short.machine, Some(Machine { plugin: "vm".to_owned(), options: Map::new() }));
         assert_eq!(read("", &folder).unwrap(), Recipe { folder: folder.clone(), ..Recipe::default() });
         fs::remove_dir_all(folder).unwrap();
     }
@@ -618,6 +755,8 @@ needs:
         assert!(problems("text", "sandbox:\n  setup: npm ci")[0].starts_with("2: `setup` has to be like\n\n      setup:\n"));
         assert!(problems("ready", "sandbox:\n  app: { run: x, ready: 3000 }")[0].contains("not `3000`"));
         assert_eq!(problems("twice", "sandbox:\n  env: { A: 1, A: 2 }"), ["2: `A` is there twice; keep one of them"]);
+        assert!(problems("machine", "sandbox:\n  machine: { memory: 4096 }")[0].starts_with("2: `machine` needs `plugin`"));
+        assert!(problems("from", "sandbox:\n  machine: { plugin: vm, from: a }")[0].contains("take it out"));
         assert!(problems("syntax", "sandbox:\n  app: { run: x\n")[0].contains(": "));
     }
 
@@ -633,6 +772,43 @@ needs:
         fs::remove_dir_all(&folder).unwrap();
         let found = problems("places", "sandbox:\n  app: { run: x, ready: \"http://a\" }\n  env: { A: \"{app.url} {api.url}\" }");
         assert_eq!(found, ["2: `{app.url} {api.url}` means the address of `api`, which is not started; there is `app`"]);
+    }
+
+    #[test]
+    fn knows_the_services_that_come_along_and_those_of_a_project() {
+        let folder = project("services");
+        let served = |line: &str| {
+            let Service::Plugin { plugin, options, .. } = read(&format!("sandbox:\n  services:\n    x: {line}"), &folder)
+                .map_err(|found| found[0].1.clone())?
+                .services
+                .remove(0)
+            else {
+                panic!("{line} is a command")
+            };
+            Ok::<_, String>(format!("{plugin} {}", serde_json::Value::Object(options)))
+        };
+        for (line, expected) in [
+            ("{ mysql: 8.0 }", r#"database {"server":"mysql:8.0"}"#),
+            ("{ postgres: \"pgvector/pgvector:pg17\" }", r#"database {"server":"pgvector/pgvector:pg17"}"#),
+            ("{ mongodb: 8 }", r#"mongodb {"server":"mongo:8"}"#),
+            ("{ kafka: 3.9.1 }", r#"kafka {"server":"apache/kafka:3.9.1"}"#),
+            ("s3", r#"s3 {"server":"versity/versitygw:v1.12.0"}"#),
+            ("{ plugin: ./tools/x.mjs, size: 3 }", r#"./tools/x.mjs {"size":3}"#),
+        ] {
+            assert_eq!(served(line).unwrap(), expected);
+        }
+        assert!(served("redis").unwrap_err().contains("needs a version, like `x: { redis: 8 }`"));
+        assert!(served("{ postgre: 17 }").unwrap_err().starts_with("there is no service `postgre`, but `postgres`, "));
+        assert!(served("{ redis: 8, setup: schema.sql }").unwrap_err().contains("for databases with SQL"));
+        fs::remove_dir_all(&folder).unwrap();
+        let found = problems(
+            "served",
+            "sandbox:\n  services: { db: { postgres: 17 } }\n  app: { run: x, ready: \"http://a\" }\n  \
+             setup: { run: \"migrate {db.url}\", when: schema.sql }\n  env: { A: \"{app.password} {db.password}\" }",
+        );
+        assert_eq!(found.len(), 2, "{found:?}");
+        assert!(found[0].contains("there is no `{app.password}`"));
+        assert!(found[1].contains("so it needs `when: always`"));
     }
 
     #[test]

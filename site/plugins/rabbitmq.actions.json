@@ -35,6 +35,11 @@
     "kind": "read"
   },
   {
+    "name": "management",
+    "description": "Where the management plugin of the server is, with the user and the password",
+    "kind": "read"
+  },
+  {
     "name": "view",
     "description": "The last messages that were sent",
     "kind": "read"

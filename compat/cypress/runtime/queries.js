@@ -141,42 +141,22 @@ const fits = (wanted, { matchCase = true } = {}) => {
   };
 };
 
-const PREFERRED = ['input[type="submit"]', 'button', 'a', 'label'];
-/** Those that hold no other of them. */
-const deepest = (all) => {
-  const [first] = all;
-  if (!first) return [];
-  let found = first;
-  for (const one of all) if (found !== one && found.contains(one)) found = one;
-  return [found];
-};
-
+const PREFERRED = 'input[type="submit"], button, a, label';
+/** The first place with these words, as far in as they go: inside of the roots, else one of these itself. */
 const findText = (roots, filter, isWanted, shadows) => {
-  const within = (root, selector) => {
-    const inside = select(selector, $(root), shadows).toArray();
-    return isElement(root) && $(root).is(selector) ? [root, ...inside] : inside;
-  };
+  const selector = filter || '*';
+  const isSeen = (element) => selector !== '*' || (!['script', 'style', 'head', 'title', 'noscript'].includes(nameOf(element)) && !element.closest('head'));
   for (const root of roots) {
-    if (filter) {
-      const found = within(root, filter).filter((element) => isWanted(element));
-      if (found.length) return found[0] ? [found[0]] : [];
-      continue;
-    }
-    // The first place with these words, as far in as they go.
-    const all = within(root, '*').filter((element) => !['script', 'style', 'head', 'title', 'noscript'].includes(nameOf(element)) && !element.closest('head'));
     let hit = null;
-    for (const element of all) {
+    for (const element of select(selector, $(root), shadows).toArray()) {
       if (hit && !hit.contains(element) && !(hit.getRootNode() !== element.getRootNode() && hit.shadowRoot)) break;
-      if (isWanted(element)) hit = element;
+      if (isSeen(element) && isWanted(element)) hit = element;
     }
     if (!hit) continue;
-    for (const selector of PREFERRED) {
-      const above = hit.closest(selector);
-      if (above && (above === root || !isElement(root) || root.contains(above))) return [above];
-    }
-    return [hit];
+    const above = hit.closest(PREFERRED);
+    return [above && above !== root && (!isElement(root) || root.contains(above)) && $(above).is(selector) ? above : hit];
   }
-  return [];
+  return roots.filter((root) => isElement(root) && $(root).is(selector) && isWanted(root)).slice(0, 1);
 };
 const containsSelector = (text, filter = '') => `${filter || ''}:cy-contains(${typeof text === 'object' ? text : JSON.stringify(String(text))})`;
 

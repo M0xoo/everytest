@@ -917,6 +917,25 @@ fn waits_for_frames_and_says_when_there_is_none() {
 }
 
 #[test]
+fn a_frame_that_was_just_replaced_is_there() {
+    let mut plugin = Plugin::start();
+    let session = plugin.open();
+    let inside = json!([{ "kind": "css", "value": "iframe" }, { "kind": "frame" }, { "kind": "css", "value": "b" }]);
+    let replace = "() => { const f = document.createElement('iframe'); document.querySelector('iframe').replaceWith(f); \
+                   f.contentDocument.body.innerHTML = '<b>Shop</b>'; }";
+    let is_hidden = json!({ "target": inside, "matcher": "toBeVisible", "not": true, "timeout": 300 });
+    for (action, asked) in [("look", json!({ "target": inside, "timeout": 1000 })), ("expect", is_hidden)] {
+        plugin.call(session, "goto", page("<title>Around it</title><iframe></iframe>")).unwrap();
+        plugin.evaluate(session, replace);
+        let answer = plugin.call(session, action, asked);
+        match action {
+            "look" => assert_eq!(answer.unwrap()["missing"], false),
+            _ => assert!(answer.is_err(), "the text in the frame is visible"),
+        }
+    }
+}
+
+#[test]
 fn only_a_password_in_a_frame_is_a_secret() {
     let mut plugin = Plugin::start();
     let session = plugin.open();

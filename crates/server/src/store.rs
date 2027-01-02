@@ -26,7 +26,9 @@ use tokio::{
     time::timeout,
 };
 
-use crate::{config::Chosen, secret::random};
+#[cfg(unix)]
+use crate::service;
+use crate::{config::Chosen, secret::random, setup::start};
 
 /// How many entries are asked for at once.
 const PAGE: usize = 500;
@@ -108,7 +110,7 @@ impl Opened {
         let program = locate(&name, directory).ok_or_else(|| Error::Setup(format!("there is no plugin \"{name}\"")))?;
         let (mut options, mut secrets) = (chosen.options, Vec::new());
         for value in options.values_mut() {
-            reveal(value, &mut secrets)?;
+            reveal(value, directory, &mut secrets)?;
         }
         let target = Target { directory: directory.to_owned(), options };
         let running = Running::start(&name, &program, &target, &secrets).await?;
@@ -146,7 +148,7 @@ impl Opened {
         let running = self.running().await?;
         let (session, events) = running.answer(running.plugin.open(&target)).await?;
         let joined = Joined { running, session };
-        let start = Start { command };
+        let start = Start { command, here: Vec::new() };
         let started = joined.running.plugin.ask(Method::Call, Some(session), Some(connection::START), &start);
         if let Err(error) = joined.running.answer(started).await {
             joined.end();
@@ -185,21 +187,39 @@ impl Joined {
 }
 
 /// Puts secrets where the file only names them, as `{ secret: NAME }`.
-fn reveal(value: &mut Value, secrets: &mut Vec<String>) -> Result<()> {
+fn reveal(value: &mut Value, directory: &Path, secrets: &mut Vec<String>) -> Result<()> {
     match value {
         Value::Object(fields) => {
             if let (1, Some(Value::String(name))) = (fields.len(), fields.get("secret")) {
-                let secret = env::var(name).ok().filter(|secret| !secret.is_empty());
-                let secret = secret.ok_or_else(|| Error::Setup(format!("the variable {name} is not set")))?;
+                let secret = env::var(name).ok().or_else(|| of_service(name, directory)).filter(|secret| !secret.is_empty());
+                let secret = secret.ok_or_else(|| {
+                    let place = if start(directory) == "everytest server" {
+                        "where the server starts, with Docker in .env"
+                    } else {
+                        "in /etc/everytest.env"
+                    };
+                    Error::Setup(format!("the variable {name} is not set, which server.yml names as a secret. Set it {place}"))
+                })?;
                 secrets.push(secret.clone());
                 *value = secret.into();
                 return Ok(());
             }
-            fields.values_mut().try_for_each(|value| reveal(value, secrets))
+            fields.values_mut().try_for_each(|value| reveal(value, directory, secrets))
         }
-        Value::Array(values) => values.iter_mut().try_for_each(|value| reveal(value, secrets)),
+        Value::Array(values) => values.iter_mut().try_for_each(|value| reveal(value, directory, secrets)),
         _ => Ok(()),
     }
+}
+
+/// What the service gets told, for who looks after it with a command.
+#[cfg(unix)]
+fn of_service(name: &str, directory: &Path) -> Option<String> {
+    service::variable(name, directory)
+}
+
+#[cfg(not(unix))]
+fn of_service(_: &str, _: &Path) -> Option<String> {
+    None
 }
 
 /// What the files of a backup are called.

@@ -7,6 +7,7 @@ import { StringDecoder } from 'node:string_decoder';
 import { dirname } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { types } from 'node:util';
+import { runInThisContext } from 'node:vm';
 import { MessageChannel, receiveMessageOnPort, Worker } from 'node:worker_threads';
 import { elementRuntime } from './loader.mjs';
 
@@ -60,6 +61,9 @@ function tell(thing) {
 /** A `Buffer` of more bytes is only sent when someone looks into it. */
 const LARGE = 65_536;
 
+/** The functions of tests that ran here, by their code. */
+const counting = new Map();
+
 /** What the other side knows of each `Buffer` that both have. */
 const buffers = new Map();
 
@@ -75,7 +79,11 @@ function letGo([id, times]) {
 const reference = (thing) => ({
   $: 'ref', id: tell(thing), callable: typeof thing === 'function', thenable: isThenable(thing), error: thing instanceof Error,
   kind: thing.constructor?.name ?? 'Object', text: typeof thing === 'function' ? 'function' : describe(thing),
+  ...(isDecimal(thing) && Number.isFinite(Number(thing)) && { number: Number(thing) }),
 });
+
+/** Of decimal.js, as database clients give them out. They never change, so their number is told once. */
+const isDecimal = (thing) => typeof thing === 'object' && !types.isProxy(thing) && thing.toStringTag === '[object Decimal]';
 
 const isPlain = (value) => [Object.prototype, null].includes(Object.getPrototypeOf(value)) || Object.prototype.toString.call(value) === '[object Module]';
 
@@ -197,13 +205,43 @@ function share(value) {
   // What holds itself is a library rather than data, such as `posix` of node:path.
   if (JSON.stringify(packed).includes('{"$":"seen"')) return reference(value);
   const id = keep(value);
-  if (!shared.has(id)) shared.set(id, { value, last: JSON.stringify(packed) });
+  if (!shared.has(id)) shared.set(id, { value, last: JSON.stringify(packed), parts: partsOf(value) });
   return { $: 'shared', id, value: packed };
+}
+
+/** Goes through a list or an object and all in it while `isFine`. Whether it came to the end, and nothing was there that can change by itself. */
+function everyPart(value, isFine, depth = 0) {
+  if (typeof value !== 'object' || value === null) return isFine(value);
+  if (depth > 100 || types.isProxy(value)) return false;
+  if (Array.isArray(value)) {
+    if (!isFine(value) || !isFine(value.length)) return false;
+    for (let at = 0; at < value.length; at++) if (!everyPart(value[at], isFine, depth + 1)) return false;
+    return true;
+  }
+  if (value instanceof Date || value instanceof RegExp || value instanceof URL || ArrayBuffer.isView(value)) return false;
+  if (!isPlain(value)) return isFine(value) && isFine(isThenable(value)) && isFine(describe(value));
+  if (isElement(value) || isThenable(value)) return false;
+  const names = Object.keys(value);
+  return isFine(value) && isFine(names.length) && names.every((name) => isFine(name) && everyPart(value[name], isFine, depth + 1));
+}
+
+/** All that a list or an object consists of, if that says everything about it. */
+function partsOf(value) {
+  const parts = [];
+  return everyPart(value, (part) => parts.push(part) < 100_000) ? parts : null;
+}
+
+/** Whether it still consists of the same. To pack it takes many times as long. */
+function isAsKnown({ value, parts }) {
+  let at = 0;
+  return parts !== null && everyPart(value, (part) => at < parts.length && Object.is(parts[at++], part)) && at === parts.length;
 }
 
 function changes() {
   const changed = [];
   for (const [id, entry] of shared) {
+    if (isAsKnown(entry)) continue;
+    entry.parts = partsOf(entry.value);
     const packed = pack(entry.value, true);
     const now = JSON.stringify(packed);
     if (now === entry.last) continue;
@@ -234,6 +272,7 @@ function applyChanges(changed) {
       Object.assign(entry.value, fresh);
     }
     entry.last = JSON.stringify(pack(entry.value, true));
+    entry.parts = partsOf(entry.value);
   }
 }
 
@@ -249,6 +288,7 @@ function environmentChanges() {
 }
 
 function applyEnvironment(changed) {
+  if (changed.length === 0) return; // to read all of it takes longer than most questions
   for (const [name, value] of changed) {
     if (value === null) delete process.env[name];
     else process.env[name] = value;
@@ -285,7 +325,19 @@ const operations = {
   // Some numbers of an array at once, after how many it has.
   part({ id, from, count }) {
     const thing = things.get(id);
-    return { ok: pack([thing.length, ...thing.subarray(from, from + count)]) };
+    const items = thing.subarray(from, from + count);
+    const isOfBytes = items instanceof Uint8Array || items instanceof Uint8ClampedArray;
+    return { ok: pack([thing.length, ...(isOfBytes ? [Buffer.from(items.buffer, items.byteOffset, items.length).toString('base64')] : items)]) };
+  },
+  // A function that only looks at what it is given. Where it fails, the other side finds out by itself.
+  count({ code, args }) {
+    try {
+      if (!counting.has(code)) counting.set(code, runInThisContext(`'use strict'; (${code}\n)`));
+      const result = counting.get(code)(...args.map(unpack));
+      return { ok: Object(result) === result ? null : pack([result]) };
+    } catch {
+      return { ok: null };
+    }
   },
   set({ id, name, value }) {
     things.get(id)[name] = unpack(value);

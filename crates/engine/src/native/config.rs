@@ -5,10 +5,13 @@ use std::{
     collections::HashMap,
     path::{Path, PathBuf},
     rc::Rc,
-    sync::Arc,
+    sync::{Arc, LazyLock},
     time::Duration,
 };
 
+use everytest_language::Name;
+use indexmap::IndexMap;
+use serde::Deserialize;
 use serde_json::{Value as Json, json};
 
 use super::{
@@ -390,8 +393,58 @@ impl Config {
 
 /// `devices`: what to set for a page to look as it does on each of them.
 pub fn devices() -> Value {
-    serde_json::from_str(include_str!("../../../../compat/playwright/devices.json"))
-        .map_or(Value::Undefined, |known: serde_json::Value| Value::from_json(&known))
+    /// Read once for all workers.
+    static KNOWN: LazyLock<Vec<(Name, Device)>> = LazyLock::new(|| {
+        let known: IndexMap<&str, Device> = serde_json::from_str(DEVICES).expect("a list of devices");
+        known.into_iter().map(|(name, device)| (name.into(), device)).collect()
+    });
+    let names = ["userAgent", "viewport", "deviceScaleFactor", "isMobile", "hasTouch", "defaultBrowserType", "screen"];
+    let names = names.map(Name::from);
+    let sides = ["width", "height"].map(Name::from);
+    let size = |size: &Size| Value::object(sides.iter().cloned().zip([size.width.into(), size.height.into()]).collect());
+    let device = |device: &Device| {
+        let fields = [
+            Value::Text(Arc::clone(&device.user_agent.0)),
+            size(&device.viewport),
+            device.device_scale_factor.into(),
+            Value::Bool(device.is_mobile),
+            Value::Bool(device.has_touch),
+            Value::Text(Arc::clone(&device.default_browser_type.0)),
+        ];
+        Value::object(names.iter().cloned().zip(fields.into_iter().chain(device.screen.as_ref().map(size))).collect())
+    };
+    Value::object(KNOWN.iter().map(|(name, known)| (Arc::clone(name), device(known))).collect())
+}
+
+const DEVICES: &str = include_str!("../../../../compat/playwright/devices.json");
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct Device {
+    user_agent: Text,
+    viewport: Size,
+    device_scale_factor: f64,
+    is_mobile: bool,
+    has_touch: bool,
+    default_browser_type: Text,
+    screen: Option<Size>,
+}
+
+#[derive(Deserialize)]
+#[serde(from = "&str")]
+struct Text(Name);
+
+impl From<&str> for Text {
+    fn from(text: &str) -> Self {
+        Self(text.into())
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Size {
+    width: f64,
+    height: f64,
 }
 
 impl Config {
@@ -460,6 +513,12 @@ pub fn describe(project: &Project) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn has_every_device_as_it_is_in_the_file() {
+        let known: Json = serde_json::from_str(DEVICES).unwrap();
+        assert_eq!(devices().to_json().unwrap().to_string(), known.to_string());
+    }
 
     #[test]
     fn finds_files_by_patterns() {

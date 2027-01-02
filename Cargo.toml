@@ -42,7 +42,7 @@ http-body-util = "0.1"
 httpdate = "1"
 hyper = "1"
 hyper-util = { version = "0.1", features = ["tokio"] }
-indexmap = "2"
+indexmap = { version = "2", features = ["serde"] }
 jiff = "1"
 kafka-protocol = { version = "0.19", default-features = false, features = ["broker", "client", "gzip", "lz4", "snappy", "zstd"] }
 libc = "0.2"

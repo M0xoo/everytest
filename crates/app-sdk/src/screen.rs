@@ -258,7 +258,13 @@ pub fn find(screen: &Screen, target: &[Selected]) -> Result<Vec<usize>> {
             }
             "getByLabel" => {
                 let wanted = pattern(step, 0)?;
-                search(&|index| is_meant(&wanted, &element(index).label))
+                let labelled = search(&|index| is_meant(&wanted, &element(index).label));
+                let is_caption = |index: usize| {
+                    let is_named_so =
+                        |other: &usize| element(*other).role != "text" && element(*other).label == element(index).label;
+                    element(index).role == "text" && labelled.iter().any(is_named_so)
+                };
+                labelled.iter().copied().filter(|index| !is_caption(*index)).collect()
             }
             "getByPlaceholder" => {
                 let wanted = pattern(step, 0)?;

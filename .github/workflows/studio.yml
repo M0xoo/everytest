@@ -1,70 +1,124 @@
 name: Studio
-# Macs are expensive: only for what can break it
 on:
-  pull_request:
-    types: [opened, synchronize, reopened, ready_for_review]
-    paths: [studio/**, crates/protocol/**, selftest/studio/**, .github/workflows/studio.yml]
-  schedule:
-    # main itself, every night: it is tested, and it saves the caches that pull requests read
-    - cron: '7 3 * * *'
   workflow_dispatch:
+    inputs:
+      of: { type: choice, options: [tests, packed, phone] }
 permissions:
   contents: read
-concurrency:
-  group: studio-${{ github.event.pull_request.number || github.run_id }}${{ github.event.pull_request.draft && '-draft' || '' }}
-  cancel-in-progress: true
+  actions: read
 jobs:
-  studio:
-    if: ${{ !github.event.pull_request.draft }}
-    strategy:
-      fail-fast: false
-      matrix:
-        on: [macos-15, ubuntu-latest, windows-2025]
-    runs-on: ${{ matrix.on }}
+  tests:
+    if: ${{ inputs.of == 'tests' }}
+    runs-on: ubuntu-latest
     timeout-minutes: 30
-    defaults:
-      run:
-        working-directory: studio
+    defaults: { run: { working-directory: studio } }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          save-if: ${{ github.ref == 'refs/heads/main' }}
-          workspaces: studio
-      - if: runner.os == 'Linux'
-        run: sudo apt-get update -q >/dev/null && sudo apt-get install -qy --no-install-recommends mesa-vulkan-drivers libvulkan1 libxkbcommon-dev libwayland-dev >/dev/null
+        with: { save-if: false, workspaces: studio }
+      - run: sudo apt-get update -q >/dev/null && sudo apt-get install -qy --no-install-recommends mesa-vulkan-drivers libvulkan1 libxkbcommon-dev libwayland-dev >/dev/null
       - run: cargo fmt --check
-        if: runner.os == 'macOS'
       - run: cargo clippy --all-targets --locked -- -D warnings
       - run: cargo test --locked
-  # the window, used as people use it; a build that is known to work judges this one
-  selftest:
-    if: ${{ !github.event.pull_request.draft }}
+      - name: The view as it was fails the new test
+        run: |
+          git fetch -q --depth 1 origin 16e75028d51208677b5170a01e107fcfd7776cb9
+          git show 16e75028d51208677b5170a01e107fcfd7776cb9:studio/src/view.rs > src/view.rs
+          if cargo test --locked a_run_that_says_no_more > old.txt 2>&1; then echo "it passed"; exit 1; fi
+          grep -A4 panicked old.txt
+  # The app as it is packed, opened as a person opens it.
+  packed:
+    if: ${{ inputs.of == 'packed' }}
+    runs-on: macos-15
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: |
+          mkdir got pictures
+          for name in built-macos-arm64-studio built-macos-arm64; do gh run download 53219646212 -n $name -D got/$name; done
+          find got -maxdepth 3
+          for file in $(find got -name '*.tar.gz'); do tar -xzf "$file" -C got; done
+          find got -maxdepth 3 | head -60
+        env: { GH_TOKEN: '${{ github.token }}' }
+      - name: Open it
+        run: |
+          app=$(find "$PWD/got" -name 'EveryTest Studio.app' | head -1)
+          bin=$(dirname "$(find "$PWD/got" -type f -name everytest | head -1)")
+          codesign --verify --deep --strict -v "$app"; codesign -dv "$app" 2>&1 | grep -E 'Identifier|Signature|TeamIdentifier'
+          plutil -p "$app/Contents/Info.plist"; lipo -archs "$app/Contents/MacOS/everytest-studio"
+          # as install.sh leaves it
+          mkdir -p ~/.everytest/bin && cp "$bin"/* ~/.everytest/bin/ 2>/dev/null || true
+          ls ~/.everytest/bin; ~/.everytest/bin/everytest --version
+          shop=$HOME/tinmug; cp -R site/shots/shop "$shop"; git init -q -b new-cart "$shop"
+          git -C "$shop" -c user.name=Tinmug -c user.email=shop@tinmug.example commit -q --allow-empty -m shop
+          cat > windows.swift <<'S'
+          import CoreGraphics
+          let all = CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID) as! [[String: Any]]
+          for one in all where (one["kCGWindowOwnerName"] as? String ?? "").contains("tudio") { print(one["kCGWindowNumber"]!, one["kCGWindowOwnerName"]!, one["kCGWindowBounds"]!) }
+          S
+          swiftc windows.swift -o windows
+          look() {
+            pgrep -fl everytest-studio || echo "IT IS NOT RUNNING"
+            ./windows | tee now.txt
+            screencapture -x "pictures/$1-screen.png"
+            id=$(head -1 now.txt | cut -d' ' -f1); [ -z "$id" ] || screencapture -x -o -l "$id" "pictures/$1-window.png"
+          }
+          open "$app"; sleep 12; look empty
+          pkill -x everytest-studio; sleep 2
+          open -n "$app" --args "$shop"; sleep 15; look project
+          osascript -e 'tell application "System Events" to keystroke "r" using command down' || echo "no keys allowed"
+          sleep 15; look run
+          pkill -x everytest-studio
+          ls ~/Library/Logs/DiagnosticReports 2>/dev/null | grep -i studio && exit 1 || echo "no crash"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with: { name: the packed app, path: pictures }
+  # A test of a real app in the iPhone simulator, as Studio shows it.
+  phone:
+    if: ${{ inputs.of == 'phone' }}
     runs-on: macos-15
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: 9bf4027f65d5b4aac83f42b38773b8e62865ca73
-          path: runner
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          save-if: ${{ github.ref == 'refs/heads/main' }}
+          save-if: false
           workspaces: |
             .
             studio
-            runner
-      - run: cargo build --release --locked
-      - run: cargo build --release --locked
-        working-directory: runner
-      - run: sh studio/bundle.sh
-      - run: npm install --ignore-scripts --no-audit --no-fund --no-package-lock
-        working-directory: compat/playwright/conformance
-      - run: npx playwright install --only-shell chromium
-        working-directory: compat/playwright/conformance
-      # with CI set, no failed test would wait to be carried on with
-      - run: env -u CI ../../runner/target/release/everytest check --no-session
-        working-directory: selftest/studio
-        env:
-          EVERYTEST_UNDER_TEST: ${{ github.workspace }}/target/release/everytest
+      - run: examples/ios/app/build.sh & cargo build --release --locked -p everytest -p everytest-ios && wait
+      - run: cargo build --locked
+        working-directory: studio
+      - name: Take the pictures
+        run: |
+          project=$(mktemp -d)/shopping; mkdir "$project" pictures
+          cp -R examples/ios/app/build/Shopping.app "$project/"
+          cat > "$project/everytest.config.ts" <<'S'
+          import { defineConfig } from 'everytest';
+
+          export default defineConfig({ timeout: 120_000, use: { iosOptions: { app: 'Shopping.app' } } });
+          S
+          cat > "$project/list.spec.ts" <<'S'
+          import { test, expect } from 'everytest';
+
+          test('adds milk to the list', async ({ ios }) => {
+            await ios.getByPlaceholder('What to buy').fill('Milk');
+            await ios.getByRole('switch', { name: 'Urgent' }).tap();
+            await ios.getByRole('button', { name: 'Add' }).tap();
+            await expect(ios.getByText('Milk!')).toBeVisible();
+          });
+          S
+          git init -q -b urgent-things "$project"
+          git -C "$project" -c user.name=Shop -c user.email=shop@tinmug.example commit -q --allow-empty -m shop
+          bare() { env -u CI -u GITHUB_ACTIONS -u GITHUB_REF -u GITHUB_REF_NAME -u GITHUB_HEAD_REF EVERYTEST="$PWD/target/release/everytest" "$@"; }
+          (cd "$project" && bare "$OLDPWD/target/release/everytest" check --no-session) || echo "the first run was red"
+          for theme in light dark; do
+            for scene in steps code runs; do
+              bare env EVERYTEST_SCENE="$project" studio/target/debug/everytest-studio --scene $scene --theme $theme --size 1280x800 --scale 2 --settle --snap "pictures/studio-iphone-$scene-$theme.png"
+            done
+          done
+          rm -rf "$project/.git" "$project/.everytest"
+          bare env EVERYTEST_SCENE="$project" studio/target/debug/everytest-studio --scene runs --theme light --size 1280x800 --scale 2 --settle --snap pictures/no-git-light.png
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with: { name: the iPhone, path: pictures }

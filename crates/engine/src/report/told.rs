@@ -66,8 +66,7 @@ impl Chosen {
     }
 }
 
-/// What there is to say about the run, for whoever asks first.
-pub type Known = Arc<tokio::sync::OnceCell<event::Run>>;
+pub type Known = Arc<event::Known>;
 
 /// A report that is told what happens.
 pub struct Told {
@@ -183,7 +182,7 @@ async fn tell(
     let (mut answers, mut waiting) = (VecDeque::new(), 0);
     let mut closing = None;
     if wanted.contains("run") {
-        let run = known.get_or_init(|| event::run(root, env)).await.clone();
+        let run = known.run(root, env).await.clone();
         let answer = send(&Event::Run(run)).map_err(shown)?;
         waiting += answer.0;
         answers.push_back(answer);

@@ -7,7 +7,6 @@ use std::{
     sync::{
         Arc, Mutex, MutexGuard,
         atomic::{AtomicBool, Ordering},
-        mpsc::channel,
     },
     time::{Duration, Instant, SystemTime},
 };
@@ -248,10 +247,10 @@ impl Console {
             }
             return;
         }
-        let run = (options.watch || is_kept && !goes_on).then(|| event::run(root.to_owned(), options.env.clone()));
-        let Some(run) = run else { return };
-        let (told, asked) = channel();
-        if is_kept && !goes_on {
+        if !(options.watch || is_kept && !goes_on) {
+            return;
+        }
+        let tell = (is_kept && !goes_on).then(|| {
             let console = self.clone();
             let tells_where = options.tells_where;
             let begun = move |folder: &Path| {
@@ -260,16 +259,25 @@ impl Console {
                     console.tell_where();
                 }
             };
-            *self.shared.record.lock().unwrap() = Some(Record::begin(root.to_owned(), asked, begun));
-        }
+            let record = Record::begin(root.to_owned(), &known, begun);
+            let tell = record.is_about();
+            *self.shared.record.lock().unwrap() = Some(record);
+            tell
+        });
+        let (root, env) = (root.to_owned(), options.env.clone());
+        let ask = async move {
+            let run = known.run(root, env).await.clone();
+            if let Some(tell) = tell {
+                tell(run.clone());
+            }
+            run
+        };
         if options.watch {
-            let run = run.await;
-            let _ = known.set(run.clone());
-            let _ = told.send(run.clone());
+            let run = ask.await;
             self.tell(Output::Event(Box::new(Event::Run(run))));
         } else {
             // Nobody waits for it, and asking git takes as long as a short test.
-            tokio::spawn(async move { told.send(known.get_or_init(|| run).await.clone()) });
+            tokio::spawn(ask);
         }
     }
 

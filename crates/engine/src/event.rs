@@ -10,7 +10,7 @@ use std::{
 
 use base64::{Engine, prelude::BASE64_STANDARD};
 use everytest_protocol::mask::Mask;
-use tokio::process::Command;
+use tokio::{process::Command, sync::OnceCell};
 
 pub use everytest_protocol::event::{Annotation, Area, Attachment, Event, Listed, Problem, Run, Seen, Shown, VERSION};
 
@@ -101,9 +101,43 @@ pub fn afterwards(test: &str, result: &mut TestResult) -> Vec<Event> {
     events
 }
 
+/// What there is to say about a run before it starts, for whoever asks first. What it is called is known at once.
+pub struct Known {
+    pub id: String,
+    /// Milliseconds since 1970.
+    pub started: u64,
+    run: OnceCell<Run>,
+}
+
+impl Default for Known {
+    fn default() -> Self {
+        let started = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default();
+        Self {
+            id: format!("{:016x}", RandomState::new().hash_one((started, std::process::id()))),
+            started: u64::try_from(started.as_millis()).unwrap_or_default(),
+            run: OnceCell::new(),
+        }
+    }
+}
+
+impl Known {
+    /// The run is one of the project in `root`.
+    pub async fn run(&self, root: PathBuf, env: HashMap<String, String>) -> &Run {
+        self.run.get_or_init(|| about(self.id.clone(), self.started, root, env)).await
+    }
+
+    pub fn get(&self) -> Option<&Run> {
+        self.run.get()
+    }
+}
+
 /// What there is to say about a run of the project in `root` before it starts.
 pub async fn run(root: PathBuf, env: HashMap<String, String>) -> Run {
-    let started = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default();
+    let Known { id, started, .. } = Known::default();
+    about(id, started, root, env).await
+}
+
+async fn about(id: String, started: u64, root: PathBuf, env: HashMap<String, String>) -> Run {
     // To start a process takes a while, so each gets a thread.
     let ask = |arguments: &'static [&str]| {
         let root = root.clone();
@@ -133,8 +167,8 @@ pub async fn run(root: PathBuf, env: HashMap<String, String>) -> Run {
     let first = |names: &[(&str, &str)]| names.iter().find(|(name, _)| known(name).is_some()).map(|(_, said)| (*said).to_owned());
     Run {
         version: VERSION,
-        id: format!("{:016x}", RandomState::new().hash_one((started, std::process::id()))),
-        started: u64::try_from(started.as_millis()).unwrap_or_default(),
+        id,
+        started,
         root,
         project,
         branch: branch.or_else(checked_out),

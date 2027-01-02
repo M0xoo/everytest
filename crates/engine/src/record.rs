@@ -18,7 +18,7 @@ use base64::{Engine, prelude::BASE64_STANDARD};
 use everytest_protocol::event::{EVENTS, PICTURES, RUNS, SOURCE, SOURCES};
 use tokio::sync::oneshot;
 
-use crate::event::{Event, Run, Shown};
+use crate::event::{Event, Known, Run, Shown};
 
 /// What all runs of a project may take. The oldest go first.
 const MOST: u64 = 256 << 20;
@@ -31,6 +31,8 @@ const MOST_WAITING: usize = 64 << 20;
 const COLLECTS: Duration = Duration::from_millis(if cfg!(test) { 20 } else { 2 });
 
 enum Note {
+    /// What there is to say about the run. Nothing is in the record before that.
+    About(Box<Run>),
     Happened(Box<Event>),
     /// Asks to hear when everything before it is written.
     Settle(oneshot::Sender<()>),
@@ -45,17 +47,26 @@ pub struct Record {
 }
 
 impl Record {
-    /// Keeps a run of the project in `root`. What there is to say about the run may still be on its way. `begun` hears which
-    /// folder it is in.
-    pub fn begin(root: PathBuf, run: Receiver<Run>, begun: impl FnOnce(&Path) + Send + 'static) -> Self {
+    /// Keeps a run of the project in `root`. `begun` hears which folder it is in, as soon as it can be read there.
+    pub fn begin(root: PathBuf, run: &Known, begun: impl FnOnce(&Path) + Send + 'static) -> Self {
+        let folder = root.join(RUNS).join(format!("{:013}-{}", run.started, run.id));
         let (notes, inbox) = channel();
         let waiting = Arc::new(AtomicUsize::new(0));
         let written = Arc::clone(&waiting);
         let writer = thread::spawn(move || {
             // Nobody is told when the disk is full, or the project cannot be written to: the tests matter more.
-            let _ = write(&root, &run, &inbox, &written, begun);
+            let _ = write(&root, folder, &inbox, &written, begun);
         });
         Self { notes, writer: writer.thread().clone(), waiting }
+    }
+
+    /// Takes what there is to say about the run, which may come after the first tests.
+    pub fn is_about(&self) -> impl FnOnce(Run) + Send + use<> {
+        let (notes, writer) = (self.notes.clone(), self.writer.clone());
+        move |run| {
+            let _ = notes.send(Note::About(Box::new(run)));
+            writer.unpark();
+        }
     }
 
     pub fn add(&self, event: Event) {
@@ -86,14 +97,12 @@ fn size_in_memory(event: &Event) -> usize {
 
 fn write(
     root: &Path,
-    run: &Receiver<Run>,
+    folder: PathBuf,
     inbox: &Receiver<Note>,
     waiting: &AtomicUsize,
     begun: impl FnOnce(&Path),
 ) -> io::Result<()> {
-    let run = run.recv().map_err(io::Error::other)?;
     let runs = root.join(RUNS);
-    let folder = runs.join(format!("{:013}-{}", run.started, run.id));
     fs::create_dir_all(folder.join(PICTURES))?;
     let ignored = runs.join(".gitignore");
     if !ignored.exists() {
@@ -107,6 +116,7 @@ fn write(
         root: root.to_owned(),
         folder,
         events: BufWriter::new(events),
+        early: Some(Vec::new()),
         is_locked: true,
         is_empty: true,
         sources: HashSet::new(),
@@ -115,15 +125,15 @@ fn write(
         size: 0,
         passed: VecDeque::new(),
     };
-    writer.write(&Event::Run(run))?;
-    begun(&writer.folder);
-    writer.listen(inbox, waiting)
+    writer.listen(inbox, waiting, begun)
 }
 
 struct Writer {
     root: PathBuf,
     folder: PathBuf,
     events: BufWriter<File>,
+    /// What happened before there was something to say about the run, which comes first.
+    early: Option<Vec<u8>>,
     is_locked: bool,
     /// Whether nothing ran, and nothing went wrong.
     is_empty: bool,
@@ -139,8 +149,10 @@ struct Writer {
 }
 
 impl Writer {
-    fn listen(&mut self, inbox: &Receiver<Note>, waiting: &AtomicUsize) -> io::Result<()> {
+    fn listen(&mut self, inbox: &Receiver<Note>, waiting: &AtomicUsize, begun: impl FnOnce(&Path)) -> io::Result<()> {
         let mut is_busy = false;
+        let mut begun = Some(begun);
+        let mut asked = Vec::new();
         loop {
             let note = match inbox.try_recv() {
                 Ok(note) => note,
@@ -159,29 +171,42 @@ impl Writer {
             };
             is_busy = true;
             match note {
+                Note::About(run) => {
+                    let early = self.early.take().unwrap_or_default();
+                    self.write(&Event::Run(*run))?;
+                    self.events.write_all(&early)?;
+                    if let Some(begun) = begun.take() {
+                        begun(&self.folder);
+                    }
+                    asked.drain(..).try_for_each(|told| self.settle(told))?;
+                }
                 Note::Happened(event) => {
                     let size = size_in_memory(&event);
                     self.take_in(*event)?;
                     waiting.fetch_sub(size, Ordering::Relaxed);
                 }
-                Note::Settle(told) => {
-                    self.events.flush()?;
-                    if self.is_empty {
-                        fs::remove_dir_all(&self.folder)?;
-                    }
-                    if self.is_locked {
-                        // It can be read from now on, and is not removed as long as a test waits.
-                        self.events.get_ref().unlock()?;
-                        self.events.get_ref().lock_shared()?;
-                        self.is_locked = false;
-                    }
-                    let _ = told.send(());
-                    if let Some(runs) = self.folder.parent() {
-                        let _ = make_room(runs, MOST);
-                    }
-                }
+                Note::Settle(told) if self.early.is_some() => asked.push(told),
+                Note::Settle(told) => self.settle(told)?,
             }
         }
+    }
+
+    fn settle(&mut self, told: oneshot::Sender<()>) -> io::Result<()> {
+        self.events.flush()?;
+        if self.is_empty {
+            fs::remove_dir_all(&self.folder)?;
+        }
+        if self.is_locked {
+            // It can be read from now on, and is not removed as long as a test waits.
+            self.events.get_ref().unlock()?;
+            self.events.get_ref().lock_shared()?;
+            self.is_locked = false;
+        }
+        let _ = told.send(());
+        if let Some(runs) = self.folder.parent() {
+            let _ = make_room(runs, MOST);
+        }
+        Ok(())
     }
 
     fn take_in(&mut self, mut event: Event) -> io::Result<()> {
@@ -219,8 +244,14 @@ impl Writer {
     }
 
     fn write(&mut self, event: &Event) -> io::Result<()> {
-        serde_json::to_writer(&mut self.events, event)?;
-        self.events.write_all(b"\n")
+        fn line(mut to: impl Write, event: &Event) -> io::Result<()> {
+            serde_json::to_writer(&mut to, event)?;
+            to.write_all(b"\n")
+        }
+        match &mut self.early {
+            Some(early) => line(early, event),
+            None => line(&mut self.events, event),
+        }
     }
 
     /// Copies a file of the project as it is now. One that cannot be read is missing, and nothing else.
@@ -315,10 +346,15 @@ mod tests {
         serde_json::from_str(json).unwrap()
     }
 
+    fn known() -> Known {
+        let mut known = Known::default();
+        (known.id, known.started) = ("ab".into(), 7);
+        known
+    }
+
     async fn record(root: &Path, events: &[&str]) -> (Record, PathBuf) {
-        let (told, asked) = channel();
-        let record = Record::begin(root.to_owned(), asked, |_| {});
-        told.send(Run { id: "ab".into(), started: 7, root: root.to_owned(), ..Run::default() }).unwrap();
+        let record = Record::begin(root.to_owned(), &known(), |_| {});
+        record.is_about()(Run::default());
         events.iter().for_each(|json| record.add(event(json)));
         let _ = record.settle().await;
         (record, root.join(RUNS).join("0000000000007-ab"))
@@ -343,6 +379,31 @@ mod tests {
         record.add(event(&BEGAN.replace("false", "true")));
         let _ = record.settle().await;
         assert_eq!(fs::read_to_string(folder.join(SOURCES).join("tests/a.spec.ts.txt")).unwrap(), "test('b')");
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[tokio::test]
+    async fn begins_before_all_is_known_about_the_run() {
+        let root = project("early");
+        let record = Record::begin(root.clone(), &known(), |_| {});
+        record.add(event(FOUND));
+        record.add(event(BEGAN));
+        let folder = root.join(RUNS).join("0000000000007-ab");
+        let is_copied = async {
+            while !fs::read_to_string(folder.join(SOURCES).join("tests/a.spec.ts.txt")).is_ok_and(|text| text == "test('a')") {
+                tokio::task::yield_now().await;
+            }
+        };
+        tokio::time::timeout(Duration::from_secs(10), is_copied).await.unwrap();
+        assert_eq!(fs::read_to_string(folder.join(EVENTS)).unwrap(), "");
+        let mut settled = record.settle();
+        assert!(tokio::time::timeout(COLLECTS * 2, &mut settled).await.is_err());
+        record.is_about()(Run { message: Some("First".into()), ..Run::default() });
+        settled.await.unwrap();
+        let events = fs::read_to_string(folder.join(EVENTS)).unwrap();
+        let events: Vec<serde_json::Value> = events.lines().map(|line| serde_json::from_str(line).unwrap()).collect();
+        assert_eq!(events.iter().map(|one| &one["event"]).collect::<Vec<_>>(), ["run", "found", "began"]);
+        assert_eq!(events[0]["message"], "First");
         fs::remove_dir_all(root).unwrap();
     }
 
@@ -376,15 +437,16 @@ mod tests {
     #[tokio::test]
     async fn leaves_out_pictures_that_a_slow_disk_cannot_take() {
         let root = project("slow");
-        let (told, asked) = channel();
-        let record = Record::begin(root.clone(), asked, |_| {});
+        let (go_on, waits) = channel();
+        let record = Record::begin(root.clone(), &known(), move |_| waits.recv().unwrap());
+        record.is_about()(Run::default());
         let picture = "A".repeat(MOST_WAITING / 2);
         let screen = format!(r#"{{"event":"screen","test":"t","at":1,"shows":{{"picture":"{picture}"}}}}"#);
         record.add(event(BEGAN));
         (0..3).for_each(|_| record.add(event(&screen)));
         record.add(event(BEGAN));
         // Nothing is written before this.
-        told.send(Run { id: "ab".into(), started: 7, root: root.clone(), ..Run::default() }).unwrap();
+        go_on.send(()).unwrap();
         let _ = record.settle().await;
         record.add(event(&screen));
         let _ = record.settle().await;

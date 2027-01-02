@@ -1,13 +1,13 @@
 // Runs that `everytest check` sends with a key: what arrives, what must not, who may see it, and what is gone afterwards.
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { join, resolve } from 'node:path';
 import { Project } from '../project';
 import { ask } from './aws';
 import { Follower } from './follow.mjs';
-import { type Server, type Somebody, bring, enter, expect, onDisk, serve, test as base } from './team';
+import { type Server, type Somebody, bring, disk, enter, expect, onDisk, serve, test as base } from './team';
 
 const TYPED = 'marked horse 4711';
 /** What such pictures begin with. */
@@ -457,19 +457,6 @@ test('what the server keeps gets smaller when runs are deleted', async ({ shape,
     await own.end();
   }
 });
-
-/** Puts a disk of 400 MB at `folder`, and answers how to take it away. */
-function disk(folder: string): () => void {
-  mkdirSync(folder);
-  if (process.platform === 'darwin') {
-    const image = `${folder}.sparseimage`;
-    execFileSync('hdiutil', ['create', '-quiet', '-size', '400m', '-type', 'SPARSE', '-fs', 'HFS+', image]);
-    execFileSync('hdiutil', ['attach', '-quiet', '-nobrowse', '-mountpoint', folder, image]);
-    return () => void execFileSync('hdiutil', ['detach', '-quiet', '-force', folder]);
-  }
-  execFileSync('sudo', ['-n', 'mount', '-t', 'tmpfs', '-o', 'size=400m,mode=777', 'tmpfs', folder]);
-  return () => void execFileSync('sudo', ['-n', 'umount', '-l', folder]);
-}
 
 test('a disk that is almost full takes no new runs, and what is there can be deleted', async ({ shape, person, request }) => {
   test.skip(shape === 'aws', 'a table and a bucket have no disk that gets full');

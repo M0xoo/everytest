@@ -3,7 +3,7 @@ import { execFileSync } from 'node:child_process';
 import { chmodSync, cpSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { dynamo } from './aws';
-import { enter, ended, everytest, expect, onlyWithFile, SECRET, serve, started, test as base, type Server } from './team';
+import { disk, enter, ended, everytest, expect, onlyWithFile, SECRET, serve, started, test as base, type Server } from './team';
 
 const test = base.extend<{ own: Server; act: (...given: string[]) => Promise<{ stdout: string; stderr: string; exitCode: number }> }>({
   own: async ({ shape }, use) => {
@@ -103,6 +103,35 @@ test('an update keeps a copy of what was there, and an older version refuses wha
   expect((await act('restore', '--from', 'before-update', '--replace')).exitCode).toBe(0);
   await own.start();
   expect((await rosa.ask('GET', '/me')).body.id).toBe(rosa.id);
+});
+
+test('an update without room for its copy says so, and the version from before goes on', async ({ shape, own, terminal }) => {
+  test.skip(shape === 'aws', 'a table and a bucket have no disk that gets full');
+  test.skip(process.platform === 'win32' || (process.platform === 'linux' && !process.env.CI), 'needs a disk of its own');
+  await own.stop();
+  const folder = join(own.folder, 'disk');
+  const away = disk(folder);
+  try {
+    for (const name of readdirSync(own.folder).filter(name => /^(server\.yml|everytest\.db)/.test(name))) cpSync(join(own.folder, name), join(folder, name));
+    const by = (version: string) =>
+      change(join(folder, 'everytest.db'), `UPDATE entries SET value = '{"format":1,"by":"${version}"}' WHERE key = 'server/version'`);
+    change(join(folder, 'everytest.db'), "INSERT INTO files (name, bytes) VALUES ('large', zeroblob(20000000))");
+    by('0.0.0');
+    // Leaves 10 MB.
+    execFileSync('node', ['-e', `
+      const { bavail, bsize } = fs.statfsSync(process.argv[1]);
+      fs.writeFileSync(process.argv[1] + '/other', Buffer.alloc(bavail * bsize - (10 << 20), 1));
+    `, folder]);
+    const start = () => started([everytest, 'server'], folder, own.env);
+    await expect(start()).rejects.toThrow('nothing was changed and the version from before still works: the disk of the server is full. Make room there');
+    expect(existsSync(join(folder, 'before-update'))).toBe(false);
+
+    by((await terminal.exec([everytest, '--version'])).stdout.trim().split(' ')[1]);
+    const before = await start();
+    await ended(before.process);
+  } finally {
+    away();
+  }
 });
 
 test('an update needs no folder where the storage makes no backups', async ({ shape, own, act, person, request }) => {

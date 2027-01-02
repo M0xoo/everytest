@@ -48,6 +48,8 @@ enum Place {
     },
     /// The frame is not there yet, and why.
     Missing(String),
+    /// The page could not say yet whether the frame is there, and why.
+    Unknown(String),
 }
 
 #[derive(Deserialize)]
@@ -121,6 +123,11 @@ impl Page {
                     }
                 }
                 Place::Missing(reason) => reason,
+                Place::Unknown(reason) if Instant::now() >= deadline => return Err(PluginError::timeout(reason)),
+                Place::Unknown(_) => {
+                    phases::spend(phases::FIND, sleep(PAUSE)).await;
+                    continue;
+                }
             };
             // What holds when there is no such element also holds when there is no such frame.
             let nothing = to_json(&argument(&RawValue::from_string(NOTHING.to_owned()).map_err(PluginError::internal)?))?;
@@ -238,9 +245,10 @@ impl Page {
                     let owner = to_json(&std::mem::take(&mut rest))?;
                     let scope = Elements { target: Some(&owner), ..Elements::default() };
                     let found = match self.nodes_in(&frame, &scope, Instant::now(), &mut None).await {
-                        Err(error) if error.code == ErrorCode::Timeout => {
+                        Err(error) if error.code == ErrorCode::Timeout && error.message == "no element matches" => {
                             return Ok(Place::Missing("no frame matches".to_owned()));
                         }
+                        Err(error) if error.code == ErrorCode::Timeout => return Ok(Place::Unknown(error.message)),
                         found => found?,
                     };
                     let Some(Node { frame_id, .. }) = found.into_iter().flatten().next() else {
@@ -331,8 +339,10 @@ impl Page {
         loop {
             match self.locate(within).await? {
                 Place::Here { frame, .. } => return Ok(frame),
-                Place::Missing(reason) if Instant::now() >= deadline => return Err(PluginError::timeout(reason)),
-                Place::Missing(_) => phases::spend(phases::FIND, sleep(PAUSE)).await,
+                Place::Missing(reason) | Place::Unknown(reason) if Instant::now() >= deadline => {
+                    return Err(PluginError::timeout(reason));
+                }
+                Place::Missing(_) | Place::Unknown(_) => phases::spend(phases::FIND, sleep(PAUSE)).await,
             }
         }
     }
@@ -513,8 +523,10 @@ impl Page {
                     self.nodes_in(&frame, &scope, deadline, &mut stay).await?.map(|nodes| (frame, nodes))
                 }
                 Place::Missing(_) if scope.all => return Ok((self.root(), Vec::new())),
-                Place::Missing(reason) if Instant::now() >= deadline => return Err(PluginError::timeout(reason)),
-                Place::Missing(_) => None,
+                Place::Missing(reason) | Place::Unknown(reason) if Instant::now() >= deadline => {
+                    return Err(PluginError::timeout(reason));
+                }
+                Place::Missing(_) | Place::Unknown(_) => None,
             };
             match nodes {
                 Some((frame, nodes)) => return Ok((frame, nodes.into_iter().map(|node| node.backend_node_id).collect())),

@@ -5,7 +5,7 @@ import { cpus } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 
-const [recipeFile, rounds, everytest] = process.argv.slice(2);
+const [recipeFile, rounds, everytest, older] = process.argv.slice(2);
 const recipe = JSON.parse(readFileSync(recipeFile, 'utf8'));
 const checkout = resolve('project');
 const folder = join(checkout, recipe.folder ?? '');
@@ -37,11 +37,12 @@ const all = (suite, titles = []) => [
 const middle = (list) => [...list].sort((a, b) => a - b)[Math.floor(list.length / 2)];
 const tools = { playwright: ['playwright', 'test'], everytest: [resolve(everytest), 'check', '--no-session'] };
 if (process.env.SHARED) tools['shared browser'] = [...tools.everytest, '--isolate', 'false'];
+if (older) tools.before = [resolve(older), 'check', '--no-session'];
 const names = Object.keys(tools);
 const each = (make) => Object.fromEntries(names.map((name) => [name, make()]));
 const [seconds, inside, durations] = [each(() => []), each(() => []), new Map()];
 const verdicts = new Map();
-let mine = [];
+const mine = {};
 console.log(`MACHINE ${cpus().length} x ${cpus()[0].model}`);
 for (const tool of names.slice(0, 2)) console.log(`VERSION ${spawnSync(tools[tool][0], ['--version'], { cwd: folder, env, encoding: 'utf8' }).stdout.trim()}`);
 // The first round warms the project's own server and its caches, and does not count. Without it (COLD), EveryTest goes first.
@@ -60,11 +61,12 @@ for (let round = process.env.COLD ? 1 : 0; round <= Number(rounds); round++) {
       continue;
     }
     const json = JSON.parse(readFileSync(report, 'utf8'));
-    if (tool === 'everytest' && round === Number(rounds)) {
+    if (tool !== 'playwright' && round === Number(rounds)) {
+      console.log(`PROFILE ${tool}`);
       console.log(spawnSync(tools.everytest[0], ['profile'], { cwd: folder, env: testEnv, encoding: 'utf8' }).stdout);
       const last = join(folder, '.everytest/last-run.json');
-      mine = existsSync(last) ? JSON.parse(readFileSync(last, 'utf8')).tests : [];
-      for (const test of mine) {
+      mine[tool] = existsSync(last) ? JSON.parse(readFileSync(last, 'utf8')).tests : [];
+      for (const test of tool === 'everytest' ? mine[tool] : []) {
         if (!test.steps?.length) continue;
         const sums = new Map();
         let end = 0;
@@ -120,30 +122,19 @@ const more = [...durations].map(([name, spent]) => [name, middle(spent.playwrigh
 for (const [name, theirs, ours] of more.slice(0, 15)) if (ours > theirs) console.log(`SLOWER ${name}: ${Math.round(ours)} against ${Math.round(theirs)} ms`);
 for (const tool of names) console.log(`TIME ${tool} middle ${middle(seconds[tool])?.toFixed(1)} s of ${seconds[tool].map((one) => one.toFixed(1)).join(', ')}; tests themselves ${middle(inside[tool])?.toFixed(1)} s${process.env.COLD ? ' (one round without a warm-up: no speed)' : ''}`);
 if (existsSync('steps.jsonl')) {
-  // The same line of the same test in both, added up by what was done there.
-  const theirs = new Map(readFileSync('steps.jsonl', 'utf8').trim().split('\n').map((line) => JSON.parse(line)).map((test) => [`${test.file.split('/').at(-1)}:${test.line}`, test]));
-  const [both, hooks, alone, total] = [new Map(), new Map(), new Map(), { theirs: 0, ours: 0, tests: 0 }];
-  const add = (sums, name, ...times) => sums.set(name, times.map((time, at) => time + (sums.get(name)?.[at] ?? 0)));
-  for (const test of mine) {
-    const other = theirs.get(/([^/ ]+:\d+) ›/.exec(test.title)?.[1]);
-    if (!other || !test.steps?.length) continue;
-    total.tests++;
-    total.theirs += other.duration;
-    total.ours += test.duration;
-    const perLine = (steps) => Map.groupBy(steps, ({ line }) => line);
-    const [a, b] = [perLine(other.steps.filter(({ line }) => line)), perLine(test.steps.map((step) => ({ ...step, line: step.location?.line })))];
-    const sum = (steps) => steps.reduce((all, { duration }) => all + duration, 0);
-    for (const { title, line, duration } of other.steps) if (!line) add(hooks, title, duration);
-    for (const [line, steps] of b) {
-      const name = steps[0].title.replace(/\d+/g, '#').replace(/\(.*\)(?=\.)/, '()').replace(/\('.*'\)/, '()').slice(0, 60);
-      if (a.has(line)) add(both, name, 1, sum(a.get(line)), sum(steps));
-      else add(alone, name, 1, sum(steps));
+  // What the steps of all tests took, by their kind: Playwright and EveryTest name them in their own ways.
+  const kinds = (steps) => {
+    const sums = new Map();
+    for (const { title, duration } of steps) {
+      const kind = /^[a-z.]/.test(title) ? (title.replace(/\((?:[^()]|\((?:[^()]|\([^()]*\))*\))*\)/g, '()').match(/[\w$]+\(\)(?!.*\(\))/)?.[0] ?? title.slice(0, 40)) : title.replace(/["'`(/].*$/, '').replace(/ (getBy|locator|http).*$/, '').trim();
+      const [times, sum] = sums.get(kind) ?? [0, 0];
+      sums.set(kind, [times + 1, sum + duration]);
     }
-  }
-  console.log(`BOTH ${total.tests} tests: ${Math.round(total.theirs)} ms in Playwright, ${Math.round(total.ours)} in EveryTest`);
-  for (const [name, [times, a, b]] of [...both].sort((x, y) => Math.abs(y[1][2] - y[1][1]) - Math.abs(x[1][2] - x[1][1])).slice(0, 40)) console.log(`LINE ${Math.round(b - a)} ms more in EveryTest, ${Math.round(a)} against ${Math.round(b)}, ${times} x ${name}`);
-  for (const [name, [times, ms]] of [...alone].sort((x, y) => y[1][1] - x[1][1]).slice(0, 20)) console.log(`ONLY OURS ${Math.round(ms)} ms, ${times} x ${name}`);
-  for (const [name, [ms]] of hooks) console.log(`HOOK of Playwright ${Math.round(ms)} ms ${name}`);
+    return [...sums].sort((a, b) => b[1][1] - a[1][1]).slice(0, 25);
+  };
+  const theirs = readFileSync('steps.jsonl', 'utf8').trim().split('\n').flatMap((line) => JSON.parse(line).steps).filter(({ line }) => line !== 0);
+  for (const [tool, steps] of [['playwright', theirs], ...Object.entries(mine).map(([tool, tests]) => [tool, tests.flatMap((test) => test.steps ?? [])])])
+    for (const [kind, [times, sum]] of kinds(steps)) console.log(`KIND ${tool}: ${Math.round(sum)} ms in ${times} x ${kind}`);
 }
 // A pipe takes a moment: what is written last was lost with process.exit() alone.
 process.stdout.write('', () => process.exit());

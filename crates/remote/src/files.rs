@@ -3,7 +3,7 @@
 use std::{
     collections::{HashMap, HashSet},
     fs::{self, File},
-    io::{self, Cursor, Read, Seek, Write},
+    io::{self, Cursor, Read, Seek, SeekFrom, Write},
     path::{Component, Path, PathBuf},
     process::{Command, Stdio},
     sync::atomic::{AtomicUsize, Ordering},
@@ -11,7 +11,7 @@ use std::{
 };
 
 use everytest_engine::{Error, Result, is_script, record_of};
-use everytest_protocol::event::RUNS;
+use everytest_protocol::{event::RUNS, program};
 use flate2::{Compression, read::ZlibDecoder, write::ZlibEncoder};
 use sha2::{Digest, Sha256};
 
@@ -55,7 +55,7 @@ pub fn address(root: &Path) -> Option<String> {
 }
 
 fn git(directory: &Path, arguments: &[&str]) -> io::Result<String> {
-    let output = Command::new("git").arg("-C").arg(directory).args(arguments).output();
+    let output = program::output_blocking(Command::new("git").arg("-C").arg(directory).args(arguments));
     let output = output.map_err(|error| io::Error::other(format!("cannot run `git`: {error}")))?;
     if !output.status.success() {
         return Err(io::Error::other(String::from_utf8_lossy(&output.stderr).trim().replace('\n', "\n    ")));
@@ -224,10 +224,20 @@ pub struct Pieces {
 
 impl Pieces {
     pub fn of(root: &Path, path: &str) -> io::Result<Self> {
+        Self::after(root, path, 0)
+    }
+
+    /// Without the first `from` bytes.
+    pub fn after(root: &Path, path: &str, from: u64) -> io::Result<Self> {
         let full = root.join(path);
-        let content: Box<dyn Read + Send> =
-            if full.is_symlink() { Box::new(Cursor::new(target_of(&full)?)) } else { Box::new(File::open(full)?) };
-        Ok(Self { content })
+        if full.is_symlink() {
+            let mut content = Cursor::new(target_of(&full)?);
+            content.set_position(from);
+            return Ok(Self { content: Box::new(content) });
+        }
+        let mut content = File::open(full)?;
+        content.seek(SeekFrom::Start(from))?;
+        Ok(Self { content: Box::new(content) })
     }
 
     /// The next piece, and whether more follow.
@@ -305,6 +315,12 @@ impl Draft {
             return Err(io::Error::other("it is larger than any file may be"));
         }
         Ok(())
+    }
+
+    /// Adds what is not compressed.
+    pub fn write(&mut self, content: &[u8]) -> io::Result<()> {
+        self.size += content.len() as u64;
+        self.file.write_all(content)
     }
 
     pub fn size(&self) -> u64 {
@@ -471,8 +487,9 @@ pub fn ignored(root: &Path, paths: &[&str]) -> HashSet<String> {
     let is_ignored = |path: &&&str| {
         let full = root.join(path);
         let folder = full.ancestors().skip(1).find(|folder| folder.is_dir()).unwrap_or(root);
-        let asked =
-            Command::new("git").arg("-C").arg(folder).args(ANY_CASE).args(["check-ignore", "-q", "--"]).arg(&full).output();
+        let asked = program::output_blocking(
+            Command::new("git").arg("-C").arg(folder).args(ANY_CASE).args(["check-ignore", "-q", "--"]).arg(&full),
+        );
         !asked.is_ok_and(|output| output.status.code() == Some(1))
     };
     paths.iter().filter(is_ignored).map(|path| (*path).to_owned()).collect()
@@ -487,7 +504,8 @@ fn ignored_at_once(root: &Path, paths: &[&str]) -> Option<HashSet<String>> {
     if let Some(mut input) = process.stdin.take() {
         std::thread::spawn(move || input.write_all(given.as_bytes()));
     }
-    let output = process.wait_with_output().ok().filter(|output| matches!(output.status.code(), Some(0 | 1)))?.stdout;
+    let output =
+        program::wait_with_output_blocking(process).ok().filter(|output| matches!(output.status.code(), Some(0 | 1)))?.stdout;
     Some(String::from_utf8_lossy(&output).split('\0').filter(|path| !path.is_empty()).map(ToOwned::to_owned).collect())
 }
 
@@ -542,6 +560,10 @@ mod tests {
                 }
             }
             assert_eq!(draft.size(), size);
+            let mut rest = Draft::new(&root, "rest").unwrap();
+            rest.add(&Pieces::after(&root, "from", size.saturating_sub(3)).unwrap().next().unwrap().0).unwrap();
+            assert_eq!(rest.size(), size.min(3));
+            drop(rest);
             draft.put(Kind::File).unwrap();
             assert_eq!(fs::metadata(root.join("to")).unwrap().len(), size);
         }

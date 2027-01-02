@@ -207,7 +207,7 @@ const settled = (value) =>
 const bySight = (seen) => new Map(seen.map(({ title, attempt = 0, facts }) => [`${title} #${attempt}`, facts.map(settled)]));
 
 const major = theirs.version.split('.')[0];
-const listed = Object.fromEntries(Object.entries(read(join(directory, 'known.json'))).map(([name, why]) => [name, typeof why === 'string' ? why : why[major]]).filter(([name, why]) => why && isCompared(name, COMPONENTS)));
+const listed = Object.fromEntries(Object.entries(read(join(directory, 'known.json'))).map(([name, why]) => [name, typeof why === 'string' ? why : (why[major] ?? (process.platform === 'darwin' && why.mac))]).filter(([name, why]) => why && isCompared(name, COMPONENTS)));
 const differs = new Map();
 const differ = (name, text) => differs.set(name, [...(differs.get(name) ?? []), text]);
 const short = (text) => (text === undefined || text === null ? 'nothing' : text.length > 400 ? `${text.slice(0, 400)}…` : text);

@@ -1,4 +1,4 @@
-import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { accessSync, chmodSync, constants, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { expect } from 'everytest';
 import { test } from './home';
@@ -132,3 +132,54 @@ test('says what is wrong', async ({ home }) => {
   const unknown = await home.install({ PATH: `${fake}:${process.env.PATH}` });
   expect(unknown.stderr).toContain('there is no build for riscv64 yet');
 });
+
+/** A folder with one program that answers in the place of the real one. */
+function stands(home, name: string, script: string) {
+  const fake = join(home.path, 'fake');
+  mkdirSync(fake, { recursive: true });
+  writeFileSync(join(fake, name), `#!/bin/sh\n${script}\n`);
+  chmodSync(join(fake, name), 0o755);
+  return `${fake}:${process.env.PATH}`;
+}
+
+test('installs Studio too if asked, and updates it', async ({ home }) => {
+  const isMac = process.platform === 'darwin';
+  const folder = join(home.path, 'my & tools');
+  const asked = { EVERYTEST_STUDIO: '1', EVERYTEST_INSTALL: folder };
+  const without = await home.install({ EVERYTEST_INSTALL: folder });
+  expect(without.stdout).not.toContain('Studio');
+  for (let time = 0; time < 2; time++) {
+    const { stdout, stderr, exitCode } = await home.install(asked);
+    expect(exitCode, stderr).toBe(0);
+    expect(stdout).toMatch(/Downloading everytest-studio-(macos|linux)-/);
+    expect(stdout).toContain('Installed EveryTest Studio in');
+  }
+  const app = 'Applications/EveryTest Studio.app';
+  const program = isMac ? join(home.path, app, 'Contents/MacOS/everytest-studio') : join(folder, 'bin/everytest-studio');
+  accessSync(program, constants.X_OK);
+  if (isMac) {
+    expect((await home.run(`codesign --verify --strict ~/'${app}'`)).exitCode).toBe(0);
+    expect(readdirSync(join(home.path, 'Applications'))).toEqual(['EveryTest Studio.app']);
+  } else {
+    expect(read(home, '.local/share/applications/dev.everytest.studio.desktop')).toContain(`\nExec="${program}" %f\n`);
+    expect(existsSync(join(home.path, '.local/share/icons/hicolor/256x256/apps/dev.everytest.studio.png'))).toBe(true);
+  }
+  expect(readdirSync(join(folder, 'bin')).filter((name) => name.startsWith('.'))).toEqual([]);
+});
+
+for (const [name, script, why] of process.platform === 'darwin'
+  ? [['sw_vers', 'echo 12.7.6', 'Studio needs macOS 13 or newer, and this is 12.7.6']]
+  : [
+      ['getconf', 'echo glibc 2.28', 'Studio needs glibc 2.31 or newer, and this is 2.28'],
+      ['getconf', 'exit 1', 'Studio needs a Linux with glibc'],
+    ]) {
+  test(`downloads nothing where Studio cannot run: ${why}`, async ({ home }) => {
+    const PATH = stands(home, name, script);
+    const { stderr, exitCode } = await home.install({ EVERYTEST_STUDIO: '1', PATH });
+    expect(stderr).toContain(`not installed: ${why}`);
+    expect(stderr).toContain('without EVERYTEST_STUDIO=1 you get the rest');
+    expect(exitCode).toBe(1);
+    expect(existsSync(join(home.path, '.everytest'))).toBe(false);
+    expect((await home.install({ PATH })).exitCode).toBe(0);
+  });
+}

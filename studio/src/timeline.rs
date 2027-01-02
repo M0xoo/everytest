@@ -3,7 +3,7 @@
 use rune::{Cursor, El, SurfaceFit, TextStyle, col, el, row, text};
 
 use crate::{
-    model::{Look, Status, Test},
+    model::{Frame, Look, Status, Test},
     state::State,
     ui::{Paint, SMALL, label},
     words,
@@ -209,10 +209,9 @@ fn film(state: &State, paint: Paint, test: &Test, lanes: El, scale: Scale, faile
     for at in 0..count {
         let left = at as f32 * (wide + 1.0);
         let time = scale.time(left + wide / 2.0);
-        let until = scale.time(left + wide);
-        let Some(frame) = test.frame_at(time).or_else(|| test.frame_at(until)).map(|at| &test.frames[at]) else {
-            continue;
-        };
+        // What comes at the very end is in the last one.
+        let until = if at + 1 == count { scale.total } else { scale.time(left + wide) };
+        let Some(frame) = frame_of(test, time, until) else { continue };
         let mut shown = el()
             .key(format!("film-{at}"))
             .size(wide, PICTURE)
@@ -222,7 +221,6 @@ fn film(state: &State, paint: Paint, test: &Test, lanes: El, scale: Scale, faile
             .a11y_hidden();
         match &frame.look {
             Look::Text(said) => {
-                // Before a program prints there is nothing to see.
                 let Some(said) = last_words(said, ((wide - 8.0) / 3.4) as usize) else { continue };
                 shown = shown.border(1.0, paint.line).child(
                     col()
@@ -247,6 +245,12 @@ fn film(state: &State, paint: Paint, test: &Test, lanes: El, scale: Scale, faile
     lanes
 }
 
+/// What the screen shows at `time`, or at `until` if there is nothing to see before, as until a program prints.
+fn frame_of(test: &Test, time: f64, until: f64) -> Option<&Frame> {
+    let has_something = |frame: &&Frame| !matches!(&frame.look, Look::Text(said) if said.trim().is_empty());
+    [time, until].into_iter().find_map(|at| Some(&test.frames[test.frame_at(at)?]).filter(has_something))
+}
+
 /// The end of what a terminal shows, as much as fits into a small picture of it.
 fn last_words(said: &str, columns: usize) -> Option<String> {
     let lines: Vec<_> = said.trim_end().lines().collect();
@@ -257,7 +261,21 @@ fn last_words(said: &str, columns: usize) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
+    use serde_json::json;
+
     use super::*;
+
+    #[test]
+    fn a_program_that_prints_at_the_very_end_is_seen() {
+        let listed =
+            json!({ "id": "a", "project": "", "file": "a.spec.ts", "line": 1, "titles": ["a"], "plugins": [], "round": 0 });
+        let mut test = Test::new(serde_json::from_value(listed).unwrap());
+        let frame = |at: f64, said: &str| Frame { at, look: Look::Text(said.into()) };
+        test.frames = vec![frame(5.0, "\n\n"), frame(70.0, "Order placed")];
+        assert!(frame_of(&test, 30.0, 35.0).is_none());
+        assert_eq!(frame_of(&test, 67.0, 74.0).unwrap().at, 70.0);
+        assert_eq!(frame_of(&test, 72.0, 74.0).unwrap().at, 70.0);
+    }
 
     #[test]
     fn marks_are_round_and_not_too_many() {

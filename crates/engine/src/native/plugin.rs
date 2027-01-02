@@ -189,13 +189,13 @@ impl Connection {
     }
 
     /// How its screen looks, for those who watch.
-    pub async fn glance(&self, world: &World, wants_picture: bool) -> Option<Shown> {
+    pub async fn glance(&self, world: &World, wants_picture: bool, patience: Duration) -> Option<Shown> {
         let text = self.action("text").filter(|action| action.kind == ActionKind::Read);
         let (action, shown): (_, fn(String) -> Shown) = match text {
             Some(action) => (action, Shown::Text),
             None => (self.action(SCREENSHOT).filter(|_| wants_picture)?, Shown::Picture),
         };
-        let usage = json!(Usage { timeout: 1000, ..Usage::default() });
+        let usage = json!(Usage { timeout: patience.as_millis() as u64, ..Usage::default() });
         let answer = world.line.request(world, &self.name, Method::Call, Some(self.session), Some(&action.name), &usage).await;
         parsed(answer.ok()?.as_ref()).ok().map(shown)
     }

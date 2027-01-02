@@ -66,6 +66,8 @@ node scripts/release/formula.mjs
 
 - `everytest-<system>.tar.gz`: `everytest` and the plugins that work there. A plugin that works only on some systems says so in
   its `Cargo.toml`: `[package.metadata.everytest]`, `systems = ["macos"]`.
+- `everytest-studio-<system>.tar.gz`: [Studio](../../studio), which `studio.sh <system>` builds: an app for a Mac, and a program
+  with its icon and its entry for the menu for Linux.
 - `install.sh` and, for Windows, `install.ps1`, which the site also serves, at https://everytest.dev/install.sh and
   https://everytest.dev/install.ps1: `site/build.mjs` copies those in this repository.
 - `SHA256SUMS`, which `install.sh` checks, and `everytest.rb`, a formula for a Homebrew tap.

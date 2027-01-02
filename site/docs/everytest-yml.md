@@ -129,6 +129,16 @@ A run that reaches a limit says which one. When `minutes` are over, the run ends
 
 What the setup writes to its disk stays on your computer with it, a key too if a command saves one there. That can be 4 GB for one project with a browser: the disk, and the memory of the machine that is ready to go on. What no run has used for 7 days is removed. EveryTest keeps 10 of these at most, and 20 GB of them together.
 
+The machine costs some time in each run, most of it at the start. We ran `everytest check` with 100 short tests of a page and one worker, in turns in the machine and in the folder you get without `machine`:
+
+| | In a folder | In the machine |
+|---|---|---|
+| The whole command | 6.2 s | 8.2 s |
+| All 100 tests | 6.0 s | 6.9 s |
+| The first test | 78 ms | 483 ms |
+
+Tests 1 to 25 took 42 % longer in the machine, and tests 51 to 100 took 3 to 4 % longer. Each number is the median of 8 runs, with the setup done before. The computer was an `ubuntu-24.04` runner of GitHub Actions with 4 processors (AMD EPYC 9V74), and the machine had as many, with 6144 MB. Node was 22.24 in the machine and 24 outside. Measured on 2 January 2027 with EveryTest at commit `7454654`.
+
 With `everytest check --on box`, the machine starts on [that computer](/docs/remote/) instead of yours, and what is kept of the setup stays there. That computer needs `/dev/kvm`, and nothing else.
 
 Where there is Docker or Podman, a container can take its place, also on a Mac:
@@ -140,7 +150,7 @@ sandbox:
 
 The image is yours to choose, and needs `sh`, `tar` and `gzip`. The setup runs in it once and is kept, as for the machine, for the last five setups; `docker image ls everytest-kept` shows them. `processors`, `memory`, `processes` and `minutes` are as above. `network` is `on` or `off`: with `on`, tests reach all that your computer reaches. A container cannot hold `disk` and `may-leave`, so it refuses them. With `network: on` and Docker, they reach a [service](#services) straight; with `off`, EveryTest passes on each question, which takes longer. It keeps tests from your files, but shares the kernel with your computer. Code that means harm belongs in `vm`.
 
-`plugin` can also be the path of a plugin of your own, which starts machines in another way, on your computer only. It is [a connection](/docs/write-a-connection/) that also has `sandbox` among its `kinds`.
+`plugin` can also be the path of a plugin of your own, which starts machines in another way, on your computer only. [Write a sandbox](/docs/write-a-sandbox/) says how.
 
 ## Write it for a project you do not know
 

@@ -221,25 +221,7 @@ async fn reach<'s>(
     if let Some(file) = &run.file {
         agree_to_commands(&place.machines, file)?;
     }
-    let mut problems = Vec::new();
-    let has_choice = place.machines.len() > 1;
-    for machine in place.machines {
-        match Link::open(&machine, run.file.as_deref(), &run.project, &run.root).await {
-            Ok(link) => {
-                if has_choice {
-                    problems.iter().for_each(|problem| tell(show, format!("  ! {problem}")));
-                    tell(show, format!("  Running on {}", machine.name));
-                }
-                run.machine = Some(machine);
-                run.link = Some(link);
-                break;
-            }
-            Err(trouble) => problems.push(trouble.to_string()),
-        }
-    }
-    if run.link.is_none() {
-        return Err(Error::Setup(problems.join("\n  ")));
-    }
+    run.connect_to_first(place.machines).await?;
     (run.config, run.overrides) = (options.config.clone(), options.overrides.clone());
     run.options = Some(options);
     run.given = given;
@@ -486,6 +468,25 @@ pub async fn attach(directory: &Path, show: &Show<'_>) -> Result<Ending> {
     run.finish().await
 }
 
+/// Shows the run with this address, which another computer began, as [`attach`] does. It can change neither the run nor the
+/// project here.
+pub async fn join(on: &str, address: &str, directory: &Path, show: &Show<'_>) -> Result<Ending> {
+    let is_name = |name: &str| !name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '-');
+    let (key, name) = address.rsplit_once('-').filter(|(key, name)| is_name(key) && is_name(name)).ok_or_else(|| {
+        Error::Setup(format!("\"{address}\" is not the address of a run: `everytest machine {on}` shows those that go on"))
+    })?;
+    let mut run = Run::new(on, on, directory, name.to_owned(), show)?;
+    (run.project.key, run.project.joins) = (key.to_owned(), Some(name.to_owned()));
+    let place = machines::find(on, &run.directory)?;
+    run.file = place.file;
+    if let Some(file) = &run.file {
+        agree_to_commands(&place.machines, file)?;
+    }
+    run.is_ordered = true;
+    run.connect_to_first(place.machines).await?;
+    run.finish().await
+}
+
 /// Runs tests on a machine whose connection breaks after so many replies, each time as in a crash.
 pub async fn check_breaking(
     machine: Machine,
@@ -593,6 +594,8 @@ struct Run<'s> {
     is_lost: bool,
     finished: Option<std::result::Result<bool, String>>,
     heard: String,
+    /// The path and hash of a result of which only a part came, as the connection broke.
+    arriving: Option<(String, String, Draft)>,
     show: &'s Show<'s>,
     /// After how many replies its connection breaks, to see what happens then.
     breaks: &'static [usize],
@@ -609,6 +612,7 @@ impl<'s> Run<'s> {
             name: root.file_name().map_or_else(|| "project".to_owned(), |name| name.to_string_lossy().into_owned()),
             directory: inside.components().map(|part| part.as_os_str().to_string_lossy()).collect::<Vec<_>>().join("/"),
             is_bound: false,
+            joins: None,
         };
         Ok(Self {
             on: on.to_owned(),
@@ -640,6 +644,7 @@ impl<'s> Run<'s> {
             is_lost: false,
             finished: None,
             heard: String::new(),
+            arriving: None,
             show,
             breaks: &[],
         })
@@ -649,6 +654,26 @@ impl<'s> Run<'s> {
         self.link = Some(Link::through(way, &machine.name, machine.is_windows, &self.project, &self.root).await?);
         self.machine = Some(machine);
         Ok(())
+    }
+
+    async fn connect_to_first(&mut self, machines: Vec<Machine>) -> Result<()> {
+        let show = self.show;
+        let mut problems = Vec::new();
+        let has_choice = machines.len() > 1;
+        for machine in machines {
+            match Link::open(&machine, self.file.as_deref(), &self.project, &self.root).await {
+                Ok(link) => {
+                    if has_choice {
+                        problems.iter().for_each(|problem| tell(show, format!("  ! {problem}")));
+                        tell(show, format!("  Running on {}", machine.name));
+                    }
+                    (self.machine, self.link) = (Some(machine), Some(link));
+                    return Ok(());
+                }
+                Err(trouble) => problems.push(trouble.to_string()),
+            }
+        }
+        Err(Error::Setup(problems.join("\n  ")))
     }
 
     /// Starts the services that tests in a sandbox find outside of it.
@@ -731,7 +756,10 @@ impl<'s> Run<'s> {
             _ = signal::ctrl_c() => true,
         };
         let ends_with_us = self.link.as_ref().is_some_and(|link| link.ends.is_sandbox() && !link.ends.stays());
-        if interrupted && !ends_with_us && self.is_ordered && self.finished.is_none() {
+        let is_going_on = interrupted && !ends_with_us && self.is_ordered && self.finished.is_none();
+        if is_going_on && self.project.joins.is_some() {
+            tell(show, format!("  The run on {} goes on", self.machine_name()));
+        } else if is_going_on {
             let stopped = tokio::select! {
                 stopped = timeout(Duration::from_secs(15), self.stop()) => matches!(stopped, Ok(Ok(()))),
                 _ = signal::ctrl_c() => false,
@@ -778,7 +806,9 @@ impl<'s> Run<'s> {
                 if !self.is_ordered {
                     return Err(Error::Setup(problem));
                 }
-                tell(show, format!("  ! {problem}. The run may go on there: `everytest attach` picks it up"));
+                let address = self.project.joins.as_ref().map(|run| format!(" --on {} {}-{run}", self.on, self.project.key));
+                let address = address.unwrap_or_default();
+                tell(show, format!("  ! {problem}. The run may go on there: `everytest attach{address}` picks it up"));
                 return Ok(Ending::Lost);
             }
             let minutes = since.elapsed().as_secs() / 60;
@@ -871,6 +901,9 @@ impl<'s> Run<'s> {
     }
 
     async fn send_files(&mut self) -> Attempt<()> {
+        if let Some(tells) = self.tells.clone() {
+            self.link()?.send(&Order::Pack(tells), &[]).await?;
+        }
         let show = self.show;
         let root = self.root.clone();
         let listing = tokio::task::spawn_blocking(move || Ok::<_, Error>((list(&root)?, scripts_that_stay(&root))));
@@ -1067,13 +1100,17 @@ impl<'s> Run<'s> {
         let ports: Vec<u16> = places.keys().copied().collect();
         let near = if is_apart { link.ends.reach(&ports).await } else { HashMap::new() };
         link.send(&Order::Open { ports, sign, near }, &[]).await?;
+        let (sender, pieces) = mpsc::channel(16);
+        let tunnel = Tunnel::new(places, sender);
         let unsure = loop {
-            if let (Answer::Open(unsure), _) = link.next().await? {
-                break unsure;
+            match link.next().await? {
+                (Answer::Open(unsure), _) => break unsure,
+                // Who waited for the port may be through it before the answer is.
+                (Answer::App(piece), bytes) => tunnel.take(piece, bytes),
+                _ => {}
             }
         };
-        let (sender, pieces) = mpsc::channel(16);
-        link.app = Some(Tunnel::new(places, sender));
+        link.app = Some(tunnel);
         self.pieces = Some(pieces);
         for port in unsure {
             tell(
@@ -1194,8 +1231,9 @@ impl<'s> Run<'s> {
                 continue;
             }
             if let Some((folder, _)) = record(&result.path) {
-                // Several machines have one record, which is made here.
-                if self.part.is_none() && folder.rsplit_once('/').is_some_and(|(all, _)| runs.strip_suffix('/') == Some(all)) {
+                // Several machines have one record, which is made here. That of a run to look at is with who began it.
+                let is_ours = self.part.is_none() && self.project.joins.is_none();
+                if is_ours && folder.rsplit_once('/').is_some_and(|(all, _)| runs.strip_suffix('/') == Some(all)) {
                     others.push((result, Left::Record));
                 }
                 continue;
@@ -1206,7 +1244,7 @@ impl<'s> Run<'s> {
             }
         }
         let ignored = ignored(&self.root, &changed.iter().map(|result| result.path.as_str()).collect::<Vec<_>>());
-        let (stay, changed): (Vec<_>, Vec<_>) = changed.into_iter().partition(|result| {
+        let (stay, mut changed): (Vec<_>, Vec<_>) = changed.into_iter().partition(|result| {
             ignored.contains(&result.path) || is_private(&result.path) && !self.sent.contains_key(&result.path)
         });
         let stay: Vec<_> = stay.iter().filter(|result| result.left != Left::Changed).map(|result| result.path.clone()).collect();
@@ -1217,6 +1255,13 @@ impl<'s> Run<'s> {
                     "  ! Not brought back, as Git ignores them and the config here names no such place for results: {}",
                     some(&stay)
                 ),
+            );
+        }
+        if self.project.joins.is_some() && !changed.is_empty() {
+            let names: Vec<_> = changed.drain(..).map(|result| result.path.clone()).collect();
+            tell(
+                show,
+                format!("  Tests on {} changed files, which stay as they are here: {}", self.machine_name(), some(&names)),
             );
         }
         let mut wanted = HashMap::new();
@@ -1235,7 +1280,7 @@ impl<'s> Run<'s> {
                 _ => {}
             }
             if self.is_free(&result.path, left) {
-                wanted.insert(result.path.clone(), left);
+                wanted.insert(result.path.clone(), (left, result.hash.clone()));
             }
         }
         if !twice.is_empty() {
@@ -1246,9 +1291,15 @@ impl<'s> Run<'s> {
             );
         }
         let (mut brought, mut is_known) = (Vec::new(), true);
-        let mut kept = if wanted.values().any(|left| *left == Left::Record) { self.expect_record().await } else { None };
-        self.link()?.send(&Order::Fetch(wanted.keys().cloned().collect()), &[]).await?;
-        let mut arriving: Option<(String, Draft)> = None;
+        let mut kept = if wanted.values().any(|(left, _)| *left == Left::Record) { self.expect_record().await } else { None };
+        // What had come of a record went with its arrival.
+        let goes_on = |path: &str, hash: &str| wanted.get(path).is_some_and(|(left, now)| now == hash && *left != Left::Record);
+        self.arriving.take_if(|(path, hash, _)| !goes_on(path, hash));
+        let begun = self.arriving.as_ref().map(|(path, _, draft)| (path.clone(), draft.size()));
+        let (first, from) = begun.unzip();
+        let others = wanted.keys().filter(|path| Some(*path) != first.as_ref()).cloned();
+        let paths = first.iter().cloned().chain(others).collect();
+        self.link()?.send(&Order::Fetch { paths, from: from.unwrap_or_default() }, &[]).await?;
         let (mut came, mut size) = (Instant::now(), 0);
         while !wanted.is_empty() {
             let answer = timeout_at(came + ARRIVING, self.link()?.next()).await;
@@ -1261,12 +1312,12 @@ impl<'s> Run<'s> {
                 .into());
             };
             let (Answer::Content { path, bytes: length, is_more }, bytes) = answer? else { continue };
-            let Some(left) = wanted.get(&path).copied() else { continue };
+            let Some((left, hash)) = wanted.get(&path).cloned() else { continue };
             came = Instant::now();
             if !is_more || length == 0 {
                 wanted.remove(&path);
             }
-            let begun = arriving.take().filter(|(of, _)| *of == path).map(|(_, draft)| draft);
+            let begun = self.arriving.take().filter(|(of, ..)| *of == path).map(|(.., draft)| draft);
             if length == 0 {
                 continue;
             }
@@ -1300,7 +1351,7 @@ impl<'s> Run<'s> {
                 );
             }
             if is_more {
-                arriving = Some((path, draft));
+                self.arriving = Some((path, hash, draft));
                 continue;
             }
             let folders = &self.link()?.folders;
@@ -1389,6 +1440,11 @@ impl<'s> Run<'s> {
             && ["Cannot find package", "Cannot find module"].iter().any(|text| self.heard.contains(text))
         {
             let folder = packages.trim_end_matches("node_modules/");
+            if self.tells.is_some() {
+                let place = "in a `node_modules` of the home directory, or in the image if they have one";
+                tell(show, format!("  ! Packages are not sent. The machines of the server have to have them: {place}"));
+                return Ok(());
+            }
             if self.is_apart {
                 tell(
                     show,

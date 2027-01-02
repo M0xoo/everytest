@@ -359,7 +359,7 @@ mod tests {
         assert_eq!([0, 1, 1000, 1001].map(|took| seconds(5, 5 + took)), [1, 1, 1, 2]);
         assert_eq!([0, 1, 60, 61].map(minutes), [0, 1, 1, 2]);
         assert_eq!([20, 60, 90].map(length), ["20 s", "1 min", "1 min 30 s"]);
-        let offer = Offer { processors: 2, memory: 4, start: 0.5, minute: 0.1, least: 0 };
+        let offer = Offer { processors: 2, memory: 4, start: 0.5, minute: 0.1, least: 0, problems: Vec::new() };
         assert_eq!([0, 30, 60].map(|seconds| most(&offer, seconds)), [500_000, 550_000, 600_000]);
         assert_eq!([0, 500_000, 550_000, 551_000].map(|cost| lasts(&offer, cost)), [0, 0, 30, 30]);
     }

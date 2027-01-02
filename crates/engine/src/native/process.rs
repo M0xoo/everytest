@@ -19,6 +19,7 @@ use super::{
     timers,
     value::{Fields, Flow, Native, Stop, Value},
 };
+use crate::node;
 
 pub const METHODS: &[&str] = &["bigint", "cwd", "hrtime", "kill", "nextTick", "uptime", "write"];
 
@@ -197,9 +198,21 @@ pub async fn exit(world: &Rc<World>) -> Vec<Stop> {
     problems
 }
 
+/// Says which Node there is, for tests that start one. It takes the environment to know it.
+pub fn name_node(world: &World) {
+    let Value::Object(environment) = &world.environment else { return };
+    let told = |name: &str| environment.get(name).map(|value| value.to_text().to_string());
+    let program = node::program(told(node::NAMED).as_deref());
+    let place = node::locate(&program, &told("PATH").unwrap_or_default(), &world.directory);
+    let place: Value = place.map_or(program, |place| place.to_string_lossy().into_owned()).into();
+    let Some(Value::Object(process)) = world.globals.get("process") else { return };
+    let executable: Value = std::env::current_exe().unwrap_or_default().to_string_lossy().as_ref().into();
+    let named = [("argv", Value::list([place.clone(), executable])), ("execPath", place)];
+    process.fields.borrow_mut().extend(named.map(|(name, value)| (Name::from(name), value)));
+}
+
 pub fn process(directory: &Path, environment: Value) -> Value {
     LazyLock::force(&START);
-    let executable: Value = std::env::current_exe().unwrap_or_default().to_string_lossy().as_ref().into();
     let directory: Value = directory.to_string_lossy().as_ref().into();
     let unsupported = |name: &'static str| (name, Value::pure(name, move |_| Err(Stop::gap(format_args!("process.{name}()")))));
     object([
@@ -208,9 +221,7 @@ pub fn process(directory: &Path, environment: Value) -> Value {
         ("arch", architecture().into()),
         ("pid", f64::from(std::process::id()).into()),
         ("ppid", f64::from(parent_id()).into()),
-        ("argv", Value::list([executable.clone(), executable.clone()])),
         ("execArgv", Value::list([])),
-        ("execPath", executable),
         ("version", format!("v{VERSION}").into()),
         ("versions", object([("node", VERSION.into())])),
         ("cwd", Value::pure("cwd", move |_| Ok(directory.clone()))),

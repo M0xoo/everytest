@@ -360,6 +360,10 @@ fn stroke(event: &KeyEvent) -> Option<Stroke> {
             let key = if key < ' ' { char::from(key as u8 + 0x60) } else { key };
             return Some(Stroke::Line(format!("await terminal.press({});", words::written(&format!("Control+{key}")))));
         }
+        // Off the Mac, Control is also the key of shortcuts.
+        Key::Command(key) if mods.ctrl && !mods.logo => {
+            return Some(Stroke::Line(format!("await terminal.press({});", words::written(&format!("Control+{key}")))));
+        }
         Key::Enter if !mods.shift && !mods.alt && !mods.ctrl => return Some(Stroke::Enter),
         Key::Enter => "Enter",
         Key::Tab => "Tab",
@@ -626,7 +630,7 @@ pub fn keys(state: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
     true
 }
 
-pub fn view(state: &State, paint: Paint, recording: &Recording, wide: f32, high: f32, lights: f32) -> El {
+pub fn view(state: &State, paint: Paint, recording: &Recording, (wide, high): (f32, f32), ends: (f32, f32)) -> El {
     let beside = if recording.hides_code { 0.0 } else { CODE.min(wide * 0.4) };
     let stage_wide = wide - beside;
     let mut body = row().w_full().h(high - TOP).shrink();
@@ -646,7 +650,7 @@ pub fn view(state: &State, paint: Paint, recording: &Recording, wide: f32, high:
     if beside > 0.0 {
         body = body.child(lines(paint, recording, beside, high - TOP));
     }
-    let mut all = col().size(wide, high).child(bar(paint, recording, lights)).child(body);
+    let mut all = col().size(wide, high).child(bar(paint, recording, ends)).child(body);
     if let Some(problem) = &recording.problem {
         all = all.child(
             row()
@@ -719,7 +723,7 @@ fn terminal(paint: Paint, recording: &Recording, wide: f32, high: f32) -> El {
     ))
 }
 
-fn bar(paint: Paint, recording: &Recording, lights: f32) -> El {
+fn bar(paint: Paint, recording: &Recording, (lights, right): (f32, f32)) -> El {
     let (name, example) =
         if recording.in_terminal { ("The command to run", "npm start") } else { ("The address of the page", "localhost:3000") };
     let mut kinds = row().gap(2.0).ml(8.0).shrink();
@@ -739,7 +743,7 @@ fn bar(paint: Paint, recording: &Recording, lights: f32) -> El {
         .w_full()
         .shrink()
         .pl(16.0f32.max(lights))
-        .pr(10.0)
+        .pr(right)
         .gap(8.0)
         .center_y()
         .window_drag()
@@ -1044,6 +1048,8 @@ pub fn entry(paint: Paint) -> El {
 
 #[cfg(test)]
 mod tests {
+    use rune::Mods;
+
     use super::*;
 
     #[test]
@@ -1053,6 +1059,18 @@ mod tests {
         assert_eq!(address(" acme.com "), "https://acme.com");
         assert_eq!(address("/cart"), "/cart");
         assert_eq!(address("http://acme.com"), "http://acme.com");
+    }
+
+    #[test]
+    fn control_and_a_letter_go_to_the_program() {
+        let code = |key, mods| match stroke(&KeyEvent { key, mods }) {
+            Some(Stroke::Line(line)) => line,
+            _ => String::new(),
+        };
+        let ctrl = Mods { ctrl: true, ..Mods::NONE };
+        assert_eq!(code(Key::Text("c".into()), ctrl), "await terminal.press('Control+c');");
+        assert_eq!(code(Key::Command('c'), Mods { cmd: true, ..ctrl }), "await terminal.press('Control+c');");
+        assert_eq!(code(Key::Command('c'), Mods { cmd: true, logo: true, ..Mods::NONE }), "");
     }
 
     #[test]

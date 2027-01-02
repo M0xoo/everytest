@@ -11,7 +11,10 @@ use std::{
 };
 
 use everytest_protocol::{PluginError, event::Event, machines::Wants, storage::Change};
-use futures_util::{Stream, stream::unfold};
+use futures_util::{
+    Stream, StreamExt, TryStreamExt,
+    stream::{iter, unfold},
+};
 use serde::{Deserialize, Serialize};
 use tokio::time::sleep;
 
@@ -29,13 +32,13 @@ use crate::{
     projects::{no_project, touched_project},
     secret::{hash, random},
     store::{Found, Large, changed, new, removed},
-    story::{Reason, Story, has_failed},
+    story::{Essence, Reason, Story, has_failed},
 };
 
 /// How much one run may take, events and pictures together.
 const MOST: u64 = 256 << 20;
 /// What stays free on the disk, in bytes: deleting takes room too, before it gives some back.
-const SPARE: u64 = 64 << 20;
+pub const SPARE: u64 = 64 << 20;
 /// How often one run may end or find its tests again, as all of it is read each time.
 const ROUNDS: usize = 100;
 /// How many fixes are told at once. More come once some of them are fixed.
@@ -54,6 +57,8 @@ const LONGEST: usize = 200;
 const MACHINES: usize = 100;
 /// How many entries are removed at once.
 const AT_ONCE: usize = 50;
+/// How many files with events are fetched at once. Each has up to 4 MB.
+const FETCHED: usize = 16;
 /// What the key of a machine begins with that tells about its run.
 pub const TELLER: &str = "everytest_run_";
 /// How long it may tell the rest after the longest run, in seconds.
@@ -63,7 +68,7 @@ const DAY: u64 = 24 * 60 * 60;
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Kept {
     pub id: String,
-    number: u64,
+    pub number: u64,
     pub project: String,
     pub branch: Option<String>,
     commit: Option<String>,
@@ -71,7 +76,10 @@ pub struct Kept {
     message: Option<String>,
     /// The address of the pull request that it tests.
     #[serde(default)]
-    pull: Option<String>,
+    pub pull: Option<String>,
+    /// The job that it came with, which proved its repository.
+    #[serde(default)]
+    pub job: Option<Running>,
     pub by: By,
     /// The id of the key that it came with.
     pub key: Option<String>,
@@ -115,11 +123,11 @@ impl Kept {
     }
 
     /// Whether events and pictures of it still count. One without machines of the server may be carried on with until somebody stops it.
-    fn takes_more(&self) -> bool {
+    pub fn takes_more(&self) -> bool {
         if self.wanted == 0 { !self.is_let_go } else { self.state == State::Running && !self.machines.is_empty() }
     }
 
-    fn takes_nothing(&self) -> Refused {
+    pub fn takes_nothing(&self) -> Refused {
         let problem = if self.state == State::Waiting { "has not begun" } else { "is over" };
         Refused::conflict(format!("this run {problem}"))
     }
@@ -269,6 +277,13 @@ struct Since {
     reason: Reason,
 }
 
+/// The newest finished run of the main branch, and why tests failed there.
+struct Main {
+    branch: &'static str,
+    run: String,
+    reasons: HashSet<Essence>,
+}
+
 /// A run, and where it is kept.
 pub struct Known {
     pub account: String,
@@ -337,7 +352,7 @@ fn short(text: String) -> String {
     if text.chars().count() > LONGEST { text.chars().take(LONGEST).collect() } else { text }
 }
 
-fn events(text: &str) -> impl Iterator<Item = Event> {
+pub fn events_in(text: &str) -> impl Iterator<Item = Event> {
     // A newer command may tell of something that is not known here.
     text.lines().filter_map(|line| serde_json::from_str(line).ok())
 }
@@ -365,11 +380,11 @@ impl Accounts {
         Ok(known)
     }
 
-    async fn has_room(&self, needed: u64) -> Result<(), Refused> {
+    pub async fn has_room(&self, needed: u64) -> Result<(), Refused> {
         if self.store.room().await?.is_none_or(|room| room >= needed) {
             return Ok(());
         }
-        Err(Refused::conflict("the disk of this server is almost full. Delete runs, or tell whoever runs it to make room"))
+        Err(Refused::conflict("the disk of this server is almost full. Tell whoever runs it to make room"))
     }
 
     /// Begins a run, or says how far it is.
@@ -413,6 +428,7 @@ impl Accounts {
                 commit: commit.clone(),
                 message: message.clone(),
                 pull: None,
+                job: key.job.clone(),
                 by: by.clone(),
                 key: key.id.clone(),
                 started,
@@ -509,7 +525,7 @@ impl Accounts {
             let mut is_finished = false;
             // It is carried on with, and finds tests that it had already.
             let mut is_again = false;
-            for event in events(text) {
+            for event in events_in(text) {
                 is_again |= run.tests > 0 && matches!(event, Event::Found { .. });
                 is_finished = matches!(event, Event::Finished { .. }) || is_finished && !matches!(event, Event::Began { .. });
                 run.hear(&event);
@@ -540,11 +556,19 @@ impl Accounts {
                 }
             }
             if is_first {
-                changes.extend(self.news(&account, &run, &[Happened::Started], &Details::default()).await?);
+                changes.extend(
+                    self.news(
+                        &account,
+                        &run,
+                        &[Happened::Started],
+                        &Details { is_over: has_ended.is_some(), ..Details::default() },
+                    )
+                    .await?,
+                );
             }
             if let Some((story, previous)) = has_ended {
                 let is_red = previous.as_ref().is_some_and(|previous| previous.state == State::Failed);
-                let details = Details { previous, failures: story.failures(), flaky: story.flaky() };
+                let details = Details { previous, failures: story.failures(), flaky: story.flaky(), is_over: true };
                 let happened = [
                     (Happened::Passed, run.state == State::Passed),
                     (Happened::Failed, run.state == State::Failed),
@@ -630,11 +654,12 @@ impl Accounts {
     /// All that happened in a run, with `text` as the last of it.
     async fn story(&self, id: &str, text: &str) -> Result<Story, PluginError> {
         let mut story = Story::default();
-        for (_, lines) in self.store.list::<Lines>(&format!("events/{id}/")).await? {
-            let text = self.store.bring(lines.value.text).await?;
-            events(&text).for_each(|event| story.hear(event));
+        let all = self.store.list::<Lines>(&format!("events/{id}/")).await?;
+        let mut texts = iter(all).map(|(_, lines)| self.store.bring(lines.value.text)).buffered(FETCHED);
+        while let Some(text) = texts.try_next().await? {
+            events_in(&text).for_each(|event| story.hear(event));
         }
-        events(text).for_each(|event| story.hear(event));
+        events_in(text).for_each(|event| story.hear(event));
         Ok(story)
     }
 
@@ -734,8 +759,10 @@ impl Accounts {
     pub async fn text(&self, reader: &Reader, id: &str) -> Result<String, Refused> {
         /// How many lines of a screen are printed. A long page has thousands.
         const SCREEN: usize = 100;
-        let run = self.read_by(reader, id).await?.run.value;
+        let Known { account, run, .. } = self.read_by(reader, id).await?;
+        let run = run.value;
         let story = self.story(id, "").await?;
+        let on_main = if run.failed > 0 { self.on_main(&account, &run).await? } else { None };
         let state = serde_json::to_value(run.state()).map_err(PluginError::internal)?;
         let mut text = format!("{} {}", run.project, state.as_str().unwrap_or_default());
         for (what, value) in [("branch", &run.branch), ("commit", &run.commit)] {
@@ -772,6 +799,17 @@ impl Accounts {
                     let _ = writeln!(text, "    {line}");
                 }
             }
+            if !reason.troubles.is_empty() {
+                let _ = writeln!(text, "  what else went wrong in the page:");
+                for trouble in &reason.troubles {
+                    let _ = writeln!(text, "    {trouble}");
+                }
+            }
+            if let Some(Main { branch, run, reasons }) = &on_main {
+                let too =
+                    if reasons.contains(&reason.essence()) { "fails for the same reason on" } else { "does not fail so on" };
+                let _ = writeln!(text, "  {too} {branch}: its newest run is {run}");
+            }
             if reason.tests > 1 {
                 let _ = writeln!(text, "  {} more failed for the same reason", reason.tests - 1);
             }
@@ -779,6 +817,22 @@ impl Accounts {
         }
         // Whoever sent the run chose the words, and they go to a terminal.
         Ok(text.replace(|letter: char| letter.is_control() && letter != '\n', ""))
+    }
+
+    /// What to compare a run with, if it is of another branch.
+    async fn on_main(&self, account: &str, run: &Kept) -> Result<Option<Main>, PluginError> {
+        const MAIN: [&str; 2] = ["main", "master"];
+        if run.branch.as_deref().is_none_or(|branch| MAIN.contains(&branch)) {
+            return Ok(None);
+        }
+        for main in MAIN {
+            if let Some(newest) = self.store.read::<Newest>(newest_key(account, &run.project, Some(main))).await? {
+                let Newest { run, reasons, .. } = newest.value;
+                let reasons = self.store.bring(reasons).await?.iter().map(|known| known.reason.essence()).collect();
+                return Ok(Some(Main { branch: main, run, reasons }));
+            }
+        }
+        Ok(None)
     }
 
     pub async fn picture(&self, reader: &Reader, id: &str, name: &str) -> Result<Vec<u8>, Refused> {
@@ -1017,7 +1071,7 @@ impl Accounts {
         for id in meant {
             self.forget(&id).await?;
         }
-        Ok(())
+        self.forget_packs(account, project).await
     }
 
     /// What lets an account count its runs from 1 again.

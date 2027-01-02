@@ -102,6 +102,7 @@ impl Plugin for Mails {
 
     async fn call(&self, session: &Session, action: &str, params: Option<&RawValue>) -> Result<Json> {
         let usage: Usage = params.map(|params| from_json(Some(params))).transpose()?.unwrap_or_default();
+        usage.refuse_lost(action)?;
         let bodies = |mails: Vec<Mail>| -> Vec<Value> { mails.into_iter().map(|mail| mail.body).collect() };
         match action {
             "link" => to_json(&link(session, &usage).await?),

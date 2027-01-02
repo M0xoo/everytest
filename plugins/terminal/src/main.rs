@@ -295,6 +295,9 @@ fn matcher_of<'a>(matcher: &str, usage: &'a Usage) -> Result<Check<'a>> {
             })
         }
         "toHaveStyle" => {
+            if let Some(lost) = usage.lost.iter().find(|lost| lost.action == matcher && lost.argument == 0) {
+                return Err(lost.refused());
+            }
             let wanted = wanted.as_object().ok_or_else(|| PluginError::invalid("expected a style"))?;
             Box::new(move |state| {
                 let found = find(state)?;

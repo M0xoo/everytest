@@ -149,6 +149,7 @@ impl Plugin for Databases {
 
     async fn call(&self, session: &Session, action: &str, params: Option<&serde_json::value::RawValue>) -> Result<Json> {
         let usage: Usage = params.map(|params| from_json(Some(params))).transpose()?.unwrap_or_default();
+        usage.refuse_lost(action)?;
         if action == VIEW {
             let lines = match &session.database {
                 Store::Sqlite { database, .. } => database.lock().unwrap().summary()?,

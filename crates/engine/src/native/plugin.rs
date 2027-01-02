@@ -12,7 +12,7 @@ use std::{
 
 use everytest_language::Name;
 use everytest_protocol::{
-    Action, ActionKind, END_FILM, FILM, Hello, Json, Manifest, Method, PROTOCOL_VERSION, PluginError, SCREENSHOT, Selected,
+    Action, ActionKind, END_FILM, FILM, Hello, Json, Lost, Manifest, Method, PROTOCOL_VERSION, PluginError, SCREENSHOT, Selected,
     SessionId, Setup, Shot, TYPING, Typed, Usage, VIEW, is_internal, mask::HIDDEN,
 };
 use serde_json::json;
@@ -152,7 +152,8 @@ impl Connection {
         if let Some(test) = world.test() {
             test.connections.borrow_mut().push(Rc::clone(&connection));
         }
-        let subject = Subject { connection: Rc::clone(&connection), target: Vec::new(), title: name.to_string() };
+        let subject =
+            Subject { connection: Rc::clone(&connection), target: Vec::new(), lost: Vec::new(), title: name.to_string() };
         Ok((connection, Value::Host(Rc::new(subject))))
     }
 
@@ -248,11 +249,22 @@ const LONGEST_OPENING: Duration = Duration::from_secs(600);
 pub struct Subject {
     connection: Rc<Connection>,
     target: Vec<(Name, Vec<serde_json::Value>)>,
+    lost: Vec<Lost>,
     title: String,
 }
 
 fn to_args(arguments: &[Value]) -> Vec<serde_json::Value> {
     arguments.iter().map(|argument| argument.to_json().unwrap_or_default()).collect()
+}
+
+/// What of it has no JSON, which a plugin could not know otherwise.
+fn lost(action: &str, arguments: &[Value]) -> Vec<Lost> {
+    let lost = arguments.iter().enumerate().flat_map(|(argument, value)| {
+        let mut found = Vec::new();
+        value.without_json("", &mut found);
+        found.into_iter().map(move |(field, value)| Lost { action: action.to_owned(), argument, field, value })
+    });
+    lost.collect()
 }
 
 /// The limit in the last argument, if that has one.
@@ -292,7 +304,8 @@ impl Subject {
         limit: Option<f64>,
     ) -> Flow<Value> {
         let target = self.target.iter().map(|(name, args)| Selected { name: name.to_string(), args: args.clone() }).collect();
-        let mut usage = Usage { target, args: to_args(arguments), not, timeout: 0 };
+        let mut usage = Usage { target, args: to_args(arguments), not, timeout: 0, lost: self.lost.clone() };
+        usage.lost.extend(lost(&action.name, arguments));
         let connection = &self.connection;
         let key = json!([connection.name.as_ref(), connection.session, action.name, usage]).to_string();
         usage.timeout = world.time_left(own_limit(arguments).or(limit));
@@ -368,7 +381,8 @@ impl Host for Subject {
             }
             let mut target = self.target.clone();
             target.push((Arc::clone(&method), to_args(&arguments)));
-            Ok(Value::Host(Rc::new(Self { connection: Rc::clone(&self.connection), target, title: title() })))
+            let lost = [self.lost.clone(), lost(&method, &arguments)].concat();
+            Ok(Value::Host(Rc::new(Self { connection: Rc::clone(&self.connection), target, lost, title: title() })))
         })
     }
 }

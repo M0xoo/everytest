@@ -615,6 +615,27 @@ impl Value {
         })
     }
 
+    /// What JSON has no place for, with where it is in this, such as `items[0].name`.
+    pub fn without_json(&self, place: &str, found: &mut Vec<(String, String)>) {
+        match self {
+            Self::List(items) => {
+                for (i, item) in items.borrow().iter().enumerate() {
+                    item.without_json(&format!("{place}[{i}]"), found);
+                }
+            }
+            Self::Object(object) => {
+                for (name, value) in object.shown() {
+                    let place = if place.is_empty() { name.to_string() } else { format!("{place}.{name}") };
+                    value.without_json(&place, found);
+                }
+            }
+            Self::Number(number) if number.is_finite() => {}
+            Self::Number(_) => found.push((place.to_owned(), self.show())),
+            _ if self.to_json().is_none() => found.push((place.to_owned(), self.show())),
+            _ => {}
+        }
+    }
+
     pub fn is_nothing(&self) -> bool {
         matches!(self, Self::Undefined | Self::Null)
     }

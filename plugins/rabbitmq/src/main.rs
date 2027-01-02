@@ -89,6 +89,7 @@ impl Plugin for Rabbitmq {
 
     async fn call(&self, space: &Space, action: &str, params: Option<&RawValue>) -> Result<Json> {
         let usage: Usage = params.map(|params| from_json(Some(params))).transpose()?.unwrap_or_default();
+        usage.refuse_lost(action)?;
         match action {
             "declare" => {
                 let queue = usage.args.first().and_then(Value::as_str);

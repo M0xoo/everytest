@@ -19,7 +19,7 @@ use serde_json::{Map, Value as Json, json};
 use tokio::{
     io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
     process::{Child, Command},
-    sync::{OnceCell, mpsc, oneshot},
+    sync::{Mutex, OnceCell, mpsc, oneshot},
 };
 
 use super::{
@@ -85,6 +85,8 @@ struct Helper {
     next: Cell<u64>,
     /// How often Node was given something to do. Until the next time, nothing changes there.
     turn: Cell<u64>,
+    /// Held by whoever asks what happened in Node. The next one waits, so that listeners run in the order of their events.
+    syncing: Mutex<()>,
     /// Whether Node does nothing until it is asked again.
     is_still: Cell<bool>,
     waiting: RefCell<HashMap<u64, oneshot::Sender<Flow<Value>>>>,
@@ -322,7 +324,8 @@ pub async fn read(world: &Rc<World>, values: &[Value]) -> Flow<()> {
 
 /// Takes over what happened in Node while the test waited. From here on nothing happens there until it waits again.
 pub async fn sync(world: &Rc<World>) -> Flow<()> {
-    let Some(helper) = world.bridge.helper.get() else { return Ok(()) };
+    let Some(helper) = world.bridge.helper.get().filter(|_| world.modules.uses_node.get()) else { return Ok(()) };
+    let _turn = helper.syncing.lock().await;
     let has_shared = || {
         let may_change = |shared: &Shared| !shared.is_library && shared.leaving.is_none() && !shared.is_let_go();
         !helper.buffers.borrow().is_empty() || helper.shared.borrow().values().any(may_change)
@@ -408,6 +411,7 @@ impl Helper {
             outgoing,
             next: Cell::default(),
             turn: Cell::default(),
+            syncing: Mutex::default(),
             is_still: Cell::default(),
             waiting: RefCell::default(),
             is_gone: Cell::default(),

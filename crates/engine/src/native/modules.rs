@@ -251,6 +251,8 @@ pub struct Modules {
     in_node: RefCell<HashSet<PathBuf>>,
     /// Whether the file that was read last, or what it imports, has to do with the clipboard.
     pub uses_clipboard: Cell<bool>,
+    /// Whether the test file reaches anything that lives in Node.
+    pub uses_node: Cell<bool>,
     /// The same for a network that is quiet, which takes all requests of a page to tell.
     pub awaits_quiet: Cell<bool>,
     /// The events that its pages have to tell from the start.
@@ -519,6 +521,7 @@ impl Modules {
         self.uses_clipboard.set(reached.iter().any(|(_, file)| is_about_clipboard(&file.source)));
         // What one file calls may be declared in any other, or belong to something that lives in Node.
         let has_remote = reached.iter().any(|(_, file)| file.uses_node(&self.in_node.borrow()));
+        self.uses_node.set(has_remote);
         let is_known = |name: &Name| {
             KNOWN_METHODS.contains(&**name)
                 || (has_remote && !browser::MISSING_METHODS.contains(&&**name))

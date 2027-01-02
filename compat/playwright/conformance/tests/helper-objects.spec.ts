@@ -133,6 +133,17 @@ test('sees what happens in a helper while the test waits', async ({ page }) => {
   shelf.close();
 });
 
+test('calls listeners in the order of what they hear', async ({ page }) => {
+  const entry = shelf.add('a');
+  const heard: string[] = [];
+  page.on('console', (message) => heard.push(message.text()));
+  const texts = Array.from({ length: 60 }, (_, at) => `${at}`);
+  await page.evaluate((texts) => texts.forEach((text) => console.log(text)), texts);
+  await expect.poll(() => heard.length).toBe(60);
+  expect(heard).toEqual(texts);
+  expect(entry.list).toEqual([]);
+});
+
 test('shares what a module exports and answers', () => {
   const before = counts.calls;
   const answer = count('x');

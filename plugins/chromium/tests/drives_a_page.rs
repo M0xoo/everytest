@@ -968,6 +968,22 @@ fn keys_wait_until_the_page_heard_where_the_caret_is() {
     }
 }
 
+/// A dialog gives the focus to its first field in the frame after the click that opens it.
+#[test]
+fn the_focus_a_test_sets_comes_after_the_one_a_click_leads_to() {
+    let mut plugin = Plugin::start();
+    let session = plugin.open();
+    let html = "<button onclick=\"requestAnimationFrame(() => second.focus())\">Open</button><input id=first><input id=second>\
+                <script>seen = []; for (const box of [first, second]) box.onfocus = () => seen.push(box.id)</script>";
+    for action in ["focus", "select_text"] {
+        plugin.call(session, "goto", page(html)).unwrap();
+        plugin.call(session, "click", json!({ "target": [{ "kind": "css", "value": "button" }] })).unwrap();
+        plugin.call(session, action, json!({ "target": [{ "kind": "css", "value": "#first" }] })).unwrap();
+        let seen = "() => new Promise((done) => requestAnimationFrame(() => setTimeout(() => done(seen))))";
+        assert_eq!(plugin.evaluate(session, seen), json!(["second", "first"]), "{action}");
+    }
+}
+
 /// Editors put the caret behind what was typed once they have drawn it, also when a key has moved it by then.
 #[test]
 fn a_key_that_moves_the_caret_waits_until_what_was_typed_is_drawn() {

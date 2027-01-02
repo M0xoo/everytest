@@ -99,3 +99,25 @@ test('a kept test goes on in its record, and what is left of it can be read afte
   expect(all).toHaveLength(2);
   expect(events(project, all[1]).at(-1)).toMatchObject({ event: 'finished', passed: true });
 });
+
+test('a failure has its picture when the page takes a while to draw it', async ({ project }) => {
+  project.write({
+    'a.spec.ts': `import { test } from 'everytest';
+test('fails', async ({ page }) => {
+  await page.setContent('<h1>Shop</h1>');
+  await page.evaluate(() => {
+    setTimeout(() => {
+      const end = Date.now() + 2000;
+      while (Date.now() < end);
+    });
+  });
+  throw new Error('on purpose');
+});
+`,
+  });
+  expect((await project.run([everytest, 'check'])).exitCode).toBe(1);
+  const [name] = records(project);
+  const pictures = events(project, name).filter(({ event }) => event === 'screen').map(({ shows }) => shows.file);
+  expect(pictures).toHaveLength(1);
+  expect(existsSync(project.at(`.everytest/runs/${name}/pictures/${pictures[0]}`))).toBe(true);
+});

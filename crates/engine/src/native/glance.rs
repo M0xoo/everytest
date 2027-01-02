@@ -19,6 +19,8 @@ use crate::event::{Event, Shown};
 const OFTEN: Duration = Duration::from_millis(250);
 /// A page that shows a dialog is not drawn until someone answers it.
 const PATIENCE: Duration = Duration::from_secs(1);
+/// There is no other picture of a failure, and a large one takes a while on a busy computer.
+const LAST: Duration = Duration::from_secs(5);
 
 /// Takes pictures for as long as `work` goes on.
 pub async fn during<T>(world: &World, test: &Rc<RunningTest>, work: impl Future<Output = T>) -> T {
@@ -38,17 +40,18 @@ pub async fn during<T>(world: &World, test: &Rc<RunningTest>, work: impl Future<
 
 /// Tells how the screen looks, unless it still looks the same. No step waits for a picture that nobody asked for.
 pub async fn take(world: &World, test: &RunningTest) {
-    tell(world, test, world.console.is_pictured()).await;
+    tell(world, test, world.console.is_pictured(), PATIENCE).await;
 }
 
 /// The same with a picture in any case, for a test that failed.
 pub async fn take_last(world: &World, test: &RunningTest) {
-    tell(world, test, true).await;
+    let has_dialog = test.last_call.borrow().as_ref().is_some_and(|last| last.page.has_dialog());
+    tell(world, test, true, if has_dialog { PATIENCE } else { LAST }).await;
 }
 
-async fn tell(world: &World, test: &RunningTest, wants_picture: bool) {
+async fn tell(world: &World, test: &RunningTest, wants_picture: bool, patience: Duration) {
     let at = tenths(test.started.elapsed());
-    let Ok(Some(shows)) = timeout(PATIENCE, look(world, test, wants_picture)).await else { return };
+    let Ok(Some(shows)) = timeout(patience, look(world, test, wants_picture, patience)).await else { return };
     let mut hasher = DefaultHasher::new();
     let (Shown::Picture(said) | Shown::File(said) | Shown::Text(said)) = &shows;
     said.hash(&mut hasher);
@@ -58,13 +61,13 @@ async fn tell(world: &World, test: &RunningTest, wants_picture: bool) {
     }
 }
 
-async fn look(world: &World, test: &RunningTest, wants_picture: bool) -> Option<Shown> {
+async fn look(world: &World, test: &RunningTest, wants_picture: bool, patience: Duration) -> Option<Shown> {
     let last = test.last_call.borrow().clone();
     if let Some(last) = last.filter(|last| wants_picture && !last.page.is_closed()) {
-        return last.page.glance(world).await.map(Shown::Picture);
+        return last.page.glance(world, patience).await.map(Shown::Picture);
     }
     let connection = test.connections.borrow().last().cloned()?;
-    connection.glance(world, wants_picture).await
+    connection.glance(world, wants_picture, patience).await
 }
 
 /// Like [`tenths`], as a longer number may come out of JSON as another one.

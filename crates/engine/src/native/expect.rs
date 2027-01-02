@@ -224,10 +224,11 @@ pub fn equals(received: &Value, expected: &Value, strict: bool) -> bool {
                     .all(|(name, value)| b.get(name).is_some_and(|other| equals(value, other, strict)))
             };
             // The expected side goes last, as it may hold values that stand for others.
-            let has_all = |a: &Fields, b: &Fields| {
-                a.iter().filter(|(name, value)| counts(name, value)).all(|(name, _)| b.contains_key(name))
-            };
-            (same_class || !strict) && has_all(&b, &a) && covers(&a, &b)
+            let has_all = b.iter().filter(|(name, value)| counts(name, value)).all(|(name, expected)| {
+                // What is undefined there is not looked at below.
+                a.get(name).is_some_and(|value| counts(name, value) || equals(value, expected, strict))
+            });
+            (same_class || !strict) && has_all && covers(&a, &b)
         }
         (Value::Regex(a), Value::Regex(b)) => a.source == b.source && a.flags == b.flags,
         (Value::Error(a), Value::Error(b)) => a.message == b.message,

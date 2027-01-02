@@ -28,8 +28,9 @@ use tokio::{net::TcpListener, sync::Mutex, time::sleep};
 use crate::{
     android, companion,
     failure::{Failure, Kind, Result},
+    ios,
     plugin::Plugin,
-    session::Session,
+    session::{Platform, Session},
 };
 
 pub struct Options {
@@ -56,7 +57,7 @@ pub struct Server {
     options: Options,
     listener: TcpListener,
     sessions: Sync<HashMap<String, Arc<Running>>>,
-    plugin: Mutex<Option<Arc<Plugin>>>,
+    plugins: Mutex<HashMap<&'static str, Arc<Plugin>>>,
     count: AtomicU64,
 }
 
@@ -109,8 +110,8 @@ fn wanted(body: &Value) -> Result<Map<String, Value>> {
 impl Server {
     pub async fn bind(options: Options) -> io::Result<Arc<Self>> {
         let listener = TcpListener::bind(SocketAddr::new(options.address, options.port)).await?;
-        let (sessions, plugin, count) = Default::default();
-        Ok(Arc::new(Self { options, listener, sessions, plugin, count }))
+        let (sessions, plugins, count) = Default::default();
+        Ok(Arc::new(Self { options, listener, sessions, plugins, count }))
     }
 
     pub fn address(&self) -> io::Result<SocketAddr> {
@@ -142,7 +143,7 @@ impl Server {
         for running in running {
             let _ = running.session.lock().await.end().await;
         }
-        if let Some(plugin) = self.plugin.lock().await.take() {
+        for (_, plugin) in self.plugins.lock().await.drain() {
             plugin.stop().await;
         }
     }
@@ -220,13 +221,13 @@ impl Server {
         }
     }
 
-    async fn plugin(&self) -> std::result::Result<Arc<Plugin>, PluginError> {
-        let mut plugin = self.plugin.lock().await;
-        if let Some(running) = plugin.as_ref().filter(|plugin| !plugin.is_gone()) {
+    async fn plugin(&self, name: &'static str) -> std::result::Result<Arc<Plugin>, PluginError> {
+        let mut plugins = self.plugins.lock().await;
+        if let Some(running) = plugins.get(name).filter(|plugin| !plugin.is_gone()) {
             return Ok(Arc::clone(running));
         }
-        let started = Arc::new(Plugin::start("android").await?);
-        *plugin = Some(Arc::clone(&started));
+        let started = Arc::new(Plugin::start(name).await?);
+        plugins.insert(name, Arc::clone(&started));
         Ok(started)
     }
 
@@ -234,24 +235,35 @@ impl Server {
         let not_created = |failure: Failure| Failure { kind: Kind::SessionNotCreated, ..failure };
         let mut wanted = wanted(body)?;
         let platform = wanted.get("platformName").and_then(Value::as_str).unwrap_or_default().to_owned();
-        if !platform.eq_ignore_ascii_case("android") {
-            return Err(Failure::new(
-                Kind::SessionNotCreated,
-                format!("the platformName `{platform}` is not supported yet; Android is"),
-            ));
-        }
+        let platform = match &*platform.to_lowercase() {
+            "android" => Platform::Android,
+            "ios" => Platform::Ios,
+            _ => {
+                let why = format!("the platformName `{platform}` is not supported yet; Android and iOS are");
+                return Err(Failure::new(Kind::SessionNotCreated, why));
+            }
+        };
         let count = self.count.fetch_add(1, Ordering::Relaxed) + 1;
         let title = wanted.remove("name").and_then(|name| name.as_str().map(ToOwned::to_owned));
         let title = title.unwrap_or_else(|| format!("session {count}"));
-        let options = android::options(&wanted, self.options.devices)?;
-        companion::place_image(&wanted)?;
-        let plugin = self.plugin().await.map_err(|error| not_created(error.into()))?;
+        let (name, options) = match platform {
+            Platform::Android => ("android", android::options(&wanted, self.options.devices)?),
+            Platform::Ios => ("ios", ios::options(&wanted, self.options.devices)?),
+        };
+        if platform == Platform::Android {
+            companion::place_image(&wanted)?;
+        }
+        let plugin = self.plugin(name).await.map_err(|error| not_created(error.into()))?;
         let setup = json!({ "directory": env::current_dir().unwrap_or_default(), "options": options });
         let setup = to_json(&setup).map_err(Failure::from)?;
         let phone = plugin.request(Ask::Open, None, None, Some(setup)).await.map_err(|error| not_created(error.into()))?;
         let phone = phone.as_u64().ok_or_else(|| Failure::new(Kind::SessionNotCreated, "the plugin did not open a session"))?;
-        let mut session = Session::new(plugin, phone, self.options.address.is_loopback());
-        if let Err(failure) = session.begin(&wanted).await {
+        let mut session = Session::new(platform, plugin, phone, self.options.address.is_loopback());
+        let begun = match platform {
+            Platform::Android => session.begin(&wanted).await,
+            Platform::Ios => session.begin_on_iphone(&wanted).await,
+        };
+        if let Err(failure) = begun {
             let _ = session.close().await;
             return Err(not_created(failure));
         }

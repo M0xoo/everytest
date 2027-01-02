@@ -43,8 +43,35 @@ jobs:
       - if: ${{ !cancelled() }}
         run: ../../../../target/release/everytest check
         working-directory: plugins/ios/tests/home
+  # The build that judges the self-tests, as in check.yml. On a Mac it takes 20 minutes, which `phone` has no time for
+  judge:
+    if: ${{ !github.event.pull_request.draft }}
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - id: known
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: target/selftest
+          key: selftest-${{ runner.os }}-${{ hashFiles('selftest/runner') }}
+      - if: steps.known.outputs.cache-hit != 'true'
+        run: node selftest/run.mjs --judge
+      # Only that of main is there for all, and at once, as a run of main may be stopped by the next.
+      - if: steps.known.outputs.cache-hit != 'true' && github.ref == 'refs/heads/main'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: target/selftest
+          key: selftest-${{ runner.os }}-${{ hashFiles('selftest/runner') }}
+      - run: tar -czf judge.tar.gz target/selftest
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: judge-macos
+          path: judge.tar.gz
+          retention-days: 1
   # a simulator that stands in for a real iPhone
   phone:
+    needs: judge
     if: ${{ !github.event.pull_request.draft }}
     runs-on: macos-15
     timeout-minutes: 45
@@ -54,10 +81,10 @@ jobs:
         with:
           node-version: 24
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          path: target/selftest
-          key: selftest-${{ runner.os }}-${{ hashFiles('selftest/runner') }}
+          name: judge-macos
+      - run: tar -xzf judge.tar.gz
       - run: examples/ios/app/build.sh
       - name: Start a simulator
         run: |

@@ -119,6 +119,50 @@ impl Gesture {
     }
 }
 
+impl Gesture {
+    /// One path after the other, each from where the finger comes down to where it is lifted, as `[x, y, milliseconds]`.
+    pub fn paths(&self) -> Result<Vec<Value>> {
+        let mut paths: Vec<Vec<Value>> = Vec::new();
+        let mut began = 0.0;
+        for Event { finger, kind, at, when } in &self.0 {
+            if *finger > 0 {
+                return Err(Failure::new(
+                    crate::failure::Kind::UnsupportedOperation,
+                    "more than one finger is not supported for iOS yet",
+                ));
+            }
+            if *kind == Kind::Down {
+                began = *when;
+                paths.push(Vec::new());
+            }
+            if let Some(path) = paths.last_mut() {
+                path.push(json!([at.0, at.1, (when - began).round()]));
+            }
+        }
+        Ok(paths.into_iter().map(|path| corners(path).into()).collect())
+    }
+}
+
+/// A path without the points on the way from one to the next. iOS adds those itself, and loses some that come too fast.
+fn corners(path: Vec<Value>) -> Vec<Value> {
+    let side = |step: &Value, index: usize| step[index].as_f64().unwrap_or_default();
+    let mut kept: Vec<Value> = Vec::new();
+    let mut steps = path.into_iter().peekable();
+    while let Some(step) = steps.next() {
+        let is_on_the_way = kept.last().zip(steps.peek()).is_some_and(|(before, after)| {
+            let part = (side(&step, 2) - side(before, 2)) / (side(after, 2) - side(before, 2));
+            [0, 1].into_iter().all(|index| {
+                let (from, to) = (side(before, index), side(after, index));
+                (from + (to - from) * part - side(&step, index)).abs() < 0.5
+            })
+        });
+        if !is_on_the_way {
+            kept.push(step);
+        }
+    }
+    kept
+}
+
 /// Moves over a part of an area, from its edge. `direction` is where the finger goes.
 pub fn across(area: &Area, direction: &str, part: f64) -> Result<Way> {
     let (x, y) = area.middle();
@@ -275,6 +319,32 @@ mod tests {
         let fingers: Vec<_> = gesture.0.iter().map(|event| (event.finger, event.kind)).collect();
         use Kind::{Down, Move, Up};
         assert_eq!(fingers, [(0, Down), (1, Down), (0, Move), (1, Move), (0, Up), (1, Up)]);
+    }
+
+    #[test]
+    fn tells_the_way_of_one_finger() {
+        let step = |kind: &str, x: u32, takes: u32| json!({ "type": kind, "x": x, "y": 5, "duration": takes });
+        let finger = json!({ "type": "pointer", "actions": [
+            step("pointerMove", 10, 0), { "type": "pointerDown" }, { "type": "pause", "duration": 300 }, { "type": "pointerUp" },
+            { "type": "pause", "duration": 50 }, step("pointerMove", 20, 0), { "type": "pointerDown" }, { "type": "pointerUp" },
+        ] });
+        let (gesture, _) = read(&json!([finger]), &HashMap::new()).unwrap();
+        let paths = gesture.paths().unwrap();
+        // The second touch has times of its own.
+        assert_eq!(
+            paths.iter().map(|path| path[0].clone()).collect::<Vec<_>>(),
+            [json!([10.0, 5.0, 0.0]), json!([20.0, 5.0, 0.0])]
+        );
+        assert_eq!(paths[0].as_array().unwrap().last().unwrap(), &json!([10.0, 5.0, 300.0]));
+        let (two, _) = read(&json!([finger, finger]), &HashMap::new()).unwrap();
+        assert!(two.paths().is_err());
+        let there_and_back = json!({ "type": "pointer", "actions": [
+            step("pointerMove", 10, 0), { "type": "pointerDown" }, step("pointerMove", 100, 600), step("pointerMove", 10, 500),
+            { "type": "pause", "duration": 200 }, { "type": "pointerUp" },
+        ] });
+        let (gesture, _) = read(&json!([there_and_back]), &HashMap::new()).unwrap();
+        let corners = json!([[10.0, 5.0, 0.0], [100.0, 5.0, 600.0], [10.0, 5.0, 1100.0], [10.0, 5.0, 1300.0]]);
+        assert_eq!(gesture.paths().unwrap(), [corners]);
     }
 
     #[test]

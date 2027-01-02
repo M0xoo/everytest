@@ -13,7 +13,7 @@ use crate::{
     failure::{Failure, Kind, Result},
     pointers::{Gesture, Way, across},
     predicate,
-    session::{ELEMENT, LAST, Session, text},
+    session::{ELEMENT, LAST, Platform, Session, text},
     tree::{Area, Node, Tree, tag},
     ui_selector::{self, Goal},
     xpath,
@@ -31,12 +31,12 @@ pub struct Seen {
     /// All windows, the active one first, with what cannot be seen as well.
     pub whole: Tree,
     /// Whether an element and all around it can be seen.
-    is_shown: Vec<bool>,
-    display: Area,
-    rotation: u64,
-    all_windows: bool,
-    with_hidden: bool,
-    only_important: bool,
+    pub is_shown: Vec<bool>,
+    pub display: Area,
+    pub rotation: u64,
+    pub all_windows: bool,
+    pub with_hidden: bool,
+    pub only_important: bool,
 }
 
 /// The attributes that are there for every element, and the letter that stands for them.
@@ -282,7 +282,7 @@ impl Seen {
                 self.known_again(&told, found)
             }
             "-android predicate string" => {
-                let predicate = predicate::read(value)?;
+                let predicate = predicate::read(value, known)?;
                 let told = self.told(around.unwrap_or(0));
                 let found = (1..told.nodes.len()).filter(|node| predicate.fits(&told.nodes[*node])).collect();
                 self.known_again(&told, found)
@@ -290,7 +290,7 @@ impl Seen {
             "-android class chain" => {
                 let told = self.told(0);
                 let from = around.map_or(Some(0), |outer| told.by_key(&self.whole.nodes[outer].key));
-                self.known_again(&told, from.map_or(Ok(Vec::new()), |from| predicate::follow(&told, value, from))?)
+                self.known_again(&told, from.map_or(Ok(Vec::new()), |from| predicate::follow(&told, value, from, known))?)
             }
             other => return Err(Failure::selector(format!("the locator strategy `{other}` is not supported for Android"))),
         })
@@ -1551,6 +1551,10 @@ impl Session {
 
     /// Leaves the device as the capabilities say.
     pub async fn end(&mut self) -> Result<()> {
+        // Its plugin ends the app itself.
+        if self.platform == Platform::Ios {
+            return self.close().await;
+        }
         let is = |name: &str| self.capabilities[format!("appium:{name}")] == true;
         if let Some(package) = self.package.clone() {
             let stays = (is("noReset") || is("dontStopAppOnReset")) && !is("shouldTerminateApp");

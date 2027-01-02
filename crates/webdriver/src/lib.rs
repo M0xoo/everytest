@@ -3,6 +3,7 @@
 mod android;
 mod companion;
 mod failure;
+mod ios;
 mod plugin;
 mod pointers;
 mod predicate;

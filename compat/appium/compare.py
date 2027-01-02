@@ -1,6 +1,7 @@
 """Runs the same tests of Appium's client with Appium's server and with EveryTest, and compares what both say.
 
     compare.py --device emulator-5554 --everytest PATH --appium PATH [--rounds 1] [--tests test_moving.py]
+    compare.py --platform ios --device UDID --everytest PATH --appium PATH
 
 A test has to end the same way with both, and to hear the same answers. That does not show that anything happened, so every
 command that changes something is also proven by its effect, which is read from outside of both: it is the same each time, and
@@ -32,14 +33,20 @@ UNPREPARED = "the preparation failed"
 
 SWALLOWING = 4743
 # These come first, as their sessions need the device for themselves.
-TESTS = ["test_sessions.py", "test_fingers.py", "test_effects.py", "test_moving.py", "test_web.py", "test_android.py"]
-WITHOUT_EFFECTS = "test_android.py"
+TESTS = {
+    "android": ["test_sessions.py", "test_fingers.py", "test_effects.py", "test_moving.py", "test_web.py", "test_android.py"],
+    "ios": ["test_sessions.py", "test_effects.py", "test_reads.py"],
+}
+WITHOUT_EFFECTS = ("test_android.py", "test_reads.py")
+NAMES = {"android": "Android", "ios": "iOS"}
 MOVING = "test_moving["
 PROVEN_BY_EFFECT = ("test_session[", "test_session_that_ends[", "test_effect[", "test_effect_of_a_finger[", "test_web_effect", MOVING)
 # These are right when nothing happens, so a server that does nothing cannot be caught with them.
 LEAVES_ALONE = "[leaves alone: "
 # These are a keyboard themselves for a moment.
 TAKES_KEYBOARD = ("test_effect[type", "test_effect[performEditorAction")
+# On iOS, Appium types while the keyboard is still coming up, and sometimes after.
+TYPES_ON_IOS = "test_effect[send keys"
 READS = ("queryAppState", "isAppInstalled", "isKeyboardShown", "isLocked", "getCurrent", "pullFile")
 
 
@@ -88,7 +95,7 @@ class Swallowing(http.server.BaseHTTPRequestHandler):
 
 def start(name, options, folder):
     command = {
-        "Appium": [options.appium, "--address", "127.0.0.1", "--port", str(PORTS[name]), "--log-level", "error", "--allow-insecure", "uiautomator2:adb_shell,uiautomator2:chromedriver_autodownload"],
+        "Appium": [options.appium, "--address", "127.0.0.1", "--port", str(PORTS[name]), "--log-level", "error", *(["--allow-insecure", "uiautomator2:adb_shell,uiautomator2:chromedriver_autodownload"] if options.platform == "android" else [])],
         "EveryTest": [options.everytest, "appium", "--port", str(PORTS[name])],
     }[name]
     server = subprocess.Popen(command, stdout=open(folder / f"{name}.log", "w"), stderr=subprocess.STDOUT)
@@ -113,16 +120,23 @@ def on_keyboard(name, said):
     return said
 
 
+def without_haste(said):
+    """What was typed on iOS, as if the keyboard had been there from the first letter."""
+    came = lambda state: sorted(state["log"], key=lambda line: line != "keyboard")
+    return {key: {**state, "log": came(state)} if "no keyboard" not in state["log"] else state for key, state in said.items()}
+
+
 def run(name, options, folder, tests, swallows=False):
     report, said = folder / "report.xml", folder / "said.jsonl"
     report.unlink(missing_ok=True)
     said.unlink(missing_ok=True)
     env = {**os.environ, "SERVER": f"http://127.0.0.1:{SWALLOWING if swallows else PORTS[name]}", "SWALLOWS": str(int(swallows)), "DEVICE": options.device, "SAID": str(said)}
-    command = [sys.executable, "-m", "pytest", "-v", "-p", "no:cacheprovider", f"--junitxml={report}", "--tb=short", *tests]
+    command = [sys.executable, "-m", "pytest", "-v", "-p", "no:cacheprovider", f"--junitxml={report}", "--tb=short", "--confcutdir=.", *tests]
     server = start(name, options, folder)
+    began = time.monotonic()
     try:
         with open(folder / "tests.log", "w") as log:
-            tests = subprocess.Popen(command, cwd=HERE, env=env, stdout=log, stderr=subprocess.STDOUT)
+            tests = subprocess.Popen(command, cwd=HERE if options.platform == "android" else HERE / "ios", env=env, stdout=log, stderr=subprocess.STDOUT)
             try:
                 tests.wait(2400)
             except subprocess.TimeoutExpired:
@@ -132,6 +146,7 @@ def run(name, options, folder, tests, swallows=False):
     finally:
         server.terminate()
         server.wait(30)
+        print(f"{name}{' that does nothing' if swallows else ''}: {(time.monotonic() - began) / 60:.1f} minutes", file=sys.stderr, flush=True)
     if not report.exists():
         raise SystemExit(f"no tests ran with {name}:\n{(folder / 'tests.log').read_text()}\n{(folder / f'{name}.log').read_text()[-20000:]}")
     answers = dict(json.loads(line) for line in said.read_text().splitlines()) if said.exists() else {}
@@ -146,16 +161,29 @@ def run(name, options, folder, tests, swallows=False):
             "why": "" if failure is None else f"{lines[-1] if lines else ''} " + failure.get("message", "").split("\n")[0][:900],
             "id": f"{case.get('classname')}.py::{case.get('name')}",
             "seconds": float(case.get("time")),
-            "said": on_keyboard(name, answers.get(case.get("name"), {})) if case.get("name").startswith(TAKES_KEYBOARD) else answers.get(case.get("name"), {}),
+            "said": answers.get(case.get("name"), {}),
         }
+        if case.get("name").startswith(TAKES_KEYBOARD):
+            found[case.get("name")]["said"] = on_keyboard(name, found[case.get("name")]["said"])
+        if options.platform == "ios" and case.get("name").startswith(TYPES_ON_IOS):
+            found[case.get("name")]["said"] = without_haste(found[case.get("name")]["said"])
+    slowest = sorted(found, key=lambda test: -found[test]["seconds"])[:8]
+    print(f"  {len(found)} tests, the slowest: " + ", ".join(f"{test} {found[test]['seconds']:.0f} s" for test in slowest), file=sys.stderr, flush=True)
     return found
+
+
+def run_all(name, options, folder, tests, swallows=False):
+    """One after the other, so that no part takes its time from another."""
+    alone = [file for file in tests if file == "test_web.py"]
+    groups = [[file for file in tests if file not in alone], alone]
+    return {test: found for group in groups if group for test, found in run(name, options, folder, group, swallows).items()}
 
 
 def parts(key, appium, everytest):
     """Where two answers part, as the beginning of a page source says nothing."""
     told = [json.dumps(answer, ensure_ascii=False) for answer in (appium, everytest)]
     same = len(os.path.commonprefix(told))
-    return f"\n    {key}\n" + "\n".join(f"      {name:9} {text[max(0, same - 80):same + 1200]}" for name, text in zip(PORTS, told))
+    return f"\n    {key}\n" + "\n".join(f"      {name:9} {text[max(0, same - 80):same + (1200 if key != "source" else 30000)]}" for name, text in zip(PORTS, told))
 
 
 # How far two effects may be apart: tools round to a pixel in their own way, and a list that was flung comes to
@@ -250,23 +278,24 @@ def unproven(test, rounds, swallowed):
     return None
 
 
-def board(good):
+def board(good, platform):
     """Which of the calls that real projects make are proven, by call, by use and by project. `used.json` has a number for each project."""
     used = json.loads((HERE / "used.json").read_text())
     fits = lambda name: [test for test in good if fnmatch.fnmatchcase(test, name.replace("[", "[[]"))]
     for call in used:
-        call["good"] = bool(call["proof"]) and all(fits(name) and all(good[test] for test in fits(name)) for name in call["proof"])
-    android = [call for call in used if call.get("only") != "iOS"]
-    proven = [call for call in android if call["good"]]
+        proof = call["proof"] if platform == "android" else call.get("proof on iOS", [])
+        call["good"] = bool(proof) and all(fits(name) and all(good[test] for test in fits(name)) for name in proof)
+    known = [call for call in used if call.get("only") in (None, NAMES[platform])]
+    proven = [call for call in known if call["good"]]
     uses = lambda calls: sum(sum(call["uses"]) for call in calls)
     projects = range(len(used[0]["uses"]))
-    whole = [project for project in projects if all(call["good"] for call in android if call["uses"][project])]
-    print(f"\nOf the calls in the tests of {len(projects)} projects, proven on Android: {len(proven)} of {len(android)}")
-    print(f"By use: {uses(proven)} of {uses(android)}")
-    print(f"Projects of which every call is proven, apart from those that only iPhones have: {len(whole)} of {len(projects)}")
+    whole = [project for project in projects if all(call["good"] for call in known if call["uses"][project])]
+    print(f"\nOf the calls in the tests of {len(projects)} projects, proven on {NAMES[platform]}: {len(proven)} of {len(known)}")
+    print(f"By use: {uses(proven)} of {uses(known)}")
+    print(f"Projects of which every call is proven, apart from those that only the other system has: {len(whole)} of {len(projects)}")
     tell = lambda calls: ", ".join(f"{call['call']} ({sum(count > 0 for count in call['uses'])})" for call in calls)
-    print(f"Not proven, and in how many projects: {tell(call for call in android if not call['good'])}")
-    print(f"Only on iPhones, not looked at here: {tell(call for call in used if call not in android)}")
+    print(f"Not proven, and in how many projects: {tell(call for call in known if not call['good'])}")
+    print(f"Only on the other system, not looked at here: {tell(call for call in used if call not in known)}")
 
 
 # What EveryTest does in another way, and why. It is never counted as proven.
@@ -305,25 +334,39 @@ def judge(tests, rounds, swallowed):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--platform", choices=NAMES, default="android")
     parser.add_argument("--device", required=True)
     parser.add_argument("--everytest", required=True)
     parser.add_argument("--appium", required=True)
     parser.add_argument("--rounds", type=int, default=1)
-    parser.add_argument("--tests", nargs="+", default=TESTS)
+    parser.add_argument("--tests", nargs="+")
+    parser.add_argument("--minutes", type=int, default=1000, help="after these it only tells what it has, and looks no further at what differs")
     options = parser.parse_args()
+    began = time.monotonic()
+    options.tests = options.tests or TESTS[options.platform]
     names = list(PORTS)
     proxy = http.server.ThreadingHTTPServer(("127.0.0.1", SWALLOWING), Swallowing)
     threading.Thread(target=proxy.serve_forever, daemon=True).start()
     with tempfile.TemporaryDirectory() as folder:
         folder = Path(folder)
+        for name in names if options.platform == "ios" else []:
+            # Without this nearly nothing would be compared, and only after an hour.
+            first = run(name, options, folder, ["test_sessions.py::test_session[app]"])["test_session[app]"]
+            if first["ends"] != "passes":
+                raise SystemExit(f"{name} cannot install and start the app, so nothing is compared: {first['why']}")
         orders = [names if index % 2 == 0 else names[::-1] for index in range(options.rounds)]
-        rounds = [{name: run(name, options, folder, options.tests) for name in order} for order in orders]
-        swallowed = run("EveryTest", options, folder, [tests for tests in options.tests if tests != WITHOUT_EFFECTS], swallows=True)
+        rounds = [{name: run_all(name, options, folder, options.tests) for name in order} for order in orders]
+        swallowed = run_all("EveryTest", options, folder, [tests for tests in options.tests if tests not in WITHOUT_EFFECTS], swallows=True)
         # Whether that is Appium's own doing only shows when it does the same thing more often.
         passed = [test for test in rounds[0]["Appium"] if test.startswith(PROVEN_BY_EFFECT) and all(tests[name].get(test, {}).get("ends") == "passes" for tests in rounds for name in names)]
         differing, _, own = judge(passed, rounds, swallowed)
         again = [rounds[0]["Appium"][test]["id"] for test in {**differing, **own}]
-        looks = [{name: run(name, options, folder, again) for name in order} for order in (names, names[::-1], names)] if again else []
+        looks = []
+        for order in (names, names[::-1], names) if again else []:
+            if time.monotonic() - began > options.minutes * 60:
+                print(f"No time was left to look at these more than {len(rounds) + len(looks)} times: {', '.join(again)}")
+                break
+            looks.append({name: run(name, options, folder, again) for name in order})
     everyone = {**{name: rounds + looks for name in names}, "EveryTest that does nothing": [{"EveryTest that does nothing": swallowed}]}
     unprepared = {test: f"with {name}: {found['why']}" for name, runs in everyone.items() for tests in runs for test, found in tests[name].items() if UNPREPARED in found["why"]}
     different, stumbles = {}, {}
@@ -376,7 +419,7 @@ def main():
     if unprepared:
         print(f"Not decided, as the preparation failed: {len(unprepared)}")
     if len(options.tests) > 1:
-        board({test: not any(test in bad for bad in (different, same_verdict, own, unprepared)) for test in known})
+        board({test: not any(test in bad for bad in (different, same_verdict, own, unprepared)) for test in known}, options.platform)
     return 1 if different or same_verdict or unprepared else 0
 
 

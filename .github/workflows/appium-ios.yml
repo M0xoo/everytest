@@ -1,0 +1,62 @@
+name: Appium on iOS
+# The same tests against Appium's server and against ours. Macs are expensive: only for what can break it
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+    paths: [crates/webdriver/**, crates/cli/src/appium.rs, plugins/ios/**, compat/appium/compare.py, compat/appium/requirements.txt, compat/appium/ios/**, .github/workflows/appium-ios.yml]
+  workflow_dispatch:
+    inputs:
+      rounds:
+        description: How often each server runs the tests, in turns
+        default: "1"
+permissions:
+  contents: read
+concurrency:
+  group: appium-ios-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+jobs:
+  ios:
+    if: ${{ !github.event.pull_request.draft }}
+    runs-on: macos-15
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: ios
+          save-if: false
+      - run: cargo build --release --locked -p everytest -p everytest-ios
+      - run: compat/appium/ios/build.sh
+      - name: Install Appium and its client
+        run: |
+          mkdir "$RUNNER_TEMP/appium" && cd "$RUNNER_TEMP/appium"
+          npm init -y > /dev/null
+          npm install --no-audit --no-fund appium@4.1.0 appium-xcuitest-driver@13.17.9
+          python3 -m venv "$RUNNER_TEMP/python"
+          "$RUNNER_TEMP/python/bin/pip" install -q -r "$GITHUB_WORKSPACE/compat/appium/requirements.txt"
+      - name: Start a simulator
+        run: |
+          device=$(xcrun simctl list devices available --json | jq -r '[.devices | to_entries | sort_by(.key) | reverse[] | .value[] | select(.name | startswith("iPhone"))][0].udid')
+          xcrun simctl bootstatus "$device" -b
+          echo "DEVICE=$device" >> "$GITHUB_ENV"
+      # Otherwise the first session does it, and its time is taken from the tests
+      - name: Build what Appium runs in the simulator
+        continue-on-error: true
+        timeout-minutes: 25
+        run: |
+          read -r version name < <(xcrun simctl list devices available --json | jq -r --arg device "$DEVICE" '.devices | to_entries[] | (.key | sub(".*iOS-"; "") | gsub("-"; ".")) as $version | .value[] | select(.udid == $device) | "\($version) \(.name)"')
+          "$RUNNER_TEMP/appium/node_modules/.bin/appium" driver run xcuitest build-wda -- --sdk="$version" --name="$name"
+        env:
+          APPIUM_HOME: ${{ runner.temp }}/appium
+      - name: Compare
+        run: >
+          "$RUNNER_TEMP/python/bin/python" compat/appium/compare.py --platform ios --device "$DEVICE" --rounds "$ROUNDS" --minutes 80
+          --everytest "$GITHUB_WORKSPACE/target/release/everytest"
+          --appium "$RUNNER_TEMP/appium/node_modules/.bin/appium" | tee -a "$GITHUB_STEP_SUMMARY"
+        shell: bash
+        env:
+          ROUNDS: ${{ inputs.rounds || '1' }}
+          APPIUM_HOME: ${{ runner.temp }}/appium

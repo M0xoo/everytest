@@ -85,6 +85,14 @@ impl Tree {
         text
     }
 
+    /// The source with one more element around all others.
+    pub fn source_in(&self, outer: &str) -> String {
+        let mut text = format!("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<{outer}>\n");
+        self.write(0, 1, &mut text);
+        let _ = writeln!(text, "</{outer}>");
+        text
+    }
+
     fn write(&self, index: usize, depth: usize, text: &mut String) {
         let node = &self.nodes[index];
         let space = "  ".repeat(depth);

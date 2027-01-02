@@ -42,6 +42,7 @@
 + (id)sharedDevice;
 - (id<Accessibility>)accessibilityInterface;
 - (id<Snapshot>)rootElementSnapshot;
+- (id)accessibilityElement;
 - (int)processIdentifier;
 + (NSSet *)axAttributesForElementSnapshotKeyPaths:(NSArray *)paths isMacOS:(BOOL)isMacOS;
 - (id)initForTouchAtPoint:(CGPoint)point offset:(double)offset;
@@ -70,6 +71,8 @@ static const NSTimeInterval QUICKEST_TAP = 0.06;
     NSInteger _changes;
     /// Whether what was seen last was not asked for yet.
     BOOL _isFresh;
+    /// The app of the last look, if the system told all of it at once.
+    id<Snapshot> _whole;
 }
 
 static void ignore(id self, SEL name, id notification, id element, id payload) {
@@ -100,6 +103,7 @@ static void ignore(id self, SEL name, id notification, id element, id payload) {
     if ([what isEqual:@"type"]) return [self type:asked[@"text"]];
     if ([what isEqual:@"key"]) return [self key:asked[@"key"] modifiers:[asked[@"modifiers"] unsignedIntegerValue]];
     if ([what isEqual:@"prefer"]) return [self prefer:asked[@"settings"]];
+    if ([what isEqual:@"tell"]) return [self tell:asked[@"of"]];
     if ([what isEqual:@"turn"]) return [self turn:[asked[@"orientation"] integerValue]];
     [NSException raise:@"Unknown" format:@"unknown request %@", what];
     return nil;
@@ -122,7 +126,10 @@ static void ignore(id self, SEL name, id notification, id element, id payload) {
 - (NSDictionary *)describeAll:(id)element {
     BOOL isRefused = NO;
     id<Snapshot> whole = [self ask:element depth:INT_MAX isRefused:&isRefused];
-    if (whole) return [self describe:whole];
+    if (whole) {
+        _whole = whole;
+        return [self describe:whole];
+    }
     // One part whose process has ended is enough for that. The home screen has one after a long press on the status bar.
     id<Snapshot> top = isRefused ? [self ask:element depth:1 isRefused:&isRefused] : nil;
     if (!top) return nil;
@@ -133,12 +140,42 @@ static void ignore(id self, SEL name, id notification, id element, id payload) {
         if (part) [children addObject:part];
     }
     told[@"children"] = children;
+    _whole = nil;
     return told;
 }
 
 - (NSArray *)partsOf:(id)element {
     id children = *(__unsafe_unretained id *)dlsym(RTLD_DEFAULT, "XC_kAXXCAttributeChildren");
     return [_accessibility attributesForElement:element attributes:@[ children ] error:nil][children];
+}
+
+/// What the system itself calls visible and accessible, for elements of the last look: each a list of positions, from the
+/// app inwards. It is asked one by one, as a look with all of it takes seconds. Nothing where the system does not say, or
+/// where the time was over.
+- (id)tell:(NSArray<NSArray *> *)paths {
+    void *visible = dlsym(RTLD_DEFAULT, "XC_kAXXCAttributeIsVisible");
+    void *accessible = dlsym(RTLD_DEFAULT, "XC_kAXXCAttributeIsElement");
+    NSMutableDictionary<NSString *, id> *names = [NSMutableDictionary new];
+    if (visible) names[@"visible"] = *(__unsafe_unretained id *)visible;
+    if (accessible) names[@"accessible"] = *(__unsafe_unretained id *)accessible;
+    NSDate *end = [NSDate dateWithTimeIntervalSinceNow:5];
+    NSMutableArray *told = [NSMutableArray new];
+    for (NSArray *path in paths) {
+        id element = _whole;
+        for (NSNumber *position in path) {
+            NSArray *children = [element children];
+            element = position.unsignedIntegerValue < children.count ? children[position.unsignedIntegerValue] : nil;
+        }
+        NSMutableDictionary *about = [NSMutableDictionary new];
+        if (names.count && end.timeIntervalSinceNow > 0 && [element respondsToSelector:@selector(accessibilityElement)]) {
+            NSDictionary *said = [_accessibility attributesForElement:[element accessibilityElement] attributes:names.allValues error:nil];
+            [names enumerateKeysAndObjectsUsingBlock:^(NSString *name, id key, BOOL *stop) {
+              if (said[key]) about[name] = @([said[key] boolValue]);
+            }];
+        }
+        [told addObject:about];
+    }
+    return told;
 }
 
 /// An app that is just starting or busy does not answer; the next look may.
@@ -162,6 +199,7 @@ static void ignore(id self, SEL name, id notification, id element, id payload) {
 }
 
 - (void)update {
+    _whole = nil;
     NSDictionary *seen = [self see];
     if (!_seen || ![seen isEqual:_seen]) _changes++;
     _seen = seen;

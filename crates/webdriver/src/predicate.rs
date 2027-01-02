@@ -6,7 +6,6 @@ use regress::Regex;
 use unicode_normalization::{UnicodeNormalization, char::is_combining_mark};
 
 use crate::{
-    android,
     failure::{Failure, Result},
     tree::{Node, Tree},
     ui_selector::whole,
@@ -69,11 +68,15 @@ const TEXTS: &[&str] = &[
     "content-desc",
     "error",
     "hint",
+    "label",
+    "name",
     "package",
     "pane-title",
     "resource-id",
     "text",
     "tooltip-text",
+    "type",
+    "value",
 ];
 
 const RESERVED: &[&str] = &[
@@ -204,9 +207,13 @@ impl Predicate {
     }
 }
 
+/// What the source calls an attribute that a test may call something else as well.
+pub type Known = fn(&str) -> Option<&'static str>;
+
 struct Reader<'a> {
     text: &'a str,
     rest: &'a str,
+    known: Known,
 }
 
 impl<'a> Reader<'a> {
@@ -369,8 +376,7 @@ impl<'a> Reader<'a> {
             Some(_) => return Err(self.wrong("a value was expected")),
             None => {
                 let side = SIDES.iter().position(|side| *side == word).map(Term::Side);
-                let known =
-                    || if word == "index" { Some("index") } else { android::known(word).filter(|name| *name != "bounds") };
+                let known = || if word == "index" { Some("index") } else { (self.known)(word).filter(|name| *name != "bounds") };
                 side.or_else(|| known().map(Term::Attribute))
                     .ok_or_else(|| self.wrong(&format!("the attribute `{word}` is not known here")))?
             }
@@ -449,8 +455,8 @@ fn like(pattern: &str) -> String {
     found
 }
 
-pub fn read(text: &str) -> Result<Predicate> {
-    let mut reader = Reader { text, rest: text };
+pub fn read(text: &str, known: Known) -> Result<Predicate> {
+    let mut reader = Reader { text, rest: text, known };
     let predicate = reader.any()?;
     if reader.rest.trim().is_empty() { Ok(predicate) } else { Err(reader.wrong("it goes on after its end")) }
 }
@@ -476,8 +482,8 @@ struct Step {
     position: Option<isize>,
 }
 
-fn steps(text: &str) -> Result<Vec<Step>> {
-    let mut reader = Reader { text, rest: text.trim() };
+fn steps(text: &str, known: Known) -> Result<Vec<Step>> {
+    let mut reader = Reader { text, rest: text.trim(), known };
     let mut steps = Vec::new();
     loop {
         let is_deep = reader.take("**/");
@@ -534,7 +540,7 @@ fn filter(reader: &mut Reader, step: &mut Step) -> Result<()> {
     }
     reader.rest = characters.as_str();
     reader.need("]")?;
-    let predicate = read(&predicate)?;
+    let predicate = read(&predicate, reader.known)?;
     if quote == '`' {
         step.own.push(predicate)
     } else {
@@ -544,9 +550,9 @@ fn filter(reader: &mut Reader, step: &mut Step) -> Result<()> {
 }
 
 /// What a chain of classes leads to from an element, or from what holds the windows.
-pub fn follow(tree: &Tree, chain: &str, from: usize) -> Result<Vec<usize>> {
+pub fn follow(tree: &Tree, chain: &str, from: usize, known: Known) -> Result<Vec<usize>> {
     let mut found = vec![from];
-    for step in steps(chain)? {
+    for step in steps(chain, known)? {
         let mut next = Vec::new();
         for start in found {
             let siblings = || tree.nodes[start].parent.into_iter().flat_map(|parent| tree.children(parent));
@@ -566,7 +572,7 @@ pub fn follow(tree: &Tree, chain: &str, from: usize) -> Result<Vec<usize>> {
                 let node = &tree.nodes[index];
                 let within = &tree.nodes[index + 1..node.end];
                 if !node.key.is_empty()
-                    && step.class.as_deref().is_none_or(|class| node.get("class") == Some(class))
+                    && step.class.as_deref().is_none_or(|class| node.get("class").unwrap_or(&node.name) == class)
                     && step.own.iter().all(|predicate| predicate.fits(node))
                     && step.inner.iter().all(|predicate| within.iter().any(|inner| predicate.fits(inner)))
                     && !next.contains(&index)
@@ -588,6 +594,7 @@ pub fn follow(tree: &Tree, chain: &str, from: usize) -> Result<Vec<usize>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::android::known;
     use crate::tree::tests::tree;
 
     fn screen() -> Tree {
@@ -605,7 +612,7 @@ mod tests {
     }
 
     fn fitting(predicate: &str) -> Vec<usize> {
-        let predicate = read(predicate).unwrap();
+        let predicate = read(predicate, known).unwrap();
         let nodes = screen().nodes;
         (1..nodes.len()).filter(|node| predicate.fits(&nodes[*node])).collect()
     }
@@ -665,11 +672,11 @@ mod tests {
             "text MATCHES 'Item \\d'",
             "'Add' == text",
         ] {
-            assert!(read(wrong).is_err(), "{wrong}");
+            assert!(read(wrong, known).is_err(), "{wrong}");
         }
         for wrong in ["", "Row[0]", "Row[a]", "Row[1][2]", "Ro*", "**/", "**/..", "..[1]", "Row/", "Row[`text == 'a'`", "Row[``]"]
         {
-            assert!(steps(wrong).is_err(), "{wrong}");
+            assert!(steps(wrong, known).is_err(), "{wrong}");
         }
     }
 
@@ -695,8 +702,8 @@ mod tests {
             ("**/Row[3]/<*[1]", &[4]),
             ("**/Row[2]/~Row", &[3, 5]),
         ] {
-            assert_eq!(follow(&screen(), chain, 0).unwrap(), expected, "{chain}");
+            assert_eq!(follow(&screen(), chain, 0, known).unwrap(), expected, "{chain}");
         }
-        assert_eq!(follow(&screen(), "Row[1]", 2).unwrap(), [3]);
+        assert_eq!(follow(&screen(), "Row[1]", 2, known).unwrap(), [3]);
     }
 }

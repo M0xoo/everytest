@@ -15,10 +15,11 @@ use tokio::time::sleep;
 use crate::{
     android::{self, Seen},
     failure::{Failure, Kind, Result},
+    ios,
     plugin::Plugin,
     pointers::{self, Gesture},
     recording::{LogRead, Recording},
-    tree::Node,
+    tree::{Area, Node},
     web::{self, Web},
 };
 
@@ -53,7 +54,14 @@ struct Known {
     how: Option<How>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Platform {
+    Android,
+    Ios,
+}
+
 pub struct Session {
+    pub platform: Platform,
     pub plugin: Arc<Plugin>,
     pub phone: SessionId,
     /// Whether the client may run commands on the device.
@@ -92,8 +100,9 @@ pub fn typed(body: &Value) -> Result<String> {
 }
 
 impl Session {
-    pub fn new(plugin: Arc<Plugin>, phone: SessionId, allows_shell: bool) -> Self {
+    pub fn new(platform: Platform, plugin: Arc<Plugin>, phone: SessionId, allows_shell: bool) -> Self {
         Self {
+            platform,
             plugin,
             phone,
             allows_shell,
@@ -193,6 +202,9 @@ impl Session {
     }
 
     pub async fn look(&self) -> Result<Seen> {
+        if self.platform == Platform::Ios {
+            return Ok(ios::seen(&self.ask(json!({ "do": "look" })).await?));
+        }
         Ok(Seen::new(&self.ask(json!({ "do": "look", "all": true })).await?, &self.settings))
     }
 
@@ -209,9 +221,26 @@ impl Session {
     /// What is there once the app has been quiet. It is what Appium answers from: what comes a little later may put
     /// something else first, move it, or replace the whole screen by one with the same elements.
     pub async fn settled(&mut self) -> Result<Seen> {
+        if self.platform == Platform::Ios {
+            return self.settled_iphone(self.patience()).await;
+        }
         let ago = self.did.map(|did| did.elapsed().as_millis() as u64);
         let message = json!({ "do": "look", "all": true, "quiet": QUIET_FOR, "limit": self.patience(), "ago": ago });
         Ok(Seen::new(&self.ask(message).await?, &self.settings))
+    }
+
+    fn found(&self, seen: &Seen, using: &str, value: &str, around: Option<usize>) -> Result<Vec<usize>> {
+        match self.platform {
+            Platform::Android => seen.find(using, value, around, self),
+            Platform::Ios => ios::find(seen, using, value, around),
+        }
+    }
+
+    fn visible(&self, seen: &Seen, node: usize) -> Area {
+        match self.platform {
+            Platform::Android => seen.visible(node),
+            Platform::Ios => ios::visible(seen, node),
+        }
     }
 
     fn remember(&mut self, node: &Node, how: Option<How>) -> Value {
@@ -234,7 +263,7 @@ impl Session {
             value: text(body, "value")?.to_owned(),
             parent: parent.map(ToOwned::to_owned),
         };
-        if is_one && how.using == "-android uiautomator" {
+        if is_one && self.platform == Platform::Android && how.using == "-android uiautomator" {
             self.scroll_for(&how.value).await?;
         }
         let end = Instant::now() + self.implicit;
@@ -244,7 +273,12 @@ impl Session {
                 Some(parent) => self.resolve(parent, seen).map(|(seen, node)| (seen, Some(node)))?,
                 None => (seen, None),
             };
-            let found = seen.find(&how.using, &how.value, around, self)?;
+            let mut seen = seen;
+            if self.platform == Platform::Ios && ios::asks_about(&how.using, &how.value) {
+                let all: Vec<_> = (0..seen.whole.nodes.len()).collect();
+                self.ask_about(&mut seen, &all).await?;
+            }
+            let found = self.found(&seen, &how.using, &how.value, around)?;
             if !found.is_empty() {
                 let nodes: Vec<_> = found.iter().map(|node| seen.whole.nodes[*node].clone()).collect();
                 if is_one {
@@ -287,7 +321,7 @@ impl Session {
             }
             None => None,
         };
-        let node = *seen.find(&how.using, &how.value, around, self)?.first().ok_or_else(gone)?;
+        let node = *self.found(&seen, &how.using, &how.value, around)?.first().ok_or_else(gone)?;
         // What is like it on another screen is something else.
         let window = |key: &str| key.split_once(':').map(|(window, _)| window.to_owned());
         if window(&seen.whole.nodes[node].key) != window(&known.key) {
@@ -330,6 +364,9 @@ impl Session {
         if gesture.is_empty() {
             return Ok(true);
         }
+        if self.platform == Platform::Ios {
+            return self.play_on_iphone(gesture).await;
+        }
         let mut message = json!({ "do": "pointers", "events": gesture.told() });
         if let Some(Node { key, area, .. }) = on {
             message["on"] = json!({ "key": key, "box": [area.left, area.top, area.right, area.bottom] });
@@ -350,8 +387,9 @@ impl Session {
     pub async fn tap(&mut self, id: &str) -> Result<()> {
         for is_last in LAST {
             let (seen, node) = self.reach(id).await?;
-            let at = seen.visible(node).middle();
-            if self.play(&Gesture::tap(at, 1, 0.0), (!is_last).then_some(&seen.whole.nodes[node])).await? {
+            let area = self.visible(&seen, node);
+            let (at, held) = if self.platform == Platform::Ios { ios::tap(&seen, node, area) } else { (area.middle(), 0.0) };
+            if self.play(&Gesture::tap(at, 1, held), (!is_last).then_some(&seen.whole.nodes[node])).await? {
                 break;
             }
         }
@@ -360,6 +398,9 @@ impl Session {
 
     /// Types with the keys, or puts a text that has none behind what is in the field.
     pub async fn type_keys(&mut self, text: &str) -> Result<()> {
+        if self.platform == Platform::Ios {
+            return self.type_on_iphone(text).await;
+        }
         for part in text.split_inclusive(android::is_special) {
             let plain = part.trim_end_matches(android::is_special);
             if !plain.is_empty() && self.ask(json!({ "do": "type", "text": plain })).await? == false {
@@ -390,7 +431,7 @@ impl Session {
             let mut on = None;
             for id in &origins {
                 let (seen, node) = self.reach(id).await?;
-                middles.insert(id.clone(), seen.visible(node).middle());
+                middles.insert(id.clone(), self.visible(&seen, node).middle());
                 on = Some(seen.whole.nodes[node].clone());
             }
             let gesture;
@@ -428,6 +469,48 @@ impl Session {
             }
             if path == ["timeouts"] {
                 web.wait(body);
+            }
+        }
+        if self.platform == Platform::Ios {
+            match (method, path) {
+                ("POST", ["element", id, "value"]) => return self.write_on_iphone(id, &typed(body)?).await.map(|()| Value::Null),
+                ("POST", ["element", id, "clear"]) => return self.clear_on_iphone(id).await.map(|()| Value::Null),
+                ("GET", ["element", id, "text"]) => {
+                    let (seen, node) = self.element(id).await?;
+                    return Ok(ios::words(&seen.whole.nodes[node]).into());
+                }
+                ("GET", ["element", id, "displayed"]) => {
+                    let (mut seen, node) = self.element(id).await?;
+                    self.ask_about(&mut seen, &[node]).await?;
+                    return Ok(seen.whole.nodes[node].is("visible").into());
+                }
+                ("GET", ["element", id, "name"]) => {
+                    let (seen, node) = self.element(id).await?;
+                    return Ok(seen.whole.nodes[node].name.clone().into());
+                }
+                ("GET", ["element", id, "attribute" | "property", name]) => {
+                    let (mut seen, node) = self.element(id).await?;
+                    if matches!(ios::known(name), Some("visible" | "accessible")) {
+                        self.ask_about(&mut seen, &[node]).await?;
+                    }
+                    return ios::attribute(&seen, node, name);
+                }
+                ("GET", ["element", id, what @ ("rect" | "location" | "size")]) => {
+                    let (seen, node) = self.element(id).await?;
+                    let sides: &[&str] = match *what {
+                        "location" => &["x", "y"],
+                        "size" => &["width", "height"],
+                        _ => &["x", "y", "width", "height"],
+                    };
+                    return Ok(ios::rect(&seen.whole.nodes[node], sides));
+                }
+                ("GET", ["source"]) => return self.source_of_iphone().await.map(Value::from),
+                ("GET", ["screenshot"]) => return self.act("screenshot", json!({})).await,
+                ("GET", ["context"]) => return Ok(NATIVE.into()),
+                ("GET", ["element", _, "screenshot"]) | (_, ["contexts" | "context"] | ["appium", "element", ..]) => {
+                    return self.answer_on_iphone(method, path, body).await;
+                }
+                _ => {}
             }
         }
         match (method, path) {
@@ -527,9 +610,13 @@ impl Session {
                         "JavaScript only runs in web views, and the context is that of the app",
                     )
                 })?;
+                if self.platform == Platform::Ios {
+                    return self.execute_on_iphone(name, &arguments).await;
+                }
                 android::check(name, &arguments)?;
                 return self.execute(name, &arguments).await;
             }
+            _ if self.platform == Platform::Ios => return self.answer_on_iphone(method, path, body).await,
             _ => return self.device(method, path, body).await,
         }
         Ok(Value::Null)
@@ -538,7 +625,10 @@ impl Session {
     pub fn set(&mut self, settings: &Value) -> Result<()> {
         let settings = settings.as_object().ok_or_else(|| Failure::argument("`settings` has to be an object"))?;
         for (name, value) in settings {
-            android::setting(name)?;
+            match self.platform {
+                Platform::Android => android::setting(name)?,
+                Platform::Ios => ios::setting(name)?,
+            }
             self.settings.insert(name.clone(), value.clone());
         }
         Ok(())

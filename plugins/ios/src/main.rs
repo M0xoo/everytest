@@ -12,7 +12,10 @@ mod simctl;
 use std::{
     env, fs,
     path::{Path, PathBuf},
-    sync::{Arc, atomic::Ordering},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
     time::{Duration, SystemTime},
 };
 
@@ -101,6 +104,8 @@ struct Phone {
     bundle: Option<String>,
     directory: PathBuf,
     grants: bool,
+    /// Whether the app goes on when the session has ended.
+    stays: AtomicBool,
     began: SystemTime,
     events: Events,
     /// The process of the app, unless it was stopped.
@@ -172,6 +177,9 @@ impl Plugin for Ios {
             seen.lines.splice(..0, phone.crash().await);
             return to_json(&seen);
         }
+        if let Some(answer) = phone.for_other_clients(action, &usage).await? {
+            return to_json(&answer);
+        }
         if ACTIONS.iter().any(|(_, name, _)| *name == action) {
             let answer = phases::spend(phases::START, phone.answer(action, &usage)).await;
             phone.tell_remark();
@@ -184,7 +192,9 @@ impl Plugin for Ios {
         let mut is_closed = phone.is_closed.lock().await;
         if !std::mem::replace(&mut *is_closed, true) {
             let _ = phone.device.end_film(None).await;
-            phone.stop().await;
+            if !phone.stays.load(Ordering::Relaxed) {
+                phone.stop().await;
+            }
             phone.pool.give_back(&phone.device).await;
         }
         Ok(())
@@ -224,6 +234,7 @@ impl Phone {
             bundle: options.bundle_id,
             directory,
             grants: !options.ask_permissions,
+            stays: AtomicBool::default(),
             began: SystemTime::now(),
             events,
             running: Mutex::default(),
@@ -347,6 +358,34 @@ impl Phone {
             let body: Value = serde_json::from_str(report.split_once('\n')?.1).ok()?;
             (body["pid"] == pid).then_some(body)
         })
+    }
+
+    /// What only `everytest appium` asks for, whose clients have their own idea of a screen.
+    async fn for_other_clients(&self, action: &str, usage: &Usage) -> Result<Option<Value>> {
+        let first = usage.args.first().unwrap_or(&Value::Null);
+        let udid = &*self.device.udid;
+        Ok(Some(match action {
+            "ask" => self.device.ask(first.clone()).await?,
+            "about" => {
+                let version = simctl::run(&["getenv", udid, "SIMULATOR_RUNTIME_VERSION"]).await?;
+                json!({
+                    "udid": udid,
+                    "model": self.device.model,
+                    "version": String::from_utf8_lossy(&version).trim(),
+                    "bundle": self.bundle,
+                })
+            }
+            "letStay" => {
+                self.stays.store(true, Ordering::Relaxed);
+                Value::Null
+            }
+            "isRunning" => {
+                let bundle = first.as_str().ok_or_else(|| PluginError::invalid("expected the identifier of an app"))?;
+                let said = simctl::run(&["spawn", udid, "launchctl", "list"]).await?;
+                String::from_utf8_lossy(&said).contains(&format!("UIKitApplication:{bundle}[")).into()
+            }
+            _ => return Ok(None),
+        }))
     }
 
     async fn answer(&self, action: &str, usage: &Usage) -> Result<Value> {

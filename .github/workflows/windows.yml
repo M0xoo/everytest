@@ -71,6 +71,8 @@ jobs:
         working-directory: examples/desktop/windows
       - run: node --test selftest/windows/apps.mjs
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+      - run: node --test selftest/windows/browser.mjs
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
       - run: ../../../target/release/everytest check
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         working-directory: examples/desktop/windows

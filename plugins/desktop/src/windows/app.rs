@@ -24,7 +24,7 @@ use super::{
     hidden,
     keys::Key,
     picture,
-    process::Process,
+    process::{self, Process},
     uia::{Known, Node},
     window::{Window, is_disabled, position},
 };
@@ -37,6 +37,8 @@ use crate::{
 /// How long an app may take until it shows a window.
 const STARTS_WITHIN: Duration = Duration::from_secs(30);
 const ENDS_WITHIN: Duration = Duration::from_secs(2);
+/// How long the browser of an app that was ended may keep its folder.
+const FREES_WITHIN: Duration = Duration::from_millis(100);
 /// An app that shows a dialog may only answer once that is closed.
 const ACTS_WITHIN: Duration = Duration::from_secs(2);
 /// How long it gets for the rest once a window came or went.
@@ -118,19 +120,29 @@ impl App {
         Ok(app)
     }
 
-    /// Asks it to close as a user would. One that asks back has nobody to answer.
-    pub async fn stop(&self) {
+    /// Asks it to close as a user would. One that asks back has nobody to answer. If it may start again, its browser gets the
+    /// time to write down what it keeps.
+    pub async fn stop(&self, may_start_again: bool) {
         let windows = windows_of(&self.process);
         if windows.iter().all(|window| window.is_enabled()) {
             windows.iter().filter(|window| window.can_be_used()).for_each(|window| window.close());
+            let is_over = || self.process.ended().is_some() || !may_start_again && self.process.has_left_its_browser();
             let gone = async {
-                while self.process.ended().is_none() && windows_of(&self.process).iter().all(|window| window.is_enabled()) {
+                while !is_over() && windows_of(&self.process).iter().all(|window| window.is_enabled()) {
                     sleep(PAUSE).await;
                 }
             };
             let _ = timeout(ENDS_WITHIN, gone).await;
         }
         self.process.kill();
+        let end = Instant::now() + if may_start_again { ENDS_WITHIN } else { FREES_WITHIN };
+        while process::is_browser_folder_held() {
+            if Instant::now() > end {
+                process::take_another_browser_folder();
+                break;
+            }
+            sleep(SHORT_PAUSE).await;
+        }
     }
 
     /// Why the app is not there any more, if it is not.

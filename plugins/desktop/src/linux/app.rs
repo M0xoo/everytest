@@ -84,7 +84,7 @@ impl App {
         Ok(app)
     }
 
-    pub async fn stop(&self) {
+    pub async fn stop(&self, _may_start_again: bool) {
         self.process.signal(libc::SIGTERM);
         self.wait_for_end().await;
         self.process.signal(libc::SIGKILL);

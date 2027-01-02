@@ -98,7 +98,7 @@ impl App {
         Ok(app)
     }
 
-    pub async fn stop(&self) {
+    pub async fn stop(&self, _may_start_again: bool) {
         self.process.signal(libc::SIGTERM);
         let gone = async {
             while self.process.ended().is_none() {

@@ -122,7 +122,7 @@ impl Plugin for Desktop {
             return to_json(&());
         }
         if action == "stop" {
-            session.stop().await;
+            session.stop(true).await;
             return to_json(&());
         }
         match action {
@@ -175,23 +175,23 @@ impl Plugin for Desktop {
     }
 
     async fn close(&self, session: &Session) -> Result<()> {
-        session.stop().await;
+        session.stop(false).await;
         Ok(())
     }
 }
 
 impl Session {
-    async fn stop(&self) {
+    async fn stop(&self, may_start_again: bool) {
         if let Some(app) = self.app.write().await.take() {
             // A film that broke off says so when it ends.
             _ = self.films.leave().await;
-            app.stop().await;
+            app.stop(may_start_again).await;
         }
     }
 
     async fn launch(&self) -> Result<()> {
         static LAUNCHED: AtomicU64 = AtomicU64::new(0);
-        self.stop().await;
+        self.stop(true).await;
         let number = LAUNCHED.fetch_add(1, Ordering::Relaxed);
         let log = env::temp_dir().join(format!("everytest-desktop-{}-{number}.log", std::process::id()));
         let start = Start {

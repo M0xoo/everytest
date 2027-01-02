@@ -15,6 +15,8 @@ mod look;
 mod machines;
 mod mcp;
 mod news;
+#[cfg(test)]
+mod openapi;
 mod owner;
 mod pace;
 mod pack;

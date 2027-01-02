@@ -346,6 +346,8 @@ curl "https://tests.acme.com/v1/accounts/acme/runs?limit=50" -H "Authorization: 
 
 They come newest first, up to 100 at once. If there are more, `next` is in the answer: ask again with `before=` and that number. Each answer to a key says in `RateLimit-Remaining` how often it can still read in this minute, and in `RateLimit-Reset` in how many seconds the next one begins. After that the server answers 429, and `Retry-After` says when to come back. Sending results is never held up. Whatever goes wrong, the answer is `{ "error": "…" }` and says why.
 
+All that a key can read is described in `/v1/openapi.json` of your server, in the form of OpenAPI 3.1. Tools make a client from it, and no key is needed to get it.
+
 For a dashboard or a script that only looks, make a key with `"reads": true`. It sees the runs of its project, and can neither send nor stop one:
 
 ```sh

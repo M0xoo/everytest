@@ -13,6 +13,8 @@ use crate::{jobs::Running, story::Reason};
 pub const LARGEST: usize = 4 << 20;
 /// Answers [`About`].
 pub const ABOUT: &str = "/v1";
+/// What a key opens, for programs.
+pub const OPENAPI: &str = "/v1/openapi.json";
 /// Followed by a way to sign in. Sends a browser there. With [`Leaving`] in the address it ends at the command that waits for it,
 /// otherwise at the path `page` of this server, with a cookie that it is signed in by.
 pub const SIGN_IN: &str = "/v1/sign-in/";
@@ -227,6 +229,7 @@ pub struct MadeKey {
 
 /// What a key is for: `GET /v1/key`, asked with it.
 #[derive(Clone, Serialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 pub struct KeyFor {
     /// Which key it is, unless it is that of a job.
     #[serde(skip)]
@@ -237,8 +240,9 @@ pub struct KeyFor {
     pub name: String,
     pub account: String,
     pub project: String,
-    /// As in [`Key`].
+    /// Whether it only sees runs, and can neither send nor stop one.
     pub reads: bool,
+    /// Milliseconds since 1970.
     pub ends: u64,
 }
 
@@ -360,6 +364,7 @@ pub struct Heard {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(rename_all = "lowercase")]
 pub enum Kind {
     Person,
@@ -368,12 +373,14 @@ pub enum Kind {
 }
 
 #[derive(Clone, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 pub struct By {
     pub name: String,
     pub kind: Kind,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(rename_all = "lowercase")]
 pub enum State {
     /// For a machine.
@@ -389,6 +396,7 @@ pub enum State {
 
 /// `GET /v1/runs/{id}`
 #[derive(Serialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 pub struct Run {
     pub id: String,
     pub number: u64,
@@ -402,7 +410,9 @@ pub struct Run {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub message: Option<String>,
     pub by: By,
+    /// Milliseconds since 1970.
     pub started: u64,
+    /// Milliseconds. Missing as long as it goes on.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub duration: Option<f64>,
     pub state: State,
@@ -461,6 +471,7 @@ pub struct Bounds {
 
 /// `GET /v1/accounts/{account}/runs?before=…&limit=…&project=…`, the newest first.
 #[derive(Serialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 pub struct Runs {
     pub runs: Vec<Run>,
     pub more: bool,
@@ -471,6 +482,7 @@ pub struct Runs {
 
 /// `GET /v1/accounts/{account}/tests?project=…&branch=…&test=…&runs=…`: how each test went in the last finished runs.
 #[derive(Serialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 pub struct Tests {
     /// The newest first.
     pub runs: Vec<Run>,
@@ -478,6 +490,7 @@ pub struct Tests {
 }
 
 #[derive(Serialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 pub struct OverTime {
     #[serde(flatten)]
     pub name: Name,
@@ -495,6 +508,7 @@ pub struct Went {
 }
 
 #[derive(Clone, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 pub struct Name {
     pub test: String,
     /// The project of the config, such as a browser.
@@ -505,6 +519,7 @@ pub struct Name {
 }
 
 #[derive(Clone, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 pub struct Outcome {
     pub verdict: Verdict,
     /// Milliseconds of its last try.
@@ -516,6 +531,7 @@ pub struct Outcome {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(rename_all = "kebab-case")]
 pub enum Verdict {
     Passed,
@@ -727,6 +743,7 @@ pub struct OnMachine {
 }
 
 #[derive(Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 pub struct Refusal {
     /// For people to read.
     pub error: String,

@@ -1152,7 +1152,7 @@ async fn studio(directory: &Path) -> Result<bool> {
     });
     let Some(program) = program else {
         return Err(Error::Setup(
-            "--ui opens Studio, and there is no everytest-studio on the path. https://everytest.dev/docs/studio/ says how to build it"
+            "--ui opens Studio, and Studio is not installed. https://everytest.dev/docs/studio/ says how to install it"
                 .into(),
         ));
     };

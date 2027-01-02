@@ -95,6 +95,8 @@ pub struct Project {
     pub ignores_snapshots: bool,
     /// The options its tests run with.
     pub options: Value,
+    /// As tests see it, all of them the same.
+    described: OnceCell<Value>,
 }
 
 /// Regular expressions, and globs turned into them.
@@ -296,6 +298,7 @@ pub fn settle(config: &Value, root: &Path, environment: &Value) -> Flow<Config> 
             output_dir: path(either("outputDir"), "test-results"),
             metadata: first_of([either("metadata"), Value::object(Fields::default())]),
             options: Value::object(options),
+            described: OnceCell::new(),
         }))
     });
     let web_servers = servers.iter().map(|server| {
@@ -482,7 +485,7 @@ impl Config {
         let workers = crate::processors().div_ceil(2);
         let fields: [(&str, Value); 8] = [
             ("rootDir", self.test_root().display().to_string().into()),
-            ("projects", Value::list(self.projects.iter().map(|project| describe(project)))),
+            ("projects", Value::list(self.projects.iter().map(|project| project.describe()))),
             ("workers", self.workers.as_ref().and_then(|count| count.parse().ok()).unwrap_or(workers as f64).into()),
             ("forbidOnly", self.forbid_only.into()),
             ("maxFailures", (self.max_failures as f64).into()),
@@ -494,20 +497,26 @@ impl Config {
     }
 }
 
-/// The project as tests see it.
-pub fn describe(project: &Project) -> Value {
-    let fields: [(&str, Value); 9] = [
-        ("repeatEach", f64::from(project.rounds).into()),
-        ("name", project.name.as_str().into()),
-        ("testDir", project.test_dir.display().to_string().into()),
-        ("outputDir", project.output_dir.display().to_string().into()),
-        ("snapshotDir", project.snapshot_dir.display().to_string().into()),
-        ("timeout", (project.timeout.as_secs_f64() * 1000.0).into()),
-        ("retries", f64::from(project.retries).into()),
-        ("metadata", project.metadata.clone()),
-        ("use", project.options.clone()),
-    ];
-    Value::object(fields.into_iter().map(|(name, value)| (Arc::from(name), value)).collect())
+impl Project {
+    /// As tests see it.
+    pub fn describe(&self) -> Value {
+        self.described.get_or_init(|| self.to_value()).clone()
+    }
+
+    fn to_value(&self) -> Value {
+        let fields: [(&str, Value); 9] = [
+            ("repeatEach", f64::from(self.rounds).into()),
+            ("name", self.name.as_str().into()),
+            ("testDir", self.test_dir.display().to_string().into()),
+            ("outputDir", self.output_dir.display().to_string().into()),
+            ("snapshotDir", self.snapshot_dir.display().to_string().into()),
+            ("timeout", (self.timeout.as_secs_f64() * 1000.0).into()),
+            ("retries", f64::from(self.retries).into()),
+            ("metadata", self.metadata.clone()),
+            ("use", self.options.clone()),
+        ];
+        Value::object(fields.into_iter().map(|(name, value)| (Arc::from(name), value)).collect())
+    }
 }
 
 #[cfg(test)]

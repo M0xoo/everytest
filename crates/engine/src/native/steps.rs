@@ -318,9 +318,14 @@ pub async fn record_typing<T>(
     world.tracers.begin(&tracing::Step { call, parent: above.call, title: &entry.title, kind, place });
     let was_replaying = world.journal.borrow().as_ref().is_some_and(|journal| journal.is_replaying());
     let began = Instant::now();
-    let work = STEPS.scope(Rc::clone(&entry.steps), work);
+    // It can be large and holds the steps inside it, so it stays in one place: a copy for each way to wait doubles at each level.
+    let mut work = pin!(STEPS.scope(Rc::clone(&entry.steps), work));
     let work = async {
-        if world.console.wants_hints() { hint::during(world, &test, call, &entry.steps, work).await } else { work.await }
+        if world.console.wants_hints() {
+            Box::pin(hint::during(world, &test, call, &entry.steps, work.as_mut())).await
+        } else {
+            work.as_mut().await
+        }
     };
     let is_followed = world.console.is_followed();
     let outcome = if is_followed && above.call == 0 { glance::during(world, &test, work).await } else { work.await };

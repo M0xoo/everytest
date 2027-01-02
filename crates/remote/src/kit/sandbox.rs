@@ -2,6 +2,7 @@
 
 use std::{
     collections::HashSet,
+    io,
     path::Path,
     process,
     sync::Arc,
@@ -10,10 +11,12 @@ use std::{
 
 use everytest_protocol::{
     ErrorCode, Method, SessionId,
-    connection::{DATA, Data, ENDED, PLACE, SAID, START, STAYS, Said, Start, Target},
+    connection::{DATA, Data, ENDED, PLACE, Ports, REACH, Reached, SAID, START, STAYS, Said, Start, Target, WRITE},
     from_json, program,
 };
 use tokio::{
+    io::{AsyncReadExt, AsyncWriteExt},
+    net::TcpListener,
     process::Command,
     sync::mpsc,
     time::{Duration, Instant, sleep, timeout},
@@ -23,7 +26,7 @@ use super::{Checked, Checks, SOON};
 use crate::{
     client::FROM,
     plugin::{Event, Plugin},
-    stream::{Ends, Way, open},
+    stream::{Ends, LAST_WORDS, Way, open},
 };
 
 /// How long a machine may need until a program runs in it. The first one may have to be downloaded.
@@ -76,6 +79,7 @@ pub async fn examine(checks: &mut Checks, rooms: &Rooms<'_>, stays: bool, can_ke
             checks.tell("goes on from what it kept, and changes do not come back", kept(rooms, &folder, &mark).await);
         }
     }
+    checks.tell("leads to services with `reach`", reaches(rooms, &mark).await);
     checks.tell("leaves nothing running after `close`", leaves(rooms, stays, false).await);
     checks.tell("leaves nothing running when it is killed", leaves(rooms, stays, true).await);
     if stays {
@@ -164,6 +168,69 @@ async fn kept(rooms: &Rooms<'_>, folder: &str, mark: &str) -> Checked {
     Ok(String::new())
 }
 
+/// Asks the address in `$place` for a page, with what the machine has for it.
+const ASK: &str = r#"read -r place; host=${place%:*} port=${place##*:}
+if command -v curl; then curl -s -m 5 --noproxy '*' "http://$place/"
+elif command -v wget; then http_proxy= wget -q -T 5 -O - "http://$place/"
+elif command -v bash; then bash -c 'exec 3<>"/dev/tcp/$1/$2" && printf "GET / HTTP/1.0\r\n\r\n" >&3 && cat <&3' sh "$host" "$port"
+elif command -v nc; then printf 'GET / HTTP/1.0\r\n\r\n' | nc -w 5 "$host" "$port"
+else echo no-program
+fi 2>&1 || true"#;
+
+/// A run does without a wrong answer and says nothing about it.
+async fn reaches(rooms: &Rooms<'_>, mark: &str) -> Checked {
+    let failed = |error: io::Error| format!("cannot listen on this computer: {error}");
+    let service = TcpListener::bind("127.0.0.1:0").await.map_err(failed)?;
+    let port = service.local_addr().map_err(failed)?.port();
+    let answers = async {
+        loop {
+            let Ok((mut socket, _)) = service.accept().await else { continue };
+            let _ = timeout(Duration::from_secs(1), socket.read(&mut [0; 1024])).await;
+            let _ = socket.write_all(format!("HTTP/1.0 200 OK\r\nContent-Length: {}\r\n\r\n{mark}", mark.len()).as_bytes()).await;
+        }
+    };
+    tokio::select! {
+        checked = leads_to(rooms, port, mark) => checked,
+        () = answers => Ok(String::new()),
+    }
+}
+
+async fn leads_to(rooms: &Rooms<'_>, port: u16, mark: &str) -> Checked {
+    let (mut room, _) = rooms.start(None, &format!("echo {DONE}; {ASK}")).await?;
+    let ports = Ports { ports: vec![port] };
+    let asked = room.plugin.ask(Method::Call, Some(room.session), Some(REACH), &ports);
+    let answer = match timeout(LAST_WORDS, asked).await {
+        Ok(Ok(answer)) => answer,
+        Ok(Err(error)) if error.code == ErrorCode::Unsupported => {
+            room.close().await?;
+            return Ok("it has no `reach`, so EveryTest passes on all that tests say to services".into());
+        }
+        Ok(Err(error)) => return Err(format!("`reach` failed: {error}")),
+        Err(_) => return Err(format!("`reach` was not answered within {} s", LAST_WORDS.as_secs())),
+    };
+    let Reached { places } = from_json(answer.as_deref()).map_err(|error| format!("`reach` was answered wrongly: {error}"))?;
+    if let Some(other) = places.keys().find(|other| **other != port) {
+        return Err(format!("`reach` was asked for port {port} and answered for {other}"));
+    }
+    let Some(place) = places.get(&port) else {
+        room.close().await?;
+        return Ok("it knows no way to the port of this check, so whether its places are right was not seen".into());
+    };
+    let data = Data { data: format!("{place}\n").into_bytes() };
+    let written = room.plugin.ask(Method::Call, Some(room.session), Some(WRITE), &data).await;
+    written.map_err(|error| format!("`write` failed: {error}"))?;
+    let seen = timeout(PATIENCE, room.hears("asking that place")).await;
+    let seen = seen.unwrap_or_else(|_| Err(format!("a program did not end within {} s", PATIENCE.as_secs())))?;
+    room.close().await?;
+    if seen.contains(mark) {
+        Ok(String::new())
+    } else if seen.contains("no-program") {
+        Ok(format!("whether {place} is right was not seen, as the machine has no curl, wget, bash or nc"))
+    } else {
+        Err(format!("for port {port} it gave the place {place}, and in the machine that does not lead to what listens there"))
+    }
+}
+
 /// Looks from outside, at the processes of this computer. Only where nothing stays, a program must not leave another one behind.
 async fn leaves(rooms: &Rooms<'_>, stays: bool, is_killed: bool) -> Checked {
     let before = descendants().await?;
@@ -219,6 +286,11 @@ impl Room {
         let start = Start { command: format!("{{ {script}; }} && echo {DONE} && cat"), here: Vec::new() };
         let started = self.plugin.ask(Method::Call, Some(self.session), Some(START), &start).await;
         started.map_err(|error| format!("`start` failed: {error}"))?;
+        self.hears(script).await
+    }
+
+    /// What it prints until `script` is done.
+    async fn hears(&mut self, script: &str) -> Answer<String> {
         let (mut seen, mut said) = (Vec::new(), String::new());
         while let Some((event, data)) = self.events.recv().await {
             let wrong = |error: everytest_protocol::PluginError| error.to_string();

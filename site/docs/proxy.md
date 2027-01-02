@@ -3,7 +3,7 @@ title: Behind a proxy
 description: Install and run EveryTest in a network that only lets you out through a proxy, or that has certificates of its own.
 ---
 
-> This is not in a release yet. What is described here works, and can still change.
+> This is new and can still change.
 
 EveryTest takes the proxy from the same variables as `curl` and `git`. It does not read the one in the system settings of macOS and Windows.
 

@@ -93,11 +93,29 @@ impl Failure {
     }
 }
 
-/// The first letters of a text.
+/// The first letters of a text, without those that nobody sees or that change the order of others.
 pub fn short(text: &str, limit: usize) -> String {
-    let mut short: String = text.chars().take(limit).collect();
-    if short.len() < text.len() {
+    let is_hidden = |letter: &char| {
+        letter.is_control() && !matches!(letter, '\n' | '\t')
+            || matches!(letter, '\u{ad}' | '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{feff}')
+            || matches!(letter, '\u{e0000}'..='\u{e0fff}')
+    };
+    let mut seen = text.chars().filter(|letter| !is_hidden(letter));
+    let mut short: String = seen.by_ref().take(limit).collect();
+    if seen.next().is_some() {
         short.push('…');
     }
     short
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_short_text_has_only_what_people_see() {
+        assert_eq!(short("a\u{1b}[31mb\n\u{202e}c", 9), "a[31mb\nc");
+        assert_eq!(short("abc\u{200b}", 3), "abc");
+        assert_eq!(short("abcd", 3), "abc…");
+    }
 }

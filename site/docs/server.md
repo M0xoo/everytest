@@ -463,7 +463,16 @@ connections:
   github: { plugin: ./tell-github.mjs }
 ```
 
-Only runs of a job that proved its repository are told, and only to pull requests there. A run sent with a key tells none. EveryTest brings no such plugin yet. Yours has `news` among its `kinds` and gets the action `tell`, with the same message as a [webhook](/docs/webhooks/), one at a time for each pull request and the newest only. What it answers as `kept` it gets again the next time, so that it can renew its comment. The same can come twice, if an answer got lost.
+For GitLab there is the plugin `gitlab`. It writes one comment in the merge request, and each run renews it:
+
+```yaml
+connections:
+  gitlab: { plugin: gitlab, token: { secret: GITLAB_COMMENTS } }
+```
+
+The token is a project or group access token with the role *Reporter* and the scope `api`. For a GitLab of your own, add its address as `url`.
+
+Only runs of a job that proved its repository are told, and only to pull requests there. A run sent with a key tells none. A plugin of yours has `news` among its `kinds` and gets the action `tell`, with the same message as a [webhook](/docs/webhooks/), one at a time for each pull request and the newest only. What it answers as `kept` it gets again the next time, so that it can renew its comment. The same can come twice, if an answer got lost.
 
 ### Limits
 

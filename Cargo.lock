@@ -1189,6 +1189,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "everytest-gitlab"
+version = "0.0.1"
+dependencies = [
+ "everytest-plugin-sdk",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "tokio",
+ "url",
+]
+
+[[package]]
 name = "everytest-html"
 version = "0.0.1"
 dependencies = [

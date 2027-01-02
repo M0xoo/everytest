@@ -176,6 +176,24 @@ enum CloudCommand {
         #[command(flatten)]
         server: ServerArgs,
     },
+    /// Take that back: its jobs stop sending at once
+    Disallow {
+        /// Such as `acme/shop`
+        repository: String,
+        /// The account that got the runs; can be left out if you have only one
+        #[arg(long, value_name = "ACCOUNT")]
+        to: Option<String>,
+        #[command(flatten)]
+        server: ServerArgs,
+    },
+    /// Show the repositories whose CI jobs can send runs
+    Allowed {
+        /// The account that gets the runs; can be left out if you have only one
+        #[arg(long, value_name = "ACCOUNT")]
+        to: Option<String>,
+        #[command(flatten)]
+        server: ServerArgs,
+    },
     /// List the last runs, newest first
     Runs {
         /// An account or one of its projects, such as `acme/shop`; can be left out with a key, or with one account
@@ -637,6 +655,12 @@ async fn act(command: Command, again: Again) -> ExitCode {
         Command::Cloud(CloudCommand::Allow { repository, to, at, server }) => {
             server::allow(server.server.as_deref(), repository, to, at).await.map(|()| true)
         }
+        Command::Cloud(CloudCommand::Disallow { repository, to, server }) => {
+            server::disallow(server.server.as_deref(), &repository, to).await.map(|()| true)
+        }
+        Command::Cloud(CloudCommand::Allowed { to, server }) => {
+            server::allowed(server.server.as_deref(), to).await.map(|()| true)
+        }
         Command::Cloud(CloudCommand::Runs { of, limit, look: LookArgs { json, server } }) => {
             server::runs(server.server.as_deref(), of.as_deref(), limit, json).await.map(|()| true)
         }
@@ -862,6 +886,7 @@ async fn check(mut args: CheckArgs, again: Again) -> Result<bool> {
     let use_session = !args.no_session && env::var_os("CI").is_none();
     let (on, machines, app_here) = (args.on.clone(), args.machines, args.app_here);
     let proof = server::Proof::from_env();
+    let is_kept = args.record.as_deref() != Some("false");
     if args.ui || args.ui_host.is_some() || args.ui_port.is_some() {
         return studio(&directory).await;
     }
@@ -956,6 +981,9 @@ async fn check(mut args: CheckArgs, again: Again) -> Result<bool> {
             shown_afar(sandbox.clone().check(&directory, options.clone(), None, &show).await).await
         };
         return until_agreed(run).await;
+    }
+    if is_kept && !options.list {
+        server::tell_if_kept_back();
     }
     let sender = proof.filter(|_| options.record && !options.list).map(server::Sender::new);
     options.tells_where = sender.is_some();

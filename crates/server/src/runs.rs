@@ -369,7 +369,7 @@ impl Accounts {
         if self.store.room().await?.is_none_or(|room| room >= needed) {
             return Ok(());
         }
-        Err(Refused::conflict("the disk of this server is almost full. Delete runs, or tell whoever runs it to make room"))
+        Err(Refused::conflict("the disk of this server is almost full. Tell whoever runs it to make room"))
     }
 
     /// Begins a run, or says how far it is.

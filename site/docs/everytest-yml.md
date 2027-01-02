@@ -129,6 +129,15 @@ What the setup writes to its disk stays on your computer with it, a key too if a
 
 With `everytest check --on box`, the machine starts on [that computer](/docs/remote/) instead of yours, and what is kept of the setup stays there. That computer needs `/dev/kvm`, and nothing else.
 
+Where there is Docker or Podman, a container can take its place, also on a Mac:
+
+```yaml
+sandbox:
+  machine: { plugin: container, image: "node:24" }
+```
+
+The image is yours to choose, and needs `sh`, `tar` and `gzip`. The setup runs in it once and is kept, as for the machine, for the last five setups; `docker image ls everytest-kept` shows them. `processors`, `memory`, `processes` and `minutes` are as above. `network` is `on` or `off`: with `on`, tests reach all that your computer reaches. A container cannot hold `disk` and `may-leave`, so it refuses them. It keeps tests from your files, but shares the kernel with your computer. Code that means harm belongs in `vm`.
+
 `plugin` can also be the path of a plugin of your own, which starts machines in another way, on your computer only. It is [a connection](/docs/write-a-connection/) that also has `sandbox` among its `kinds`.
 
 ## Write it for a project you do not know

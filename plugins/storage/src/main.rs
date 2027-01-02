@@ -42,7 +42,14 @@ struct Storage;
 
 struct Entries(Arc<Mutex<Connection>>);
 
+fn is_full(error: &rusqlite::Error) -> bool {
+    error.sqlite_error_code() == Some(rusqlite::ErrorCode::DiskFull)
+}
+
 fn told(error: rusqlite::Error) -> PluginError {
+    if is_full(&error) {
+        return PluginError::internal("the disk of the server is full. Make room there, and it goes on by itself");
+    }
     PluginError::internal(error)
 }
 
@@ -264,8 +271,10 @@ impl Plugin for Storage {
         let Target { directory, options } = from_json(config)?;
         let file = options.get("file").and_then(|file| file.as_str());
         let file = directory.join(file.ok_or_else(|| PluginError::invalid("storage needs a `file`"))?);
-        let entries = Entries::open(&file);
-        let entries = entries.map_err(|error| PluginError::invalid(format!("cannot open {}: {error}", file.display())))?;
+        let entries = Entries::open(&file).map_err(|error| {
+            let more = if is_full(&error) { ". Make room there, and it goes on by itself" } else { "" };
+            PluginError::invalid(format!("cannot open {}: {error}{more}", file.display()))
+        })?;
         entries.sweep();
         Ok(entries)
     }
@@ -403,5 +412,12 @@ mod tests {
         let problem = Entries::open(&file).err().unwrap().to_string();
         std::fs::remove_dir_all(&folder).unwrap();
         assert!(problem.contains("newer version"), "{problem}");
+    }
+
+    #[test]
+    fn says_what_to_do_when_the_disk_is_full() {
+        let full = rusqlite::Error::SqliteFailure(rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_FULL), None);
+        assert!(told(full).message.contains("Make room"));
+        assert!(!told(rusqlite::Error::InvalidQuery).message.contains("Make room"));
     }
 }

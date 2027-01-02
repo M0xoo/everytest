@@ -278,12 +278,28 @@ test('without a machine nothing runs, and the reason is no failed test', async (
   const nobody = await shop.check(undefined);
   expect(nobody.exitCode).toBe(1);
   expect(nobody.stderr).toContain('EVERYTEST_KEY');
-  writeFileSync(join(cloud.folder, 'broken'), '');
+  // Where nothing answers, a machine that never came cannot be stopped either.
+  for (const name of ['broken', 'no-stop']) writeFileSync(join(cloud.folder, name), '');
   const broken = await shop.check(await keyFor(rosa, 'shop'));
   expect(broken.exitCode).toBe(1);
-  expect(broken.stderr).toContain('no machine could be started, which is not your fault');
+  expect(broken.stderr).toMatch(/no machine could be started, which is not your fault: .*there are (no machines today|too many machines)/);
   expect(broken.stdout).not.toContain('failed');
   expect(await theRun(rosa)).toMatchObject({ state: 'refused' });
+});
+
+test('a run waits for its machine for as long as that takes', async ({ shape, cloud, shop, person, request }) => {
+  const rosa = await enter(cloud, person, request, 'rosa');
+  shop.write({ 'a.spec.ts': "import { test } from 'everytest';\ntest('a', () => {});\n" });
+  const taken = join(cloud.folder, 'taken');
+  writeFileSync(taken, '');
+  const checked = shop.check(await keyFor(rosa, 'shop'));
+  await expect.poll(async () => (await theRun(rosa))?.state).toBe('running');
+  // Longer than a machine may take to answer once it is on.
+  await new Promise(over => setTimeout(over, 32_000));
+  rmSync(taken);
+  const { exitCode, stdout, stderr } = await checked;
+  expect(exitCode, stdout + stderr).toBe(0);
+  expect(stderr).toContain(`Waiting for its machine: ${shape === 'aws' ? 'it is not on yet' : 'other runs have them'}`);
 });
 
 test('a group of machines.yml with that name comes first', async ({ cloud, shop, person, request }) => {

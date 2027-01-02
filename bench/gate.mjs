@@ -6,7 +6,7 @@
 // Put both on the disk in the same way: on Linux a copied program starts about 5 % faster than one unpacked by tar.
 import { realpathSync, writeFileSync } from 'node:fs';
 import { parseArgs } from 'node:util';
-import { median } from './board.mjs';
+import { between, median } from './board.mjs';
 import { prepare } from './prepare.mjs';
 
 const { values: options, positionals } = parseArgs({
@@ -22,15 +22,6 @@ const builds = positionals.map((path) => realpathSync(path));
 const rounds = Number(options.rounds);
 const limit = 1 + Number(options.limit) / 100;
 const CASES = [{ mode: 'first', atOnce: 4, warm: false }, { mode: 'later', atOnce: 1, warm: true }];
-
-/** Between which values the true median is, in 99 of 100 cases. Always draws the same numbers. */
-function between(ratios) {
-  let state = 1;
-  const random = () => (state = (state * 48271) % 2147483647) / 2147483647;
-  const medians = Array.from({ length: 4000 }, () => median(ratios.map(() => ratios[Math.floor(random() * ratios.length)])));
-  medians.sort((a, b) => a - b);
-  return [medians[19], medians[3980]];
-}
 
 const found = [];
 let hasFailed = false;

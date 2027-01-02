@@ -37,7 +37,7 @@ test('what is not there yet leaves no trace, and what is shown needs its picture
   const copy = mkdtempSync('/tmp/everytest-site-');
   cpSync(join(ROOT, 'site'), join(copy, 'site'), { recursive: true, filter: (file) => !/site\/(node_modules|dist)|shots\/teams-/.test(file) });
   symlinkSync(join(ROOT, 'site/node_modules'), join(copy, 'site/node_modules'));
-  for (const file of ['bench/board.json', 'container/compose.yml', 'install.ps1', 'install.sh', 'examples/order']) cpSync(join(ROOT, file), join(copy, file), { recursive: true });
+  for (const file of ['bench/board.json', 'bench/board.mjs', 'container/compose.yml', 'install.ps1', 'install.sh', 'examples/order']) cpSync(join(ROOT, file), join(copy, file), { recursive: true });
   const build = (features: Record<string, boolean>, show = '') => {
     writeFileSync(join(copy, 'site/src/features.json'), JSON.stringify(features));
     return terminal.exec(['node', join(copy, 'site/build.mjs')], { env: { SITE_SHOW: show } });

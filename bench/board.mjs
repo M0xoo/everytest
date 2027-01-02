@@ -7,6 +7,9 @@ import { join } from 'node:path';
 
 const FILE = join(import.meta.dirname, 'board.json');
 const PLATFORMS = ['web', 'android', 'iphone', 'mac', 'windows', 'linux', 'electron', 'terminal', 'api', 'database'];
+/** From how many rounds on each round is compared with its pair. */
+const PAIRED = 20;
+export const RULE = `With ${PAIRED} rounds or more, each round of EveryTest is compared with the round of the other tool next to it, and one is faster only if the median of these ratios is on its side with 99 % confidence; with fewer, only if neither median is among the rounds of the other.`;
 const MODES = { first: 'first run', next: 'later runs', failure: 'after a repair' };
 
 /** The web suites run on Linux, and some on Windows too. */
@@ -20,12 +23,33 @@ export function median(values) {
 
 export function range(seconds) {
   const [middle, low, high] = [median(seconds), Math.min(...seconds), Math.max(...seconds)].map((value) => Number(value.toFixed(4)));
-  return { rounds: seconds.length, median: middle, low, high };
+  return { rounds: seconds.length, median: middle, low, high, ...(seconds.length >= PAIRED && { seconds: seconds.map((value) => Number(value.toFixed(5))) }) };
+}
+
+/** Between which values the true median is, in 99 of 100 cases. Always draws the same numbers. */
+export function between(ratios) {
+  let state = 1;
+  const random = () => (state = (state * 48271) % 2147483647) / 2147483647;
+  const medians = Array.from({ length: 4000 }, () => median(ratios.map(() => ratios[Math.floor(random() * ratios.length)])));
+  medians.sort((a, b) => a - b);
+  return [medians[19], medians[3980]];
+}
+
+/** Whether EveryTest is 'faster', 'slower' or 'even', by the rule above. */
+export function compared({ tool, everytest }) {
+  if (Math.min(tool.rounds, everytest.rounds) >= PAIRED) {
+    if (tool.seconds?.length !== everytest.seconds?.length || !tool.seconds) throw new Error(`a row of ${PAIRED} rounds or more needs the seconds of each round`);
+    const [low, high] = between(everytest.seconds.map((ours, round) => ours / tool.seconds[round]));
+    return high < 1 ? 'faster' : low > 1 ? 'slower' : 'even';
+  }
+  const isAmong = (value, { low, high }) => value >= low && value <= high;
+  if (isAmong(tool.median, everytest) || isAmong(everytest.median, tool)) return 'even';
+  return everytest.median < tool.median ? 'faster' : 'slower';
 }
 
 /**
  * What a row says. It is no speed result unless every test ended the same and did the same to the app, seen from outside
- * both tools. A difference is one when the median of neither tool is among the rounds of the other. The bar: faster, and
+ * both tools. Whether one is faster, RULE says. The bar: faster, and
  * our own time at most half. Being about as fast fails it. It takes five rounds, or three of a whole project.
  */
 export function judge({ platform, browser, same, effect, app, own, isProject, total: { tool, everytest } }) {
@@ -34,10 +58,9 @@ export function judge({ platform, browser, same, effect, app, own, isProject, to
   // The browser is part of the time, so on the web both have to start the same one.
   const isBrowserKnown = platform !== 'web' || Boolean(browser?.tool && browser.everytest);
   if (platform === 'web' && isBrowserKnown && browser.tool !== browser.everytest) return { word: 'browsers differ, does not count', isSpeed: false, bar: 'none' };
-  const isAmong = (value, { low, high }) => value >= low && value <= high;
-  const isEven = isAmong(tool.median, everytest) || isAmong(everytest.median, tool);
-  const isFaster = !isEven && everytest.median < tool.median;
-  const word = isEven ? 'ABOUT THE SAME' : !isFaster ? 'LOSS' : effect && isBrowserKnown ? 'faster' : 'no win yet';
+  const result = compared({ tool, everytest });
+  const isFaster = result === 'faster';
+  const word = result === 'even' ? 'ABOUT THE SAME' : !isFaster ? 'LOSS' : effect && isBrowserKnown ? 'faster' : 'no win yet';
   const open = [...(effect ? [] : ['effect not checked']), ...(isBrowserKnown ? [] : ['browser not checked']), ...(Math.min(tool.rounds, everytest.rounds) < (isProject ? 3 : 5) ? ['too few rounds'] : [])];
   // The time of the app, and of the waits that the tests themselves have, is that of neither tool.
   const others = (app ?? 0) + (own ?? 0);
@@ -94,9 +117,12 @@ if (process.argv[1] && realpathSync(process.argv[1]) === import.meta.filename) {
   if (command === 'add') {
     const rows = new Map([...board.results, ...read].map((row) => [row.id, row]));
     board.results = [...rows.values()];
-    writeFileSync(FILE, `${JSON.stringify(board, null, 2)}\n`);
+    // the seconds of all rounds in one line
+    const text = JSON.stringify(board, null, 2).replace(/"seconds": \[[^\]]*\]/g, (list) => list.replace(/\s+/g, ' ').replace('[ ', '[').replace(' ]', ']'));
+    writeFileSync(FILE, `${text}\n`);
   }
   // `show` prints what was just measured, without the board.
+  console.log(RULE);
   console.log(table(command === 'show' ? read : board.results, board.machines));
   if (command !== 'show') {
     console.log('\n### No rival can do it\n');

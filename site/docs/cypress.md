@@ -86,7 +86,7 @@ Each pair ran on one machine, with Ubuntu 24.04 where nothing else is said, in D
 
 This is the median of five rounds in turns, for the whole command, in the runs above: on a machine of GitHub with Ubuntu 24.04 and Google Chrome 158. For 50.0 s of the editor's 60.5 s and 37.3 s of the payments app's 59.8 s the app itself works. With faults planted in the apps, 9 tests of the editor and 11 of the payments app failed in both tools.
 
-A test that does not wait for an answer may end before it: in 3 of 10 runs of the editor in EveryTest one of its 165 requests was refused or missing, in none of Cypress's. Every test passed all the same.
+A test that does not wait for the app can be ahead of it. In 3 of 10 runs of the editor in EveryTest, and in none of Cypress's, one of its 165 requests was missing or refused, and every test passed all the same. We ran the tests where it happens [40 times alone](https://github.com/M0xoo/everytest/actions/runs/53292554608). Three times a request was never sent, as the test ended or opened the next page right after the click. Twice the click came before the editor had loaded what it needs to complete the query. With a wait for each answer all 40 runs sent what Cypress's did.
 
 ## What does not run yet
 

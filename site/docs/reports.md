@@ -14,7 +14,7 @@ everytest check --reporter=list,junit
 | `list` | A line for every test |
 | `line` | One line that keeps changing |
 | `dot` | A dot for every test |
-| `github` | The list, and failures as notes on the changed lines of a pull request |
+| `github` | The list, and failures as notes on the changed lines of a pull request, and both on the page of the job |
 | `json` | Everything, for other programs |
 | `junit` | XML that most CI systems read |
 | `blob` | A file that `playwright merge-reports` reads, to join the parts of a sharded run |

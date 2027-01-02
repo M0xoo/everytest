@@ -11,7 +11,7 @@ use std::{
     collections::HashMap,
     fmt::Write as _,
     fs,
-    io::Read,
+    io::{Read, Write as _},
     path::{Component, Path, PathBuf},
     process::{self, Child, Command, Stdio},
     thread::{JoinHandle, available_parallelism, sleep, spawn},
@@ -45,6 +45,9 @@ const SHOWN_STEPS: usize = 8;
 const SHOWN_LINES: usize = 20;
 /// Lines of the page shown after steps that were tried, which no file has.
 const LIVE_LINES: usize = 200;
+/// How many failures the page of a job on GitHub shows, and how much of each, as it takes no more than 1 MB.
+const ON_PAGE: usize = 20;
+const OF_FAILURE: usize = 4000;
 
 /// Where the file for agents is, from the root of the project.
 pub const LAST_RUN: &str = ".everytest/last-run.json";
@@ -462,6 +465,16 @@ impl<'a> Report<'a> {
         if self.reporters.github {
             self.entries.iter().for_each(|entry| self.annotate(entry));
             self.console.line(format_args!("::notice title=EveryTest::{}", for_github(&summary)));
+            if let Some(page) = self.env.get("GITHUB_STEP_SUMMARY").filter(|page| !page.is_empty()) {
+                let counts: Vec<_> =
+                    parts.iter().filter(|(count, ..)| *count > 0).map(|(count, what, _)| format!("{count} {what}")).collect();
+                let text = self.for_page(&format!("{} ({})", counts.join(", "), seconds(elapsed)));
+                let written =
+                    fs::File::options().append(true).create(true).open(page).and_then(|mut page| page.write_all(text.as_bytes()));
+                if let Err(error) = written {
+                    self.console.line(format_args!("  ! the page of this job on GitHub does not show the results: {error}"));
+                }
+            }
         }
         self.write_file(&totals, elapsed)?;
         let is_flaky = |entry: &Entry| entry.verdict() == Verdict::Flaky && !entry.test.is_aside();
@@ -572,6 +585,29 @@ impl<'a> Report<'a> {
             let level = if test.is_aside() { "warning" } else { "error" };
             self.console.line(format_args!("::{level} file={file},title={title},line={line},col={column}::{text}"));
         }
+    }
+
+    /// What the page of a job on GitHub shows. All that comes from tests is code there, so none of it is a link or HTML.
+    fn for_page(&self, summary: &str) -> String {
+        let mut text = format!("### EveryTest: {summary}\n\n");
+        let failed: Vec<_> = self.entries.iter().filter(|entry| entry.verdict().is_failure()).collect();
+        for entry in failed.iter().take(ON_PAGE) {
+            let failure = entry.result().map(|result| self.failure(entry.test, result, true, false)).unwrap_or_default();
+            // Half of a secret would not be found any more.
+            let failure = self.cleaned(failure);
+            let failure = failure.trim_matches('\n');
+            let mut short: String = failure.chars().take(OF_FAILURE).collect();
+            if short.len() < failure.len() {
+                short.push('…');
+            }
+            let longest = short.split(|letter| letter != '`').map(str::len).max().unwrap_or_default();
+            let fence = "`".repeat(longest.max(2) + 1);
+            let _ = write!(text, "{fence}text\n{short}\n{fence}\n\n");
+        }
+        if failed.len() > ON_PAGE {
+            let _ = write!(text, "{} more failed: see the output of this job.\n\n", failed.len() - ON_PAGE);
+        }
+        text
     }
 
     fn write_documents(&self, totals: &Totals, elapsed: Duration, passed: bool) -> Result<()> {

@@ -1126,6 +1126,25 @@ fn the_network_is_quiet_once_that_of_every_frame_is() {
 }
 
 #[test]
+fn fills_a_field_without_waiting_for_what_changed_elsewhere_to_be_drawn() {
+    let mut plugin = Plugin::start();
+    let session = plugin.open();
+    let html = "<input id=target><p id=said></p><script>seen = ''; target.oninput = () => { seen += 'f'; \
+                said.textContent = target.value; requestAnimationFrame(() => (seen += 'd')) }</script>";
+    plugin.call(session, "goto", page(html)).unwrap();
+    for round in 0..20 {
+        let text = format!("text {round}");
+        plugin.call(session, "fill", json!({ "target": [{ "kind": "css", "value": "#target" }], "text": text })).unwrap();
+        let said =
+            json!({ "target": [{ "kind": "css", "value": "#said" }], "matcher": "toHaveText", "expected": text, "not": false });
+        plugin.call(session, "expect", said).unwrap();
+    }
+    // A picture may come between two of them by chance, but not between all.
+    let seen = plugin.evaluate(session, "() => seen");
+    assert!(seen.as_str().unwrap().contains("ff"), "{seen}");
+}
+
+#[test]
 fn acts_after_what_the_page_does_when_it_is_drawn() {
     let file = std::env::temp_dir().join(format!("everytest-late-{}.txt", std::process::id()));
     std::fs::write(&file, "a").unwrap();

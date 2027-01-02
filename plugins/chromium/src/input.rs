@@ -351,12 +351,18 @@ impl Page {
     }
 
     async fn fill_in(&self, target: &RawValue, text: &str, deadline: Instant, known: &OnceLock<bool>) -> Result<Typed> {
-        if trace::is_on() {
-            self.focus(target, deadline).await?;
-            self.before_input(None, Some(target)).await;
+        // Between selecting and typing, the page could set a value that the text then follows. What the test saw appear
+        // elsewhere does not matter to a field that was there before. An empty text is a key, which waits for that too.
+        if text.is_empty() || self.held().is_ahead {
+            self.catch_up().await;
         }
-        // Between selecting and typing, the page could set a value that the text then follows.
-        self.catch_up().await;
+        if trace::is_on() {
+            self.put_focus(target, deadline).await?;
+            self.before_input(None, Some(target)).await;
+            if self.held().is_ahead {
+                self.catch_up().await;
+            }
+        }
         // Inputs such as dates take a value directly; text is typed over the selection.
         let ((is_typed, is_secret), _): ((bool, bool), _) =
             self.inject_at(target, "prepare_fill", |target| json!({ "target": target, "text": text }), deadline).await?;
@@ -430,6 +436,10 @@ impl Page {
 
     pub async fn focus(&self, target: &RawValue, deadline: Instant) -> Result<()> {
         self.catch_up().await;
+        self.put_focus(target, deadline).await
+    }
+
+    async fn put_focus(&self, target: &RawValue, deadline: Instant) -> Result<()> {
         let (moves_caret, _): (bool, _) = self.inject_at(target, "focus", RawValue::to_owned, deadline).await?;
         self.held().is_ahead |= moves_caret;
         Ok(())

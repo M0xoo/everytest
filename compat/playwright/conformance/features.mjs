@@ -10,10 +10,10 @@ const PLAYWRIGHT = [process.execPath, resolve(import.meta.dirname, 'node_modules
 const EVERYTEST = [resolve(process.argv[2]), 'check', '--no-session'];
 
 /** How every run of every test ended, by its name. */
-async function outcomes(folder, [command, ...given]) {
+async function outcomes(folder, [command, ...given], runtime = 'native') {
   const output = mkdtempSync(join(tmpdir(), 'features-'));
   const report = join(output, 'report.json');
-  const env = { ...process.env, PLAYWRIGHT_JSON_OUTPUT_NAME: report, EVERYTEST_RUNTIME: 'native', NO_COLOR: '1' };
+  const env = { ...process.env, PLAYWRIGHT_JSON_OUTPUT_NAME: report, EVERYTEST_RUNTIME: runtime, NO_COLOR: '1' };
   delete env.FORCE_COLOR;
   const args = [...given, '--reporter=json', `--output=${join(output, 'results')}`];
   let said = '';
@@ -47,9 +47,7 @@ async function outcomes(folder, [command, ...given]) {
 
 let differences = 0;
 let count = 0;
-for (const folder of ['features', 'artifacts']) {
-  const theirs = await outcomes(folder, PLAYWRIGHT);
-  const mine = await outcomes(folder, EVERYTEST);
+function compare(title, folder, theirs, mine) {
   for (const name of new Set([...theirs.keys(), ...mine.keys()])) {
     count++;
     const [expected, found] = [theirs.get(name), mine.get(name)];
@@ -57,9 +55,13 @@ for (const folder of ['features', 'artifacts']) {
     if (isFine) continue;
     differences++;
     console.log(
-      `${folder} › ${name}\n    playwright: ${expected?.ending} ${expected?.error}\n    everytest: ${found?.ending} ${found?.error}`,
+      `${title} › ${name}\n    playwright: ${expected?.ending} ${expected?.error}\n    everytest: ${found?.ending} ${found?.error}`,
     );
   }
 }
+for (const folder of ['features', 'artifacts']) compare(folder, folder, await outcomes(folder, PLAYWRIGHT), await outcomes(folder, EVERYTEST));
+// The matchers of the Node runtime are not those of the engine.
+const matchers = await outcomes('features', [...PLAYWRIGHT, 'matchers-']);
+compare('features in Node', 'features', matchers, await outcomes('features', [...EVERYTEST, 'matchers-'], 'node'));
 console.log(`${count} runs, ${differences} ended differently`);
 process.exitCode = differences || !count ? 1 : 0;

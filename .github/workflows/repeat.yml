@@ -11,8 +11,11 @@ jobs:
     strategy:
       matrix:
         include:
-          - { name: ours, commit: 1bc8763a5dece1cc47557f86aa7e0c8e55b7c81a }
-          - { name: before, commit: 5b9bd529cbab445c843a033073846072db738aa1 }
+          - { name: five, commit: 1bc8763a5dece1cc47557f86aa7e0c8e55b7c81a }
+          - { name: main, commit: 5b9bd529cbab445c843a033073846072db738aa1 }
+          - { name: goto, commit: 5b9bd529cbab445c843a033073846072db738aa1, with: 7df850a0bb87da53c567b6cb592f89905eba8430 }
+          - { name: focus, commit: 5b9bd529cbab445c843a033073846072db738aa1, with: 68ffe2644beb5697e0cfdd914db07f9cc8937866 }
+          - { name: order, commit: 5b9bd529cbab445c843a033073846072db738aa1, with: e562da1300c857280d09de96984e1462b4dc90fd }
     name: build ${{ matrix.name }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -48,9 +51,10 @@ jobs:
       max-parallel: 4
       matrix:
         include:
-          - { project: documenso-ui, node: 24, shard: '', rounds: 3, only: 'envelope-save-as-template -g from.document.row --repeat-each 25' }
-          - { project: documenso-ui, node: 24, shard: '3/6', rounds: 1 }
-    name: ${{ matrix.project }} ${{ matrix.shard }}${{ matrix.only && 'some files' || '' }}
+          - { project: documenso-ui, node: 24, rounds: 2, ours: five, before: main, only: 'envelope-save-as-template envelope-field-groups envelope-recipient-groups -g (create,.join.and.leave.a.field.group|shared.settings.stay.in.sync|group.recipients.via.drag|from.document.row) --repeat-each 3' }
+          - { project: documenso-ui, node: 24, rounds: 2, ours: goto, before: focus, only: 'envelope-save-as-template envelope-field-groups envelope-recipient-groups -g (create,.join.and.leave.a.field.group|shared.settings.stay.in.sync|group.recipients.via.drag|from.document.row) --repeat-each 3' }
+          - { project: documenso-ui, node: 24, rounds: 2, ours: order, before: main, only: 'envelope-save-as-template envelope-field-groups envelope-recipient-groups -g (create,.join.and.leave.a.field.group|shared.settings.stay.in.sync|group.recipients.via.drag|from.document.row) --repeat-each 3' }
+    name: ${{ matrix.ours }} and ${{ matrix.before }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -66,7 +70,7 @@ jobs:
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
           node-version: ${{ matrix.node }}
-      - run: node trial/people.mjs trial/people/${{ matrix.project }}.json ${{ matrix.rounds }} built/ours/everytest ${{ matrix.only && 'built/before/everytest' || '' }}
+      - run: node trial/people.mjs trial/people/${{ matrix.project }}.json ${{ matrix.rounds }} built/${{ matrix.ours }}/everytest built/${{ matrix.before }}/everytest
         env:
           SHARD: ${{ matrix.shard }}
           ONLY: ${{ matrix.only }}

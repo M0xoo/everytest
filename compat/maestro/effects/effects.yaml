@@ -55,13 +55,13 @@
   platforms: [ios]
   reads: [may notify]
   proves: [launchApp.permissions]
-  commands: [launchApp: {permissions: {all: deny}, arguments: {notifies: true}}, tapOn: Notify me, assertVisible: Answered]
+  commands: [launchApp: {permissions: {all: deny}, arguments: {notifies: "yes"}}, tapOn: Notify me, assertVisible: Answered]
 - name: denied-notifications-later
   platforms: [ios]
   reads: [may notify]
   proves: [setPermissions]
   commands:
-    - launchApp: {arguments: {notifies: true}}
+    - launchApp: {arguments: {notifies: "yes"}}
     - setPermissions: {permissions: {notifications: deny}}
     - tapOn: Notify me
     - assertVisible: Answered

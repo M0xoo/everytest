@@ -5,7 +5,7 @@ use std::{
     env,
     path::Path,
     process::Stdio,
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, Weak},
     time::Duration,
 };
 
@@ -26,7 +26,7 @@ use tokio::{
 use crate::{
     client::{Attempt, Trouble},
     machines::{Connection, Machine},
-    plugin::{Event, Plugin, apart},
+    plugin::{Event, Plugin, apart, received},
 };
 
 /// Later sandboxes with the name it gets as their option `from` begin as this one is now.
@@ -178,7 +178,7 @@ impl Way {
             Self::Command(way) => Ok(through_process(shell(way, command), way, told)?),
             Self::Plugin { plugin, target, is_here } => {
                 let (ends, session, events) = open(plugin, target).await.map_err(refused)?;
-                let stream = through_plugin(Arc::clone(plugin), session, events, ends, told);
+                let stream = through_plugin(plugin, session, events, ends, told);
                 let here = if *is_here && is(plugin, SANDBOX) { agent(act)? } else { Vec::new() };
                 let start = Start { command: command.to_owned(), here };
                 plugin.ask(Method::Call, Some(session), Some(START), &start).await.map_err(refused)?;
@@ -258,7 +258,7 @@ fn shell(way: &str, command: &str) -> Command {
 }
 
 fn through_plugin(
-    plugin: Arc<Plugin>,
+    plugin: &Arc<Plugin>,
     session: SessionId,
     mut events: mpsc::UnboundedReceiver<Event>,
     ends: Ends,
@@ -290,28 +290,62 @@ fn through_plugin(
             }
         }
     });
-    tokio::spawn(pass_on(leaves, plugin, session));
+    tokio::spawn(pass_on(leaves, Arc::downgrade(plugin), session));
     Stream { reader: Box::new(reader), writer: Box::new(writer), told, ends }
 }
 
-async fn pass_on(mut leaves: DuplexStream, plugin: Arc<Plugin>, session: SessionId) {
+/// Does not hold on to the plugin: EveryTest would end without waiting for it to clean up.
+async fn pass_on(mut leaves: DuplexStream, plugin: Weak<Plugin>, session: SessionId) {
     let mut buffer = vec![0; ROOM];
     while let Ok(count @ 1..) = leaves.read(&mut buffer).await {
         let data = Data { data: buffer[..count].to_vec() };
-        if plugin.ask(Method::Call, Some(session), Some(WRITE), &data).await.is_err() {
+        let Some(asked) = plugin.upgrade().map(|plugin| plugin.send(Method::Call, Some(session), Some(WRITE), &data)) else {
+            break;
+        };
+        let Ok(answer) = asked else { break };
+        if received(answer.await).is_err() {
             break;
         }
     }
 }
 
-#[cfg(all(test, windows))]
+#[cfg(test)]
 mod tests {
-    use std::time::Duration;
-
-    use tokio::time::timeout;
+    use everytest_protocol::{PROTOCOL_VERSION, Request, read_frame, write_frame};
+    use tokio::io::{duplex, split};
 
     use super::*;
+    use crate::plugin::Held;
 
+    /// Nothing else runs between the two looks at it, as when Ctrl-C comes while a sandbox starts.
+    #[tokio::test]
+    async fn nobody_needs_a_plugin_once_its_stream_is_dropped() {
+        let (ours, theirs) = duplex(ROOM);
+        let (output, input) = split(ours);
+        let answers = tokio::spawn(async move {
+            let (heard, mut said) = split(theirs);
+            let (mut heard, mut line) = (BufReader::new(heard), String::new());
+            while let Ok(Some(Request { id, method, .. })) = read_frame(&mut heard, &mut line).await {
+                let result = match method {
+                    Method::Hello => {
+                        json!({ "name": "room", "version": "1.0.0", "protocol": PROTOCOL_VERSION, "kinds": [SANDBOX] })
+                    }
+                    _ => json!(1),
+                };
+                write_frame(&mut said, &json!({ "id": id, "result": result })).await.unwrap();
+            }
+        });
+        let plugin = Arc::new(Plugin::over(output, input, Held::Connection(Box::new(answers)), "room").await.unwrap());
+        let needed = Arc::downgrade(&plugin);
+        let target = Arc::new(Target { directory: "/".into(), options: serde_json::Map::new() });
+        let way = Way::Plugin { plugin, target, is_here: false };
+        let stream = way.start("true", "serve", Told::default()).await.ok().unwrap();
+        assert!(needed.upgrade().is_some());
+        drop((stream, way));
+        assert!(needed.upgrade().is_none());
+    }
+
+    #[cfg(windows)]
     #[tokio::test]
     async fn what_a_command_started_ends_with_it() {
         let way = "ping -n 60 127.0.0.1 &rem";

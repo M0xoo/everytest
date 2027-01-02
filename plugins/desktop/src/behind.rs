@@ -1,7 +1,10 @@
 //! Keeps an app behind the one that somebody works in. Many apps come to the front as they start, and macOS lets them.
 
 use std::{
-    sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        mpsc::{Receiver, RecvTimeoutError, Sender, channel},
+    },
     thread,
     time::{Duration, Instant},
 };
@@ -69,18 +72,29 @@ impl Before {
     }
 
     /// Keeps an app behind this one for as long as what this answers is there: a hidden one always, another one while it starts.
+    ///
+    /// One that shows itself is hidden again, unless it has a web page: in a window that nobody can see, WebKit draws nothing and
+    /// animates nothing, so that what waits for that never comes.
     pub fn stays_in_front_of(self, pid: i32, is_hidden: bool) -> Keeper {
         let (keeper, told) = channel();
         thread::spawn(move || self.keep(pid, is_hidden, &told));
-        Keeper(keeper)
+        Keeper { told: keeper, has_told_of_page: AtomicBool::new(false) }
     }
 
-    fn keep(mut self, pid: i32, is_hidden: bool, told: &Receiver<()>) {
+    fn keep(mut self, pid: i32, is_hidden: bool, told: &Receiver<Told>) {
         let (mut pause, mut end) = (PAUSE, None);
         let (mut before, mut asked) = ((false, false), Instant::now());
+        let (mut shows_itself, mut has_page) = (false, false);
         loop {
             match told.recv_timeout(pause) {
-                Ok(()) => end = Some(Instant::now() + STARTS_WITHIN),
+                Ok(Told::HasWindow) => end = Some(Instant::now() + STARTS_WITHIN),
+                Ok(Told::HasPage) => {
+                    has_page = true;
+                    if let Some(app) = serial_of(pid).filter(|_| shows_itself) {
+                        // SAFETY: reads one serial number.
+                        unsafe { ShowHideProcess(&raw const app, 1) };
+                    }
+                }
                 Err(RecvTimeoutError::Timeout) => {}
                 Err(RecvTimeoutError::Disconnected) => return,
             }
@@ -98,9 +112,10 @@ impl Before {
                 self.saw(front, now);
             }
             // SAFETY: reads one serial number.
-            let may_be_seen = is_hidden && unsafe { IsProcessVisible(&raw const app) } != 0;
+            let may_be_seen = is_hidden && !has_page && unsafe { IsProcessVisible(&raw const app) } != 0;
             // Asking for the windows takes longer.
             let is_seen = may_be_seen && ax::is_on_screen(pid);
+            shows_itself |= is_in_front || is_seen;
             let is = (is_in_front, is_seen);
             if is != (false, false) && (is != before || now.duration_since(asked) >= ANSWERS_WITHIN) {
                 asked = now;
@@ -109,7 +124,7 @@ impl Before {
                     if let Some(front) = self.app.filter(|_| is_in_front) {
                         SetFrontProcessWithOptions(&raw const front, ONLY_ITS_FRONT_WINDOW);
                     }
-                    if is_hidden {
+                    if is_hidden && !has_page {
                         ShowHideProcess(&raw const app, 0);
                     }
                 }
@@ -119,12 +134,26 @@ impl Before {
     }
 }
 
-pub struct Keeper(Sender<()>);
+enum Told {
+    HasWindow,
+    HasPage,
+}
+
+pub struct Keeper {
+    told: Sender<Told>,
+    has_told_of_page: AtomicBool,
+}
 
 impl Keeper {
     pub fn has_a_window(&self) {
         // It only ends before this does when nothing is left to do.
-        let _ = self.0.send(());
+        let _ = self.told.send(Told::HasWindow);
+    }
+
+    pub fn has_a_page(&self) {
+        if !self.has_told_of_page.swap(true, Ordering::Relaxed) {
+            let _ = self.told.send(Told::HasPage);
+        }
     }
 }
 

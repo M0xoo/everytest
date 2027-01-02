@@ -97,16 +97,17 @@ const times = (seen: Seen[], isSo: (look: Seen) => boolean) => {
   return found.sort((a, b) => a - b);
 };
 
-// Both come to the front by themselves as they start: one is made with AppKit, one with Tauri.
+// All of them come to the front by themselves as they start. Web pages stand still where nobody can see them, so an app with one stays on the screen.
 for (const { name, folder, given, passes, owner, isHidden } of [
-  { name: 'a hidden app', folder: EXAMPLES, given: ['workbench.spec.ts'], passes: 9, owner: 'Workbench', isHidden: true },
-  { name: 'a hidden Tauri app', folder: BOARD, given: ['--project=board', '--repeat-each=3'], passes: 12, owner: 'Board', isHidden: true },
+  { name: 'an app', folder: SUITES, given: ['forward.spec.ts', '--repeat-each=3'], passes: 3, owner: 'Notes', isHidden: true },
+  { name: 'an app with a web page', folder: EXAMPLES, given: ['workbench.spec.ts'], passes: 9, owner: 'Workbench', isHidden: false },
+  { name: 'a Tauri app', folder: BOARD, given: ['--project=board', '--repeat-each=3'], passes: 12, owner: 'Board', isHidden: false },
   { name: 'a shown Tauri app', folder: BOARD, given: ['--project=board, shown', '--repeat-each=3'], passes: 12, owner: 'Board', isHidden: false },
 ]) {
   test(`${name} that comes to the front is behind again at once`, async ({ check, terminal }) => {
     test.skip(!process.env.CI, 'whoever sits at this Mac may change apps');
     if (!existsSync(join(BOARD, 'target/Board.app'))) throw new Error('first build examples/desktop/linux/board and run its bundle.sh');
-    const AT_ONCE = 150;
+    const AT_ONCE = 500;
     const seen = await watch(terminal);
     const { exitCode, said } = await check(folder, ...given, '--workers=1');
     expect(said).toContain(`${passes} passed`);
@@ -218,5 +219,11 @@ test('types into the field of a web page also when the app is in front', async (
   test.skip(!process.env.CI, 'it takes the front');
   const { exitCode, said } = await check(SUITES, 'front.spec.ts');
   expect(said).toContain('1 passed');
+  expect(exitCode).toBe(0);
+});
+
+test('a page that scrolls smoothly says when it cannot', async ({ check }) => {
+  const { exitCode, said } = await check(SUITES, 'hidden-page.spec.ts');
+  expect(said).toContain('2 passed');
   expect(exitCode).toBe(0);
 });

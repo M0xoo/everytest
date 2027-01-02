@@ -59,7 +59,7 @@ const PICTURES_UNDER_POINTER: i64 = 500;
 const BEGINS_AFTER: f64 = 5.0;
 /// How long an app may take to hand something over. The slowest of 330 took 63 ms.
 const BEGINS_WITHIN: Duration = Duration::from_millis(250);
-/// How long what takes a number may need to show it.
+/// How long something may need to show its new number or place.
 const MOVES_WITHIN: Duration = Duration::from_millis(200);
 /// How long an app may take until something is dropped, or has gone back to where it was.
 const DROPS_WITHIN: Duration = Duration::from_secs(3);
@@ -461,6 +461,20 @@ impl Node {
     pub fn comes_to(&self, goal: f64) -> bool {
         let is_there = |at: f64| (at - goal).abs() <= goal.abs().max(1.0) * 1e-6;
         self.number_once(is_there).is_some_and(is_there)
+    }
+
+    /// Whether it soon is somewhere else than in this area.
+    pub fn comes_from(&self, area: &Area) -> bool {
+        let end = Instant::now() + MOVES_WITHIN;
+        loop {
+            if self.know().is_none_or(|known| known.area != *area) {
+                return true;
+            }
+            if Instant::now() >= end {
+                return false;
+            }
+            thread::sleep(Duration::from_millis(5));
+        }
     }
 
     /// Its number as soon as it is as wanted, or what it is when it had the time to move.

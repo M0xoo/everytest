@@ -517,6 +517,9 @@ impl Driver for App {
             }
             sleep(PAUSE).await;
         };
+        if screen.elements.iter().any(|element| element.role == "document") {
+            self.keeper.has_a_page();
+        }
         screen.title = screen.elements.first().map(|window| window.label.clone()).unwrap_or_default();
         *self.seen.lock().unwrap() = Seen { screen: Arc::new(screen.clone()), nodes: Arc::new(seen) };
         Ok(screen)
@@ -529,20 +532,29 @@ impl Driver for App {
 
     async fn show(&self, element: usize) -> Result<bool> {
         let Seen { screen, nodes } = self.last_seen();
+        let pid = self.pid;
         let show = move || {
             let around = || std::iter::once(element).chain(screen.around(element)).filter_map(|element| nodes.get(element));
+            let Some(wanted) = around().next().and_then(Node::know) else { return Ok(false) };
             if around().any(|node| node.can("AXScrollToVisible") && node.perform("AXScrollToVisible")) {
-                return true;
+                let is_of_page = || around().filter_map(Node::know).any(|known| known.role == "AXWebArea");
+                let moves = || around().next().is_some_and(|node| node.comes_from(&wanted.area));
+                if !ax::is_on_screen(pid) && is_of_page() && !moves() {
+                    return Err(PluginError::invalid(
+                        "this web page scrolls smoothly, which it only does where it can be seen; \
+                         desktopOptions: { shown: true } puts it on the screen",
+                    ));
+                }
+                return Ok(true);
             }
-            let Some(wanted) = around().next().and_then(Node::know) else { return false };
-            around().skip(1).any(|area| {
+            Ok(around().skip(1).any(|area| {
                 area.know().is_some_and(|known| {
                     let (from, to) = (known.area.middle(), wanted.area.middle());
                     known.role == "AXScrollArea" && scroll_by(area, &known, to.x - from.x, to.y - from.y)
                 })
-            })
+            }))
         };
-        spawn_blocking(show).await.map_err(PluginError::internal)
+        spawn_blocking(show).await.map_err(PluginError::internal)?
     }
 
     async fn touch(&self, finger: &Finger) -> Result<bool> {

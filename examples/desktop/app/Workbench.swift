@@ -48,7 +48,8 @@ final class Workbench: NSObject, NSApplicationDelegate {
         [customer, password].forEach { $0.isEnabled = false }
         [field, other, customer, password].forEach { $0.widthAnchor.constraint(equalToConstant: 110).isActive = true }
         let web = WKWebView()
-        web.loadHTMLString(page, baseURL: nil)
+        let isHidden = ProcessInfo.processInfo.environment["WORKBENCH_STAYS_HIDDEN"] != nil
+        web.loadHTMLString(isHidden ? smoothPage : page, baseURL: nil)
         let (table, tree) = (shelf.view(), folders.view())
         let source = Card(text: "Card")
         let targets = ["Tray", "Bin"].map { Tray(name: $0, say: shelf.say) }
@@ -72,7 +73,7 @@ final class Workbench: NSObject, NSApplicationDelegate {
         [table, tree, source, target, web].forEach { $0.widthAnchor.constraint(equalToConstant: 480).isActive = true }
         show("Workbench", stack)
         // As many apps do. What tests them has to keep them from it.
-        NSApp.activate(ignoringOtherApps: true)
+        if !isHidden { NSApp.activate(ignoringOtherApps: true) }
         print("Workbench is ready")
         fflush(stdout)
     }
@@ -280,6 +281,13 @@ private func scrolling(_ view: NSView) -> NSScrollView {
     scroller.hasVerticalScroller = true
     return scroller
 }
+
+private let smoothPage = """
+<ul style="height: 90px; overflow: auto; scroll-behavior: smooth" aria-label="Topics"></ul>
+<script>
+  for (let i = 1; i <= 40; i++) document.querySelector('ul').append(Object.assign(document.createElement('li'), { textContent: `Topic ${i}` }));
+</script>
+"""
 
 private let page = """
 <h1>Orders</h1>

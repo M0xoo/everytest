@@ -34,6 +34,10 @@ await desktop.press('Meta+a');
 
 `menu` names the way through the menu bar.
 
+## Web pages in an app
+
+In a window that nobody can see, macOS draws no web page: animations stand still, smooth scrolling does not move, and timers come once a second. That is so when the app is hidden, and also when another window covers all of it. So an app that shows itself and has a page, such as one made with Tauri, stays on the screen behind yours. Leave a part of it uncovered. If a page needs this in an app that stays hidden, use `shown: true`.
+
 ## Double clicks and drag and drop
 
 macOS keeps double clicks, dragging, context menus and file panels from apps that are hidden. For those, show the windows:
@@ -43,11 +47,10 @@ test.use({ desktopOptions: { app: 'build/Notes.app', shown: true } });
 ```
 
 The app you work in keeps the keyboard and the mouse, in both modes. macOS lets an app come to the front as it starts, and many do:
-EveryTest then puts yours back in front at once, and hides the other one again unless it is `shown`. Until then, which usually takes less than a tenth of a second,
-its window may flash up. You can bring an app that is `shown` to the front yourself two seconds after it started.
+EveryTest then puts yours back in front and hides the other one again, unless it is `shown`. Until then its window may flash up, mostly for less than a quarter of a second.
+You can bring an app that is `shown` to the front yourself two seconds after it started.
 
-For double clicks, EveryTest uses a function of macOS
-that Apple does not document. If a later macOS lacks it, the double click fails and says so.
+For double clicks, EveryTest uses a function of macOS that Apple does not document. If a later macOS lacks it, the double click fails and says so.
 
 When an app that you test crashes, EveryTest tells the signal and where in the app it was. macOS does not hear of that crash, so it shows no dialog and writes no report. Apps that you start yourself crash as always.
 

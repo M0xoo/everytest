@@ -137,6 +137,7 @@ library! {
     fn g_date_time_unref(Object);
     fn g_list_free(*mut List);
     fn webkit_web_view_load_uri(Object, Text);
+    fn webkit_web_view_evaluate_javascript(Object, Text, isize, Text, Text, Object, *const c_void, Object);
     fn webkit_web_view_get_input_method_context(Object) -> Object;
 
     fn webkit_script_dialog_ref(Object) -> Object;

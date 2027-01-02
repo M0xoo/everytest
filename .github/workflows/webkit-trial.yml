@@ -26,8 +26,8 @@ jobs:
         if: ${{ !cancelled() }}
         working-directory: trial
         run: |
-          EVERYTEST_WEBKIT_TRACE=$PWD/trace.txt timeout -k 5 45 "$EVERYTEST" check --no-session --retries 0 -g loads && echo fine || echo "ended with $?"
-          cut -c1-420 trace.txt | head -130
+          EVERYTEST_WEBKIT_TRACE=$PWD/trace.txt timeout -k 5 20 "$EVERYTEST" check --no-session --retries 0 -g loads && echo fine || echo "ended with $?"
+          cut -c1-420 trace.txt | head -90
           ps -A -o pid,ppid,etime,args | grep -iE "webkit|xvfb" | cut -c1-160 || true
           pkill -f everytest || true
       - name: every test
@@ -40,3 +40,7 @@ jobs:
               echo "BAD $name"; head -25 out.txt | cut -c1-220; grep -vE "INJECTED|<l" trace.txt | cut -c1-330 | tail -45; fi
             pkill -f everytest-webkit || true
           done
+      - name: all at once
+        if: ${{ !cancelled() }}
+        working-directory: trial
+        run: timeout -k 5 90 "$EVERYTEST" check --no-session --retries 0

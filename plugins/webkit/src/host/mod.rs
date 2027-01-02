@@ -370,7 +370,21 @@ impl Host {
                     self.credentials.take();
                     self.granted.take();
                 }
-                Ask::Open => return Ok(Some(self.open(null_mut()))),
+                Ask::Open => {
+                    let page = self.open(null_mut());
+                    // A page has no process before its first script or document, and what its inspector is told is lost.
+                    (library.webkit_web_view_evaluate_javascript)(
+                        self.view(page)?,
+                        c"0".as_ptr(),
+                        -1,
+                        null(),
+                        null(),
+                        null_mut(),
+                        null(),
+                        null_mut(),
+                    );
+                    return Ok(Some(page));
+                }
                 Ask::GoOn { page } => {
                     let decision = self.pages.borrow_mut().get_mut(&page).map_or(null_mut(), |page| {
                         page.is_held = false;

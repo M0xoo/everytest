@@ -210,6 +210,38 @@ for (const [how, end] of [
   });
 }
 
+for (const runtime of ['native', 'node']) {
+  test(`downloads leave nothing behind (${runtime})`, async ({ project }) => {
+    project.write({
+      'temporary/.keep': '',
+      'a.spec.ts': `import { expect, test } from '@playwright/test';
+import { readFileSync } from 'node:fs';
+const get = async (page) => {
+  await page.setContent('<a download="a.txt" href="data:text/plain,a">Get</a>');
+  const [download] = await Promise.all([page.waitForEvent('download'), page.getByText('Get').click()]);
+  return download.path();
+};
+test('two contexts', async ({ page, browser }) => {
+  const kept = await get(page);
+  const other = await browser.newContext();
+  await get(await other.newPage());
+  await other.close();
+  expect(readFileSync(kept, 'utf8')).toBe('a');
+  await get(page);
+});
+test('none', async ({ page }) => {
+  await page.goto('about:blank');
+});
+`,
+    });
+    for (const name of ['TMPDIR', 'TEMP', 'TMP']) project.env[name] = project.at('temporary');
+    project.env.EVERYTEST_RUNTIME = runtime;
+    const { said, exitCode } = await project.check();
+    expect(exitCode, said).toBe(0);
+    expect(readdirSync(project.at('temporary')).filter((name) => name.endsWith('-downloads'))).toEqual([]);
+  });
+}
+
 test('interrupted, and run again at once', async ({ project }) => {
   test.skip(process.platform === 'win32', 'its shells cannot interrupt a program, only end it');
   const port = await freePort();

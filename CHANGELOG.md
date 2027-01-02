@@ -40,6 +40,8 @@ What users notice, newest first, in the form of [Keep a Changelog](https://keepa
     (notifications too), `startRecording`, `stopApp`, `swipe`, `takeScreenshot` with `cropOn`, `tapOn`, `toggleDarkMode` and `travel`
 
   The others are not proven yet.
+- `assertWithAI`, `assertNoDefectsWithAI` and `extractTextWithAI` in flows of Maestro ask your own agent, such as
+  `--agent command --option run='claude -p --allowedTools Read'`. Without one they are passed over, and the run says so.
 - Cypress's end-to-end tests run as they are, in Chromium, for projects with Cypress 13 to 16. Each project gets the behaviour of its
   own version. `cy.prompt` does not run yet; it and commands EveryTest does not know stop with their name.
 - Cypress's component tests of React and Vue run with `everytest check --component`, with the Vite or webpack of your project, a
@@ -65,9 +67,14 @@ What users notice, newest first, in the form of [Keep a Changelog](https://keepa
 - `everytest server backup` and `restore` keep and move everything that a server has, an update makes a copy first, and
   `everytest server check` says what is wrong with a server, and what to do about it.
 - A key of a project can be made to only read: it sees the runs, and can neither send nor stop one.
+- In GitHub Actions, `--reporter=github` shows the results and what failed on the page of the job, for pull requests from forks too.
 - Webhooks: a server tells other programs when a run fails, passes again or is stopped. Messages are signed, and sent again until
   somebody takes them.
+- A channel of Slack, Microsoft Teams or Discord can hear when the tests of `main` fail, and when they pass again. Plugins can do so for other chats.
 - A plugin can tell a pull request how its runs go, once its CI job has proved its repository. A plugin for GitHub comes later.
+- A merge request on GitLab shows how its runs go, in one comment that each run renews.
+- An issue in Jira or Linear, or an incident in PagerDuty, can be open for as long as `main` fails. Or somebody gets a mail. Plugins can do so elsewhere.
+  These connections, the chats and GitLab were tested with stand-ins only so far.
 - `everytest cloud runs`, `run`, `wait` and `stop` list, show, wait for and stop the runs on a server, with `--json` for scripts.
 - `everytest cloud again` runs the tests of such a run again in your project, all or with `--failed` those that failed.
 - `everytest check --on everytest` runs tests on a team's own computers: each run gets a container on the computer of the server, or
@@ -110,7 +117,8 @@ What users notice, newest first, in the form of [Keep a Changelog](https://keepa
 - `EVERYTEST_NODE` names the Node to use where one is needed.
 - Test files that `.gitignore` names are left out if no `testDir` is given, and `respectGitIgnore` changes that, as in Playwright.
 - `everytest fix` has an agent of your choice repair a failed test in a copy of the project, and proves the repair. A plugin starts the
-  agent; ours, `command`, runs any command.
+  agent: `command` runs any command, and `acp` talks with agents that speak the Agent Client Protocol.
+- `everytest fix --propose github` opens a draft pull request with a repair that is proven. Plugins can show it in other places.
 - `everytest prove` says whether a repaired test still checks what it did before, whoever repaired it: it compares the code, and
   runs the tests before and after. `everytest case` says all that is known about a failure, and with `--why` which commit it is from.
 - Coding agents have both as the tools `failure` and `prove` of `everytest mcp`, and the skill says when to repair a test and when to

@@ -71,6 +71,8 @@ final class Workbench: NSObject, NSApplicationDelegate {
         stack.edgeInsets = NSEdgeInsets(top: 12, left: 12, bottom: 12, right: 12)
         [table, tree, source, target, web].forEach { $0.widthAnchor.constraint(equalToConstant: 480).isActive = true }
         show("Workbench", stack)
+        // As many apps do. What tests them has to keep them from it.
+        NSApp.activate(ignoringOtherApps: true)
         print("Workbench is ready")
         fflush(stdout)
     }

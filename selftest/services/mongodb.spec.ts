@@ -1,7 +1,7 @@
 // MongoDB: a server that runs, one in a container and one that is installed.
 import { readdirSync } from 'node:fs';
 import { expect, test } from '../project';
-import { checkWithout, provesSteps } from './outside';
+import { checkWithout, provesMatchers, provesSteps } from './outside';
 import { containers, gone, has, killed, leaks } from './shared';
 
 const address = process.env.SELFTEST_MONGODB;
@@ -195,4 +195,23 @@ test('sees it', async ({ mongodb }) => {
     expect((await checkWithout(project, 'everytest-mongodb', 'fresh')).said).toContain('1 passed');
     expect(await ask(project, 'db.things.countDocuments()', mine)).toBe('2');
   });
+});
+
+test('fails what is not so', async ({ project }) => {
+  test.skip(!(await has(project, 'docker')), 'docker is not installed');
+  project.write({ 'everytest.config.ts': config(`server: '${image}'`) });
+  await provesMatchers(project, 'everytest-mongodb', 'mongodb', "await mongodb.insert('things', { name: 'one', n: 1 }); await mongodb.insert('things', { name: 'two', n: 2 });", [
+    "expect(mongodb.find('things')).toHaveCount(1, SOON)",
+    "expect(mongodb.find('things', { n: 1 })).not.toHaveCount(1, SOON)",
+    "expect(mongodb.find('things')).toBeEmpty(SOON)",
+    "expect(mongodb.find('none')).not.toBeEmpty(SOON)",
+    "expect(mongodb.find('things')).toHaveDocuments([{ name: 'one' }], SOON)",
+    "expect(mongodb.find('things')).toHaveDocuments([{ name: 'two' }, { name: 'one' }], SOON)",
+    "expect(mongodb.find('things')).not.toHaveDocuments([{ name: 'one' }, { name: 'two' }], SOON)",
+    "expect(mongodb.find('things')).toContainDocument({ name: 'one', n: 2 }, SOON)",
+    "expect(mongodb.find('things')).toContainDocument({ name: 'one', colour: 'red' }, SOON)",
+    "expect(mongodb.find('things')).not.toContainDocument({ n: 1 }, SOON)",
+    "expect(mongodb.find('things')).toContainDocument({ name: undefined }, SOON)",
+    "expect(mongodb.find('things', { name: undefined })).toHaveCount(2, SOON)",
+  ]);
 });

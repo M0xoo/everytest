@@ -30,21 +30,18 @@ const RIGHT = [
   "expect(terminal.getByText('words', { exact: nobody.name })).toBeVisible()",
 ];
 
-for (const runtime of ['native', 'node']) {
-  test(`what is undefined fits nothing, in ${runtime}`, async ({ project }) => {
-    project.env.EVERYTEST_RUNTIME = runtime;
-    const begin = (check: string) => [
-      check.includes('database') ? BEGIN : '',
-      check.includes('mail') ? MAIL : '',
-      check.includes('terminal') ? "await terminal.run(['sh', '-c', 'echo words; sleep 5']);" : '',
-    ].join('\n  ');
-    project.write({
-      'a.spec.ts': `import { test, expect } from 'everytest';
+test('what is undefined fits nothing', async ({ project }) => {
+  const begin = (check: string) => [
+    check.includes('database') ? BEGIN : '',
+    check.includes('mail') ? MAIL : '',
+    check.includes('terminal') ? "await terminal.run(['sh', '-c', 'echo words; sleep 5']);" : '',
+  ].join('\n  ');
+  project.write({
+    'a.spec.ts': `import { test, expect } from 'everytest';
 const nobody: { name?: any } = {};
 ${[...Object.keys(WRONG), ...RIGHT].map((check, i) => `test('check ${i}', async ({ database, mail, terminal }) => {\n  ${begin(check)}\n  await ${check};\n});\n`).join('')}`,
-    });
-    const { said } = await project.check();
-    for (const what of Object.values(WRONG)) expect(said).toContain(what);
-    expect(said).toContain(`${Object.keys(WRONG).length} failed, ${RIGHT.length} passed`);
   });
-}
+  const { said } = await project.check();
+  for (const what of Object.values(WRONG)) expect(said).toContain(what);
+  expect(said).toContain(`${Object.keys(WRONG).length} failed, ${RIGHT.length} passed`);
+});

@@ -15,6 +15,7 @@ test('chooses from a table', async ({ desktop }) => {
   await desktop.getByRole('tab', { name: 'Tools' }).click();
   await desktop.getByText('Tool 2', { exact: true }).first().click();
   await expect(desktop.getByTestId('status')).toHaveText('Chose Tool 2');
+  await expect(desktop.getByTestId('tools')).toBeFocused();
   await desktop.getByText('Tool 90', { exact: true }).first().click();
   await expect(desktop.getByTestId('status')).toHaveText('Chose Tool 90');
   await desktop.getByRole('columnheader', { name: 'Weight' }).click();

@@ -357,7 +357,7 @@ fn find_in_menu(process: &Process, bar: &Node, path: &[String], opened: &mut Opt
             }
             // Some menus are windows of their own, and not in what opened them.
             let new = windows_of(process).into_iter().find(|window| !before.contains(window));
-            let inside = new.and_then(|menu| Node::of(menu).ok()?).map(|menu| items_in(&menu)).unwrap_or_default();
+            let inside = new.and_then(|menu| Node::of(menu, false).ok()?).map(|menu| items_in(&menu)).unwrap_or_default();
             if !inside.is_empty() || std::time::Instant::now() >= end {
                 break inside;
             }
@@ -432,6 +432,8 @@ struct Look {
     windows: Vec<Window>,
     /// The window that is each element, and whether it says that it has the focus.
     about: Vec<(Window, bool)>,
+    /// Whether some did not say who has the focus: to ask that of each row takes lists long.
+    lacks_focus: bool,
 }
 
 impl Look {
@@ -551,9 +553,29 @@ impl Look {
         let says_so = |element: &usize| self.about[*element].1;
         let is_in = |element: &usize| holder.is_none_or(|holder| self.screen.around(*element).any(|outer| outer == holder));
         let inner = (0..self.about.len()).filter(says_so).rfind(is_in);
-        if let Some(focused) = inner.or(holder) {
+        let asked = || if self.lacks_focus && focus.is_some() { self.ask_for_focus(holder) } else { None };
+        if let Some(focused) = inner.or_else(asked).or(holder) {
             self.screen.elements[focused].is_focused = true;
         }
+    }
+
+    /// Asks for what has the focus in the window that holds it. Windows inside that one do not have it.
+    fn ask_for_focus(&self, holder: Option<usize>) -> Option<usize> {
+        let elements = &self.screen.elements;
+        let has_focus = |element: &usize| self.seen[*element].has_focus();
+        let Some(holder) = holder else { return (0..elements.len()).rfind(has_focus) };
+        let is_row = |row: &usize| elements[*row].parent == Some(holder) && matches!(&*elements[*row].role, "row" | "option");
+        let outer = match self.about[holder].0.focused_row() {
+            // Without such a row it is the list itself.
+            Some(row) => (holder..elements.len()).filter(is_row).nth(row)?,
+            None => holder,
+        };
+        let and_around = |element: usize| std::iter::once(element).chain(self.screen.around(element));
+        let is_own = |element: &usize| {
+            let window = and_around(*element).find(|around| self.about[*around].0.exists());
+            *element != holder && window == Some(holder) && and_around(*element).any(|around| around == outer)
+        };
+        (outer..elements.len()).filter(is_own).rfind(has_focus)
     }
 }
 
@@ -644,7 +666,9 @@ impl Driver for App {
         let look = |windows: Vec<Window>, used: Option<Node>| {
             let mut look = Look { used, windows, ..Look::default() };
             for window in look.windows.clone() {
-                match Node::of(window)? {
+                let has_list = window.has_list();
+                look.lacks_focus |= has_list;
+                match Node::of(window, !has_list)? {
                     Some(node) => look.take_in(node, None, None, 0),
                     None => return Ok(None),
                 }

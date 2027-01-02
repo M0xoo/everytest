@@ -1,6 +1,6 @@
 // Kafka: brokers in containers, and one that runs.
 import { expect, test } from '../project';
-import { checkWithout } from './outside';
+import { checkWithout, provesMatchers } from './outside';
 import { containers, gone, has, killed } from './shared';
 
 const address = process.env.SELFTEST_KAFKA;
@@ -136,4 +136,24 @@ test('says what is wrong', async ({ project }) => {
   expect((await project.check('-g', 'test 10')).said).toContain('no connection to localhost:1');
   project.write({ 'everytest.config.ts': config('') });
   expect((await project.check('-g', 'test 10')).said).toContain("kafkaOptions need a server, such as 'apache/kafka-native:4.4.0', or a url");
+});
+
+test('fails what is not so', async ({ project }) => {
+  test.skip(!(await has(project, 'docker')), 'docker is not installed');
+  project.write({ 'everytest.config.ts': config(`server: '${image}'`) });
+  await provesMatchers(project, 'everytest-kafka', 'kafka', "await kafka.createTopic('none'); await kafka.send('jobs', { n: 1, to: 'ada' }); await kafka.send('jobs', 'paid');", [
+    "expect(kafka.topic('jobs')).toHaveCount(1, SOON)",
+    "expect(kafka.topic('jobs')).not.toHaveCount(2, SOON)",
+    "expect(kafka.topic('jobs')).toBeEmpty(SOON)",
+    "expect(kafka.topic('none')).not.toBeEmpty(SOON)",
+    "expect(kafka.topic('jobs')).toHaveMessages([{ n: 1 }], SOON)",
+    "expect(kafka.topic('jobs')).toHaveMessages(['paid', { n: 1 }], SOON)",
+    "expect(kafka.topic('jobs')).not.toHaveMessages([{ n: 1 }, 'paid'], SOON)",
+    "expect(kafka.topic('jobs')).toContainMessage({ n: 1, to: 'bob' }, SOON)",
+    "expect(kafka.topic('jobs')).toContainMessage('pai', SOON)",
+    "expect(kafka.topic('jobs')).toContainMessage(/^aid/, SOON)",
+    "expect(kafka.topic('jobs')).not.toContainMessage({ n: 1 }, SOON)",
+    "expect(kafka.topic('jobs')).toContainMessage({ to: undefined }, SOON)",
+    "expect(kafka.topic('jobs', undefined)).toHaveCount(2, SOON)",
+  ]);
 });

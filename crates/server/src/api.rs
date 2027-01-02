@@ -659,6 +659,10 @@ pub struct Webhook {
     pub id: String,
     pub url: Url,
     pub events: Vec<Happened>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub chat: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub branch: Option<String>,
     pub by: String,
     pub made: u64,
     /// What became of the newest message.
@@ -670,8 +674,12 @@ pub struct Webhook {
 #[derive(Deserialize)]
 pub struct NewWebhook {
     pub url: Url,
-    /// All, if nothing is said.
+    /// All if nothing is said, and for a chat only that it fails and passes again.
     pub events: Option<Vec<Happened>>,
+    /// Which chat of `server.yml` the address is a channel of.
+    pub chat: Option<String>,
+    /// Only runs of this branch. For a chat it is `main` if nothing is said.
+    pub branch: Option<String>,
 }
 
 /// The only answer that has the secret.

@@ -1,7 +1,7 @@
 // Postgres, wherever it comes from. `SELFTEST_POSTGRES` is the address of a server that runs already, as its owner.
 import { existsSync, readdirSync } from 'node:fs';
 import { expect, test } from '../project';
-import { ONCE, STEPS, TWICE, checkWithout, provesSteps } from './outside';
+import { ONCE, STEPS, TWICE, WRONG_ROWS, checkWithout, provesMatchers, provesSteps } from './outside';
 import { ALONE, HOLDS, config, containers, gone, has, killed, leaks } from './shared';
 
 const address = process.env.SELFTEST_POSTGRES;
@@ -224,4 +224,10 @@ test('is held up', async ({ database, terminal }) => {
     expect(said).toContain('schema.sql:5: syntax error at or near "TABEL"');
     await expect.poll(() => made(project)).toBe('0');
   });
+});
+
+test('fails what is not so', async ({ project }) => {
+  test.skip(!(await has(project, 'docker')), 'docker is not installed');
+  project.write({ 'schema.sql': SCHEMA, 'everytest.config.ts': config(`server: '${image}'`) });
+  await provesMatchers(project, 'everytest-database', 'database', "await database.insert('things', { name: 'second' });", WRONG_ROWS);
 });

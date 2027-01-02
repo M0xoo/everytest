@@ -9,7 +9,7 @@ description = "Translates Maestro flows for EveryTest"
 [dependencies]
 everytest-language.workspace = true
 everytest-playwright.workspace = true
-granit-parser = "2.1"
+granit-parser = "3.1"
 serde_json.workspace = true
 
 [lints]

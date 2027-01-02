@@ -1,6 +1,6 @@
 // RabbitMQ: a server that runs, and one in a container.
 import { expect, test } from '../project';
-import { checkWithout } from './outside';
+import { checkWithout, provesMatchers } from './outside';
 import { containers, gone, has, killed, leaks } from './shared';
 
 const address = process.env.SELFTEST_RABBITMQ;
@@ -217,4 +217,25 @@ test('cannot start', async ({ rabbitmq, terminal }) => {
     expect(refused).toContain('refused the user');
     expect(refused).not.toContain('wrong-word');
   });
+});
+
+test('fails what is not so', async ({ project }) => {
+  test.skip(!(await has(project, 'docker')), 'docker is not installed');
+  project.write({ 'everytest.config.ts': config(`server: '${image}'`) });
+  await provesMatchers(project, 'everytest-rabbitmq', 'rabbitmq', `await rabbitmq.declare('jobs'); await rabbitmq.declare('none'); await rabbitmq.publish('jobs', { n: 1, to: 'ada' }); await rabbitmq.publish('jobs', 'paid');
+  await expect.poll(() => rabbitmq.published('jobs').count()).toBe(2);`, [
+    "expect(rabbitmq.published('jobs')).toHaveCount(1, SOON)",
+    "expect(rabbitmq.published('jobs')).not.toHaveCount(2, SOON)",
+    "expect(rabbitmq.published('jobs')).toBeEmpty(SOON)",
+    "expect(rabbitmq.published('none')).not.toBeEmpty(SOON)",
+    "expect(rabbitmq.published('jobs')).toHaveMessages([{ n: 1 }], SOON)",
+    "expect(rabbitmq.published('jobs')).toHaveMessages(['paid', { n: 1 }], SOON)",
+    "expect(rabbitmq.published('jobs')).not.toHaveMessages([{ n: 1 }, 'paid'], SOON)",
+    "expect(rabbitmq.published('jobs')).toContainMessage({ n: 1, to: 'bob' }, SOON)",
+    "expect(rabbitmq.published('jobs')).toContainMessage('pai', SOON)",
+    "expect(rabbitmq.published('jobs')).toContainMessage(/^aid/, SOON)",
+    "expect(rabbitmq.published('jobs')).not.toContainMessage({ n: 1 }, SOON)",
+    "expect(rabbitmq.published('jobs')).toContainMessage({ to: undefined }, SOON)",
+    "expect(rabbitmq.published('jobs')).toHaveMessages([{ to: undefined }, 'paid'], SOON)",
+  ]);
 });

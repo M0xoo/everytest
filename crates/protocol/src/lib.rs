@@ -5,6 +5,8 @@
 //! routes calls without parsing what only the plugin understands.
 
 pub mod agent;
+pub mod alert;
+pub mod chat;
 pub mod ci;
 pub mod connection;
 pub mod event;
@@ -14,6 +16,7 @@ pub mod machines;
 pub mod mask;
 pub mod news;
 pub mod program;
+pub mod publisher;
 pub mod report;
 pub mod secrets;
 pub mod sign_in;
@@ -190,6 +193,10 @@ pub struct Manifest {
     /// For a sandbox: what people read about it before a run.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub about: String,
+    /// Variables of the environment that are for it alone, such as a token. An agent that works beside it, and the tests that prove
+    /// its repair, do not get them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub keeps: Vec<String>,
     /// What can be set where it is named. EveryTest then refuses everything else.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub options: Option<Vec<Setting>>,

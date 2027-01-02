@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import { type Terminal, test as base, expect } from 'everytest';
 
 const EXAMPLES = join(__dirname, '../../examples/desktop');
+const BOARD = join(EXAMPLES, 'linux/board');
 const SUITES = join(__dirname, 'suites');
 const GIVEN = ['kept', 'quiet', '4711'].join('-');
 
@@ -80,6 +81,48 @@ test('apps that are shown leave the app in front, the keyboard and the mouse alo
   expect(all.some(({ shown }) => shown.some(({ owner }) => owner === 'Workbench'))).toBe(true);
   staysAsItWas(all);
 });
+
+/** For how many milliseconds each time something was so, from one look at the screen to the next that differs. */
+const times = (seen: Seen[], isSo: (look: Seen) => boolean) => {
+  const found: number[] = [];
+  let since: number | undefined;
+  for (const look of seen) {
+    if (isSo(look)) since ??= look.at;
+    else if (since !== undefined) {
+      found.push(look.at - since);
+      since = undefined;
+    }
+  }
+  return found.sort((a, b) => a - b);
+};
+
+// All of them come to the front by themselves as they start. Web pages stand still where nobody can see them, so an app with one stays on the screen.
+for (const { name, folder, given, passes, owner, isHidden } of [
+  { name: 'an app', folder: SUITES, given: ['forward.spec.ts', '--repeat-each=3'], passes: 3, owner: 'Notes', isHidden: true },
+  { name: 'an app with a web page', folder: EXAMPLES, given: ['workbench.spec.ts'], passes: 9, owner: 'Workbench', isHidden: false },
+  { name: 'a Tauri app', folder: BOARD, given: ['--project=board', '--repeat-each=3'], passes: 12, owner: 'Board', isHidden: false },
+  { name: 'a shown Tauri app', folder: BOARD, given: ['--project=board, shown', '--repeat-each=3'], passes: 12, owner: 'Board', isHidden: false },
+]) {
+  test(`${name} that comes to the front is behind again at once`, async ({ check, terminal }) => {
+    test.skip(!process.env.CI, 'whoever sits at this Mac may change apps');
+    if (!existsSync(join(BOARD, 'target/Board.app'))) throw new Error('first build examples/desktop/linux/board and run its bundle.sh');
+    const AT_ONCE = 500;
+    const seen = await watch(terminal);
+    const { exitCode, said } = await check(folder, ...given, '--workers=1');
+    expect(said).toContain(`${passes} passed`);
+    expect(exitCode).toBe(0);
+
+    await expect.poll(async () => (await seen()).at(-1)!.front).toBe('TextEdit');
+    const all = await seen();
+    const inFront = times(all, ({ front }) => front !== 'TextEdit');
+    const onScreen = times(all, ({ shown }) => shown.some((window) => window.owner === owner && window.level === 0));
+    console.log(`${name}: ms in front ${inFront.join(' ')}; ms on the screen ${onScreen.join(' ')}`);
+    expect(inFront.at(-1) ?? 0).toBeLessThan(AT_ONCE);
+    if (isHidden) expect(onScreen.at(-1) ?? 0).toBeLessThan(AT_ONCE);
+    else expect(onScreen.at(-1)).toBeGreaterThan(AT_ONCE);
+    expect(new Set(all.map(({ mouse }) => mouse.join(' '))).size).toBe(1);
+  });
+}
 
 test('only the menu of a button is on the screen, while it is open', async ({ check, terminal }) => {
   const POPUP_MENU = 101;

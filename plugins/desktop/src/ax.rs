@@ -59,6 +59,8 @@ const PICTURES_UNDER_POINTER: i64 = 500;
 const BEGINS_AFTER: f64 = 5.0;
 /// How long an app may take to hand something over. The slowest of 330 took 63 ms.
 const BEGINS_WITHIN: Duration = Duration::from_millis(250);
+/// How long what takes a number may need to show it.
+const MOVES_WITHIN: Duration = Duration::from_millis(200);
 /// How long an app may take until something is dropped, or has gone back to where it was.
 const DROPS_WITHIN: Duration = Duration::from_secs(3);
 
@@ -455,6 +457,24 @@ impl Node {
         self.set("AXValue", &CFNumber::from(number).as_CFType())
     }
 
+    /// Whether it stands there soon: sliders of web pages take a number, say so, and stay where they are.
+    pub fn comes_to(&self, goal: f64) -> bool {
+        let is_there = |at: f64| (at - goal).abs() <= goal.abs().max(1.0) * 1e-6;
+        self.number_once(is_there).is_some_and(is_there)
+    }
+
+    /// Its number as soon as it is as wanted, or what it is when it had the time to move.
+    fn number_once(&self, is_wanted: impl Fn(f64) -> bool) -> Option<f64> {
+        let end = Instant::now() + MOVES_WITHIN;
+        loop {
+            let at = self.know()?.number?;
+            if is_wanted(at) || Instant::now() >= end {
+                return Some(at);
+            }
+            thread::sleep(Duration::from_millis(5));
+        }
+    }
+
     /// For sliders that take no number, such as SwiftUI's: goes there in the steps they have, and answers where it ended.
     pub fn step_to(&self, goal: f64) -> Option<f64> {
         let mut at = self.can("AXIncrement").then(|| self.know()?.number)??;
@@ -463,7 +483,7 @@ impl Node {
             if at == goal || !self.perform(action) {
                 return Some(at);
             }
-            let next = self.know()?.number?;
+            let next = self.number_once(|next| next != at)?;
             if (next - goal).abs() >= (at - goal).abs() {
                 return Some(next);
             }
@@ -675,6 +695,10 @@ pub fn front(pid: i32, patience: Duration) -> Option<Front> {
 /// The same if the app does not answer, as well as the system knows it.
 pub fn some_front(pid: i32) -> Option<Front> {
     Some(Front { window: windows_of(pid, 0).first()?.0, sheet: Vec::new() })
+}
+
+pub fn is_on_screen(pid: i32) -> bool {
+    windows_of(pid, 0).first().is_some_and(|(.., is_shown)| *is_shown)
 }
 
 /// All windows of an app in one layer, and whether they are on the screen, the frontmost of those first.

@@ -1,5 +1,10 @@
 //! Keeps passwords and other secrets out of everything that is written.
 
+use std::{
+    fs,
+    path::{Path, PathBuf},
+};
+
 use serde_json::Value;
 
 /// Stands for what is not shown.
@@ -10,6 +15,10 @@ pub const HIDDEN: &str = "•••";
 pub struct Mask {
     /// The longest first, as one may be a part of another.
     entries: Vec<Entry>,
+    /// The titles of tests and the files they are from.
+    names: Vec<(String, PathBuf)>,
+    /// Those that have a secret in them as their files do, the longest first. They stay as they are.
+    shown: Vec<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -29,7 +38,31 @@ impl Mask {
     /// Begins another run in `env`. What a kept test has typed stays hidden as long as it is there.
     pub fn begin<'a>(&mut self, has_kept: bool, env: impl IntoIterator<Item = (&'a String, &'a String)>) {
         self.entries.retain(|entry| has_kept && entry.is_sure);
+        self.names.clear();
+        self.shown.clear();
         self.read_env(env);
+    }
+
+    /// Takes the titles of tests. One that stands in its file with a secret in it tells nobody anything new.
+    pub fn read_names<'a>(&mut self, names: impl IntoIterator<Item = (&'a str, &'a Path)>) {
+        self.names = names.into_iter().map(|(title, file)| (title.to_owned(), file.to_owned())).collect();
+        for at in 0..self.entries.len() {
+            if self.entries[at].is_sure {
+                let secret = self.entries[at].text.clone();
+                self.show_names_with(&secret);
+            }
+        }
+    }
+
+    fn show_names_with(&mut self, secret: &str) {
+        for (title, file) in &self.names {
+            // A title that is nothing else would show the secret wherever it turns up.
+            let has_more = title.len() > secret.len() && title.contains(secret);
+            if has_more && !self.shown.contains(title) && fs::read_to_string(file).is_ok_and(|text| text.contains(title)) {
+                let at = self.shown.partition_point(|shown| shown.len() >= title.len());
+                self.shown.insert(at, title.clone());
+            }
+        }
     }
 
     /// Takes the secrets that an environment has by name.
@@ -92,6 +125,7 @@ impl Mask {
         for text in [secret, &quoted[1..quoted.len() - 1], &in_page] {
             if !self.knows(text) {
                 self.insert(text, HIDDEN, true, None);
+                self.show_names_with(text);
             }
         }
     }
@@ -117,6 +151,15 @@ impl Mask {
 
     /// Only hides the secrets that are known, for files such as scripts, which have to stay as they are otherwise.
     pub fn clean_known(&self, said: &mut String) {
+        if let Some((at, name)) = self.shown.iter().find_map(|name| Some((said.find(name)?, name))) {
+            let mut after = said.split_off(at + name.len());
+            said.truncate(at);
+            self.clean_known(said);
+            self.clean_known(&mut after);
+            *said += name;
+            *said += &after;
+            return;
+        }
         for Entry { text, instead, is_sure, .. } in &self.entries {
             if *is_sure {
                 replace(said, text, instead);
@@ -390,5 +433,18 @@ mod tests {
         let mut said = serde_json::json!({ "a": ["hunter2", 1], "b": { "c": "is hunter2" } });
         mask.clean_json(&mut said);
         assert_eq!(said, serde_json::json!({ "a": [HIDDEN, 1], "b": { "c": "is •••" } }));
+    }
+
+    #[test]
+    fn leaves_names_that_stand_in_their_files() {
+        let file = std::env::temp_dir().join(format!("everytest-mask-{}.ts", std::process::id()));
+        fs::write(&file, "test('reads a hunter2 twice'); test('hunter2'); test(`made with ${typed}`);").unwrap();
+        let mut mask = Mask::default();
+        mask.read_names(["reads a hunter2 twice", "hunter2", "made with hunter2"].map(|title| (title, file.as_path())));
+        mask.add("hunter2");
+        fs::remove_file(file).unwrap();
+        let mut said = "hunter2: reads a hunter2 twice, made with hunter2, reads a hunter2 once".to_owned();
+        mask.clean(&mut said);
+        assert_eq!(said, "•••: reads a hunter2 twice, made with •••, reads a ••• once");
     }
 }

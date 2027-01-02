@@ -49,7 +49,7 @@ GROUPS = {
 KNOWN = [name for command, options in COMMANDS.items() for name in [command, *(f"{command}.{option}" for option in options.split())]]
 KNOWN += [f"{group}.{option}" for group, options in GROUPS.items() for option in options.split()]
 
-CLOUD = "missing: it asks Maestro's paid cloud, and is an error here"
+CLOUD = "Maestro asks its paid cloud, EveryTest an agent of the user; only tried with a stand-in for one"
 DOUBLE = "on the web two clicks and no double click, as with Maestro 2.14.0; on a phone it depends on the time between the two"
 ENABLED = "on the web, Maestro 2.14.0 knows of nothing whether it is enabled, and never finds anything with it"
 AT_ONCE = "on Android right after a start: Maestro's finger moves nothing, EveryTest's does"

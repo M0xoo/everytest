@@ -5,6 +5,7 @@ import http from 'node:http';
 import https from 'node:https';
 import { isIP } from 'node:net';
 import { dirname } from 'node:path';
+import { setTimeout as sleep } from 'node:timers/promises';
 import { brotliDecompressSync, gunzipSync, inflateRawSync, inflateSync } from 'node:zlib';
 import { EngineError } from './connection.mjs';
 import { apiCall, current, now, perform, strictApi, timeLeft } from './current.mjs';
@@ -14,7 +15,9 @@ const UNSUPPORTED = ['clientCertificates', 'proxy'];
 /** The options of a test that its API requests follow. */
 export const REQUEST_OPTIONS = ['baseURL', 'extraHTTPHeaders', 'httpCredentials', 'ignoreHTTPSErrors', 'storageState', 'userAgent', ...UNSUPPORTED];
 
-const AGENTS = { 'http:': new http.Agent({ keepAlive: true }), 'https:': new https.Agent({ keepAlive: true }) };
+/** A connection that waited 4 seconds is not used again, as in Rust: many servers close theirs after 5. */
+const KEPT = { keepAlive: true, timeout: 4000 };
+const AGENTS = { 'http:': new http.Agent(KEPT), 'https:': new https.Agent(KEPT) };
 
 // --- cookies ---
 
@@ -158,19 +161,21 @@ function send(url, { method, headers, body, insecure, signal }) {
         }
       });
     });
-    outgoing.on('error', (error) => reject(Object.assign(error, { stale: outgoing.reusedSocket && error.code === 'ECONNRESET' })));
+    outgoing.on('error', reject);
     outgoing.end(body);
   });
 }
 
-/** Sends again when a kept connection turns out to be closed by the server, and as often as `retries` allows. */
+/** Sends again what was cut off, as often as `retries` allows. */
 async function sendReliably(url, request, retries) {
-  for (let failures = 0; ; ) {
+  for (let tried = 0; ; tried++) {
     try {
       return await send(url, request);
     } catch (error) {
-      if (error.stale) continue;
-      if (error.code !== 'ECONNRESET' || failures++ >= retries) throw error;
+      if (request.signal.aborted || !retries) throw error;
+      if (tried === retries) throw new EngineError({ message: `Failed after ${tried + 1} attempt(s): ${error.message || error.code}` });
+      if (error.code !== 'ECONNRESET') throw error;
+      await sleep(250 * 2 ** tried, undefined, { signal: request.signal });
     }
   }
 }

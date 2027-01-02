@@ -1,4 +1,5 @@
 // The Compare page: its numbers come from bench/board.json. src/compare.json says which of them it shows, in which words, and has the few that are not on the board.
+import { RULE, compared } from '../bench/board.mjs';
 import { axis, ending, hidden, label, pace } from './src/race.js';
 
 const NEEDED = ['id', 'place', 'tests', 'about', 'tool', 'versions.tool', 'versions.everytest', 'commit', 'machine', 'date', 'run', 'command', 'same',
@@ -32,8 +33,8 @@ const why = row => row.same[0] !== row.same[1] ? 'Results differ, does not count
 function verdict(row) {
   if (isSharedOnly(row)) return { text: '' };
   if (why(row)) return { text: why(row) };
-  const { first, last } = sides(row), { tool, everytest } = row.total, within = (one, other) => one.median >= other.low && one.median <= other.high;
-  if (first.total === last.total || within(tool, everytest) || within(everytest, tool)) return { text: 'Both took about the same time' };
+  const { first, last } = sides(row), { tool, everytest } = row.total;
+  if (first.total === last.total || compared(row.total) === 'even') return { text: 'Both took about the same time' };
   const open = first.us ? [...row.effect ? [] : ['effect not checked'], ...Math.min(tool.rounds, everytest.rounds) < 5 ? ['too few rounds'] : []] : [];
   if (open.length) return { text: `No winner yet: ${open.join(', ')}` };
   return { text: `${first.name} was done ${first.text(sides(row).ahead)} earlier`, won: true };
@@ -117,6 +118,7 @@ export function compare(data, board, template, github) {
     close: placed('close').map(row => item(row)).join('\n'),
     missing: waiting.map(([name, why]) => `<li><b>${name}</b><span>${why}</span></li>`).join(''),
     read: day(data.runs.read),
+    rule: RULE,
     tools: data.runs.tools.map((name, i) => `<th scope="col"${i ? tag(name) : ' class="us"'}>${name}</th>`).join(''),
     runs: data.runs.rows.map(([name, ...cells]) => `<tr><th scope="row">${name}</th>${cells.map((value, i) => `<td data-is="${data.runs.tools[i]}" class="${value}${i ? '' : ' us'}"${i ? tag(data.runs.tools[i]) : ''}>${value}</td>`).join('')}</tr>`).join('\n'),
     results: tools.filter(tool => tool.results).map(({ name, results: count }) => `<details${tag(name)}><summary>Against ${name}<small>${count} ${count === 1 ? 'result' : 'results'}</small></summary><table class="every"><thead><tr>${['Tests', name, 'EveryTest', 'EveryTest, shared browser', 'The app’s own time', 'Rounds', 'When and where', 'Report'].map(title => `<th scope="col">${title}</th>`).join('')}</tr></thead><tbody>

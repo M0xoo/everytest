@@ -357,7 +357,7 @@ fn find_in_menu(process: &Process, bar: &Node, path: &[String], opened: &mut Opt
             }
             // Some menus are windows of their own, and not in what opened them.
             let new = windows_of(process).into_iter().find(|window| !before.contains(window));
-            let inside = new.and_then(|menu| Node::of(menu).ok()?).map(|menu| items_in(&menu)).unwrap_or_default();
+            let inside = new.and_then(|menu| Node::of(menu, false).ok()?).map(|menu| items_in(&menu)).unwrap_or_default();
             if !inside.is_empty() || std::time::Instant::now() >= end {
                 break inside;
             }

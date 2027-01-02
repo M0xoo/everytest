@@ -430,23 +430,25 @@ fn run_row(state: &State, paint: Paint, past: &Past) -> El {
         () => icon(Icon::Tick, paint.soft),
     };
     let time = if is_now { "now".to_owned() } else { past.time() };
+    // Outside Git there can be nothing more to say.
+    let (high, below) = if more.is_empty() { (32.0, 0.0) } else { (48.0, 16.0) };
     let inside = row()
-        .h(48.0)
+        .h(high)
         .w_full()
         .px(10.0)
         .gap(10.0)
         .center_y()
         .a11y_hidden()
-        .child(el().pb(16.0).shrink().child(mark))
+        .child(el().pb(below).shrink().child(mark))
         .child(
             col()
                 .grow(1.0)
                 .min_w(0.0)
                 .gap(2.0)
                 .child(label(&*title, BODY, if is_readable { paint.ink } else { paint.soft }))
-                .child(label(&*more, SMALL, paint.faint)),
+                .children((!more.is_empty()).then(|| label(&*more, SMALL, paint.faint))),
         )
-        .child(el().pb(16.0).shrink().child(label(&*time, SMALL, paint.faint)));
+        .child(el().pb(below).shrink().child(label(&*time, SMALL, paint.faint)));
     let said = [&*title, &*more, &*time].into_iter().filter(|said| !said.is_empty()).collect::<Vec<_>>().join(", ");
     if !is_readable {
         return el().key(format!("past-{}", past.id)).role("option").label(said).w_full().shrink().child(inside);

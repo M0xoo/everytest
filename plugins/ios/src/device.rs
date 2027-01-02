@@ -490,10 +490,11 @@ impl Device {
                 self.ask(json!({ "do": "forget", "app": bundle })).await?;
             }
         } else {
+            let was_asked = known.is_some_and(|app| !app.grants);
             if clean {
                 // The only way to be rid of all it stored; what the system keeps for it in memory goes too.
                 simctl::run(&["uninstall", &self.udid, &bundle]).await?;
-                if known.is_some_and(|app| !app.grants) {
+                if was_asked {
                     permissions::end_questions(&self.udid).await?;
                 }
             }
@@ -502,6 +503,10 @@ impl Device {
                 permissions::grant_all(&self.udid, &bundle).await?;
             } else if clean {
                 permissions::take_all(&self.udid, &bundle).await?;
+            }
+            if clean && was_asked {
+                // It may have read what the earlier installation had, before that was written over.
+                permissions::end_questions(&self.udid).await?;
             }
         }
         installed.insert(path.to_owned(), App { bundle: bundle.clone(), built, grants, is_untouched: true });

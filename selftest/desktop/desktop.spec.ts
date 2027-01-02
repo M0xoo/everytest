@@ -101,7 +101,7 @@ const times = (seen: Seen[], isSo: (look: Seen) => boolean) => {
 for (const { name, folder, given, passes, owner, isHidden } of [
   { name: 'a hidden app', folder: EXAMPLES, given: ['workbench.spec.ts'], passes: 9, owner: 'Workbench', isHidden: true },
   { name: 'a hidden Tauri app', folder: BOARD, given: ['--project=board', '--repeat-each=3'], passes: 12, owner: 'Board', isHidden: true },
-  { name: 'a Tauri app that is shown', folder: BOARD, given: ['--project=board, shown', '--repeat-each=3'], passes: 12, owner: 'Board', isHidden: false },
+  { name: 'a shown Tauri app', folder: BOARD, given: ['--project=board, shown', '--repeat-each=3'], passes: 12, owner: 'Board', isHidden: false },
 ]) {
   test(`${name} that comes to the front is behind again at once`, async ({ check, terminal }) => {
     test.skip(!process.env.CI, 'whoever sits at this Mac may change apps');

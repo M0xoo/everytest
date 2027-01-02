@@ -383,7 +383,8 @@ impl Session {
         for is_last in LAST {
             let (seen, node) = self.reach(id).await?;
             let at = self.visible(&seen, node).middle();
-            if self.play(&Gesture::tap(at, 1, 0.0), (!is_last).then_some(&seen.whole.nodes[node])).await? {
+            let held = if self.platform == Platform::Ios { ios::held(&seen.whole.nodes[node]) } else { 0.0 };
+            if self.play(&Gesture::tap(at, 1, held), (!is_last).then_some(&seen.whole.nodes[node])).await? {
                 break;
             }
         }
@@ -485,7 +486,7 @@ impl Session {
                     let (seen, node) = self.element(id).await?;
                     return ios::attribute(&seen, node, name);
                 }
-                ("GET", ["source"]) => return Ok(ios::source(&self.settled().await?).into()),
+                ("GET", ["source"]) => return Ok(ios::source(&self.settled().await?, self.package.as_deref()).into()),
                 ("GET", ["screenshot"]) => return self.act("screenshot", json!({})).await,
                 ("GET", ["context"]) => return Ok(NATIVE.into()),
                 ("GET", ["element", _, "screenshot"]) | (_, ["contexts" | "context"] | ["appium", "element", ..]) => {

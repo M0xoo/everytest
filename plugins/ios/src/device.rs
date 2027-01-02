@@ -310,6 +310,24 @@ fn newest(path: &Path) -> std::io::Result<SystemTime> {
     Ok(newest)
 }
 
+/// Whether all that is in one app is in the other, byte by byte.
+fn is_the_same(app: &Path, other: &Path) -> std::io::Result<bool> {
+    let about = fs::symlink_metadata(app)?;
+    if about.is_symlink() {
+        return Ok(fs::read_link(app)? == fs::read_link(other)?);
+    }
+    if !about.is_dir() {
+        return Ok(about.len() == fs::metadata(other)?.len() && fs::read(app)? == fs::read(other)?);
+    }
+    for entry in fs::read_dir(app)? {
+        let entry = entry?;
+        if !is_the_same(&entry.path(), &other.join(entry.file_name()))? {
+            return Ok(false);
+        }
+    }
+    Ok(fs::read_dir(app)?.count() == fs::read_dir(other)?.count())
+}
+
 impl Device {
     /// Starts it if it does not run yet, and answers once it is ready. One with a lock is only there for tests.
     pub async fn start(udid: String, model: String, lock: Option<Lock>, ends: bool) -> Result<Self> {
@@ -383,6 +401,12 @@ impl Device {
         Ok(seen)
     }
 
+    /// Where the system keeps an app, if it is installed.
+    async fn container(&self, bundle: &str) -> Option<PathBuf> {
+        let said = simctl::run(&["get_app_container", &self.udid, bundle, "app"]).await.ok()?;
+        Some(PathBuf::from(String::from_utf8_lossy(&said).trim()))
+    }
+
     /// Installs the app at `path`, without anything it stored if `clean`, and answers its bundle identifier.
     pub async fn install(&self, path: &Path, clean: bool, grants: bool) -> Result<String> {
         let built =
@@ -403,13 +427,17 @@ impl Device {
                 permissions::end_questions(&self.udid).await?;
             }
         }
-        simctl::run(&["install", &self.udid, &path.to_string_lossy()]).await?;
+        // To install it again would end it while it runs.
+        let is_there = !clean && self.container(&bundle).await.is_some_and(|there| is_the_same(path, &there).unwrap_or_default());
+        if !is_there {
+            simctl::run(&["install", &self.udid, &path.to_string_lossy()]).await?;
+        }
         if grants {
             permissions::grant_all(&self.udid, &bundle).await?;
         } else if clean {
             permissions::take_all(&self.udid, &bundle).await?;
         }
-        installed.insert(path.to_owned(), App { bundle: bundle.clone(), built, grants, is_untouched: true });
+        installed.insert(path.to_owned(), App { bundle: bundle.clone(), built, grants, is_untouched: !is_there });
         Ok(bundle)
     }
 
@@ -803,6 +831,27 @@ impl Driver for Device {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn knows_an_app_that_is_installed_already() {
+        let folder = std::env::temp_dir().join(format!("everytest-same-{}", std::process::id()));
+        let write = |name: &str, text: &str| {
+            let file = folder.join(name);
+            fs::create_dir_all(file.parent().unwrap()).unwrap();
+            fs::write(file, text).unwrap();
+        };
+        let same = || is_the_same(&folder.join("one"), &folder.join("other")).unwrap_or_default();
+        write("one/parts/code", "a");
+        write("other/parts/code", "a");
+        assert!(same());
+        write("other/parts/code", "b");
+        assert!(!same());
+        write("other/parts/code", "a");
+        write("other/more", "");
+        assert!(!same());
+        fs::remove_dir_all(&folder).unwrap();
+        assert!(!same());
+    }
 
     #[test]
     fn sees_when_nothing_was_selected() {

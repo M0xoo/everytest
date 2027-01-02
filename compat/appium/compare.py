@@ -164,7 +164,7 @@ def parts(key, appium, everytest):
     """Where two answers part, as the beginning of a page source says nothing."""
     told = [json.dumps(answer, ensure_ascii=False) for answer in (appium, everytest)]
     same = len(os.path.commonprefix(told))
-    return f"\n    {key}\n" + "\n".join(f"      {name:9} {text[max(0, same - 80):same + 1200]}" for name, text in zip(PORTS, told))
+    return f"\n    {key}\n" + "\n".join(f"      {name:9} {text[max(0, same - 80):same + (1200 if key != "source" else 30000)]}" for name, text in zip(PORTS, told))
 
 
 # How far two effects may be apart: tools round to a pixel in their own way, and a list that was flung comes to

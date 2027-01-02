@@ -139,8 +139,28 @@ impl Gesture {
                 path.push(json!([at.0, at.1, (when - began).round()]));
             }
         }
-        Ok(paths.into_iter().map(Value::from).collect())
+        Ok(paths.into_iter().map(|path| corners(path).into()).collect())
     }
+}
+
+/// A path without the points on the way from one to the next. iOS adds those itself, and loses some that come too fast.
+fn corners(path: Vec<Value>) -> Vec<Value> {
+    let side = |step: &Value, index: usize| step[index].as_f64().unwrap_or_default();
+    let mut kept: Vec<Value> = Vec::new();
+    let mut steps = path.into_iter().peekable();
+    while let Some(step) = steps.next() {
+        let is_on_the_way = kept.last().zip(steps.peek()).is_some_and(|(before, after)| {
+            let part = (side(&step, 2) - side(before, 2)) / (side(after, 2) - side(before, 2));
+            [0, 1].into_iter().all(|index| {
+                let (from, to) = (side(before, index), side(after, index));
+                (from + (to - from) * part - side(&step, index)).abs() < 0.5
+            })
+        });
+        if !is_on_the_way {
+            kept.push(step);
+        }
+    }
+    kept
 }
 
 /// Moves over a part of an area, from its edge. `direction` is where the finger goes.
@@ -318,6 +338,13 @@ mod tests {
         assert_eq!(paths[0].as_array().unwrap().last().unwrap(), &json!([10.0, 5.0, 300.0]));
         let (two, _) = read(&json!([finger, finger]), &HashMap::new()).unwrap();
         assert!(two.paths().is_err());
+        let there_and_back = json!({ "type": "pointer", "actions": [
+            step("pointerMove", 10, 0), { "type": "pointerDown" }, step("pointerMove", 100, 600), step("pointerMove", 10, 500),
+            { "type": "pause", "duration": 200 }, { "type": "pointerUp" },
+        ] });
+        let (gesture, _) = read(&json!([there_and_back]), &HashMap::new()).unwrap();
+        let corners = json!([[10.0, 5.0, 0.0], [100.0, 5.0, 600.0], [10.0, 5.0, 1100.0], [10.0, 5.0, 1300.0]]);
+        assert_eq!(gesture.paths().unwrap(), [corners]);
     }
 
     #[test]

@@ -41,6 +41,7 @@
 + (id)sharedDevice;
 - (id<Accessibility>)accessibilityInterface;
 - (id<Snapshot>)rootElementSnapshot;
+- (NSDictionary *)additionalAttributes;
 - (int)processIdentifier;
 + (NSSet *)axAttributesForElementSnapshotKeyPaths:(NSArray *)paths isMacOS:(BOOL)isMacOS;
 - (id)initForTouchAtPoint:(CGPoint)point offset:(double)offset;
@@ -69,6 +70,8 @@ static const NSTimeInterval QUICKEST_TAP = 0.06;
     NSInteger _changes;
     /// Whether what was seen last was not asked for yet.
     BOOL _isFresh;
+    /// What the system calls `visible` and `accessible`, once someone wants to know: it takes longer.
+    NSDictionary<NSString *, id> *_more;
 }
 
 static void ignore(id self, SEL name, id notification, id element, id payload) {
@@ -99,6 +102,7 @@ static void ignore(id self, SEL name, id notification, id element, id payload) {
     if ([what isEqual:@"type"]) return [self type:asked[@"text"]];
     if ([what isEqual:@"key"]) return [self key:asked[@"key"] modifiers:[asked[@"modifiers"] unsignedIntegerValue]];
     if ([what isEqual:@"prefer"]) return [self prefer:asked[@"settings"]];
+    if ([what isEqual:@"tellMore"]) return [self tellMore];
     if ([what isEqual:@"turn"]) return [self turn:[asked[@"orientation"] integerValue]];
     [NSException raise:@"Unknown" format:@"unknown request %@", what];
     return nil;
@@ -138,6 +142,20 @@ static void ignore(id self, SEL name, id notification, id element, id payload) {
 - (NSArray *)partsOf:(id)element {
     id children = *(__unsafe_unretained id *)dlsym(RTLD_DEFAULT, "XC_kAXXCAttributeChildren");
     return [_accessibility attributesForElement:element attributes:@[ children ] error:nil][children];
+}
+
+- (id)tellMore {
+    if (!_more) {
+        NSMutableDictionary *more = [NSMutableDictionary new];
+        void *visible = dlsym(RTLD_DEFAULT, "XC_kAXXCAttributeIsVisible");
+        void *accessible = dlsym(RTLD_DEFAULT, "XC_kAXXCAttributeIsElement");
+        if (visible) more[@"visible"] = *(__unsafe_unretained id *)visible;
+        if (accessible) more[@"accessible"] = *(__unsafe_unretained id *)accessible;
+        _more = more;
+        _attributes = [_attributes arrayByAddingObjectsFromArray:more.allValues];
+        _isFresh = NO;
+    }
+    return _more.allKeys;
 }
 
 /// An app that is just starting or busy does not answer; the next look may.
@@ -198,6 +216,12 @@ static void ignore(id self, SEL name, id notification, id element, id payload) {
     if (element.placeholderValue.length) told[@"hint"] = element.placeholderValue;
     if (element.value) told[@"value"] = [element.value description];
     if (element.hasKeyboardFocus) told[@"focus"] = @YES;
+    if (_more && [(id)element respondsToSelector:@selector(additionalAttributes)]) {
+        NSDictionary *said = [(id)element additionalAttributes];
+        [_more enumerateKeysAndObjectsUsingBlock:^(NSString *name, id key, BOOL *stop) {
+          if (said[key]) told[name] = @([said[key] boolValue]);
+        }];
+    }
     NSMutableArray *children = [NSMutableArray new];
     for (id<Snapshot> child in element.children) [children addObject:[self describe:child]];
     if (children.count) told[@"children"] = children;

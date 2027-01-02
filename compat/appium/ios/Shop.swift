@@ -10,11 +10,16 @@ func note(_ line: String) {
 @main
 final class Shop: UIResponder, UIApplicationDelegate {
     var window: UIWindow?
+    private var keyboard = "no keyboard"
 
     func application(_: UIApplication, didFinishLaunchingWithOptions _: [UIApplication.LaunchOptionsKey: Any]?) -> Bool {
         note("started")
         for (name, event) in [("keyboard", UIResponder.keyboardDidShowNotification), ("no keyboard", UIResponder.keyboardDidHideNotification)] {
-            NotificationCenter.default.addObserver(forName: event, object: nil, queue: .main) { _ in note(name) }
+            NotificationCenter.default.addObserver(forName: event, object: nil, queue: .main) { [self] _ in
+                // iOS tells it again when the keyboard only changes its height, sooner or later with any tool.
+                if keyboard != name { note(name) }
+                keyboard = name
+            }
         }
         window = UIWindow(frame: UIScreen.main.bounds)
         window?.rootViewController = Main()

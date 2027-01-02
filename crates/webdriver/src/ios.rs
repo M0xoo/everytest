@@ -107,6 +107,26 @@ const TYPES: &[&str] = &[
     "StatusItem",
 ];
 
+/// What the source calls the traits, by their bits.
+const TRAITS: &[(u64, &str)] = &[
+    (1 << 0, "Button"),
+    (1 << 1, "Link"),
+    (1 << 2, "Image"),
+    (SELECTED, "Selected"),
+    (1 << 4, "PlaysSound"),
+    (1 << 5, "KeyboardKey"),
+    (1 << 6, "StaticText"),
+    (1 << 7, "SummaryElement"),
+    (DISABLED, "NotEnabled"),
+    (1 << 9, "UpdatesFrequently"),
+    (1 << 10, "SearchField"),
+    (1 << 11, "StartsMediaSession"),
+    (1 << 12, "Adjustable"),
+    (1 << 13, "AllowsDirectInteraction"),
+    (1 << 14, "CausesPageTurn"),
+    (1 << 16, "Header"),
+];
+
 const SELECTED: u64 = 1 << 3;
 const DISABLED: u64 = 1 << 8;
 
@@ -141,17 +161,25 @@ fn add(told: &Value, place: (Option<usize>, usize), path: &str, clip: Area, node
     let class = format!("XCUIElementType{kind}");
     let path = format!("{path}/{position}");
     let mut attributes = vec![("type", class.clone())];
-    let texts = [("value", value), ("name", name), ("label", said("label")), ("placeholderValue", said("hint"))];
+    // UIKit gives these an empty label, and all others none.
+    let label = said("label").or(matches!(kind, "TextField" | "SecureTextField").then_some(""));
+    let texts = [("value", value), ("name", name), ("label", label), ("placeholderValue", said("hint"))];
     attributes.extend(texts.into_iter().filter_map(|(name, text)| Some((name, text?.to_owned()))));
-    let whole = |side: f64| (side.round() as i64).to_string();
+    // The smallest area of whole points that has all of it.
+    let whole = |start: f64, end: f64| ((end.ceil() - start.floor()) as i64).to_string();
+    let named = TRAITS.iter().filter(|(bit, _)| traits & bit != 0).map(|(_, name)| *name);
     attributes.extend([
         ("enabled", truth(traits & DISABLED == 0)),
-        ("visible", truth(!shown.is_empty())),
-        ("x", whole(area.left)),
-        ("y", whole(area.top)),
-        ("width", whole(area.right - area.left)),
-        ("height", whole(area.bottom - area.top)),
+        ("visible", truth(told["visible"].as_bool().unwrap_or(!shown.is_empty()))),
+    ]);
+    attributes.extend(told["accessible"].as_bool().map(|is| ("accessible", truth(is))));
+    attributes.extend([
+        ("x", (area.left.floor() as i64).to_string()),
+        ("y", (area.top.floor() as i64).to_string()),
+        ("width", whole(area.left, area.right)),
+        ("height", whole(area.top, area.bottom)),
         ("index", position.to_string()),
+        ("traits", named.collect::<Vec<_>>().join(", ")),
         ("selected", truth(traits & SELECTED != 0)),
         ("focused", truth(told["focus"] == true)),
     ]);
@@ -196,8 +224,13 @@ fn told(seen: &Seen) -> Tree {
     told
 }
 
-pub fn source(seen: &Seen) -> String {
-    told(seen).source(0)
+pub fn source(seen: &Seen, bundle: Option<&str>) -> String {
+    let mut told = told(seen);
+    let app = &mut told.nodes[0];
+    let process = app.key.split_once(':').map(|(process, _)| process.to_owned());
+    app.attributes.extend(process.map(|process| ("processId", process)));
+    app.attributes.extend(bundle.map(|bundle| ("bundleId", bundle.to_owned())));
+    told.source_in("AppiumAUT")
 }
 
 /// What of an element a finger can touch.
@@ -216,8 +249,10 @@ fn within(node: &Node, from: usize) -> Node {
 pub fn find(seen: &Seen, using: &str, value: &str, around: Option<usize>) -> Result<Vec<usize>> {
     let nodes = &seen.whole.nodes;
     let range = || around.map_or(0..nodes.len(), |outer| outer + 1..nodes[outer].end);
+    // By its name or a predicate, an element is also found in itself.
+    let with_itself = || around.map_or(0..nodes.len(), |outer| outer..nodes[outer].end);
     Ok(match using {
-        "id" | "name" | "accessibility id" => range().filter(|node| nodes[*node].get("name") == Some(value)).collect(),
+        "id" | "name" | "accessibility id" => with_itself().filter(|node| nodes[*node].get("name") == Some(value)).collect(),
         "class name" => range().filter(|node| nodes[*node].name == value).collect(),
         "xpath" => {
             // For a path, an element is a document of its own.
@@ -227,7 +262,7 @@ pub fn find(seen: &Seen, using: &str, value: &str, around: Option<usize>) -> Res
         }
         "-ios predicate string" => {
             let predicate = predicate::read(value, known)?;
-            range().filter(|node| predicate.fits(&nodes[*node])).collect()
+            with_itself().filter(|node| predicate.fits(&nodes[*node])).collect()
         }
         "-ios class chain" => predicate::follow(&seen.whole, value, around.unwrap_or(0), known)?,
         other => return Err(Failure::selector(format!("the locator strategy `{other}` is not supported for iOS"))),
@@ -236,8 +271,23 @@ pub fn find(seen: &Seen, using: &str, value: &str, around: Option<usize>) -> Res
 
 /// What the source calls an attribute that also has other names.
 pub fn known(name: &str) -> Option<&'static str> {
-    const SAME: &[&str] =
-        &["type", "value", "name", "label", "enabled", "visible", "x", "y", "width", "height", "index", "selected", "focused"];
+    const SAME: &[&str] = &[
+        "type",
+        "value",
+        "name",
+        "label",
+        "enabled",
+        "visible",
+        "x",
+        "y",
+        "width",
+        "height",
+        "index",
+        "selected",
+        "focused",
+        "accessible",
+        "traits",
+    ];
     Some(match name {
         "wdType" | "className" => "type",
         "wdValue" => "value",
@@ -247,6 +297,8 @@ pub fn known(name: &str) -> Option<&'static str> {
         "wdVisible" | "isVisible" => "visible",
         "wdSelected" | "isSelected" => "selected",
         "wdIndex" => "index",
+        "wdAccessible" | "isAccessible" => "accessible",
+        "wdTraits" => "traits",
         "placeholderValue" | "wdPlaceholderValue" => "placeholderValue",
         other => SAME.iter().copied().find(|known| *known == other)?,
     })
@@ -255,7 +307,19 @@ pub fn known(name: &str) -> Option<&'static str> {
 pub fn attribute(seen: &Seen, node: usize, name: &str) -> Result<Value> {
     let known = known(name)
         .ok_or_else(|| Failure::new(Kind::UnknownCommand, format!("the attribute `{name}` is not known for iOS yet")))?;
-    Ok(seen.whole.nodes[node].get(known).into())
+    let value = seen.whole.nodes[node].get(known);
+    // As a number these two are a no and a yes for Appium.
+    Ok(match (known, value) {
+        ("index", Some("0")) => "false".into(),
+        ("index", Some("1")) => "true".into(),
+        ("accessible", None) => return Err(Failure::new(Kind::UnknownCommand, "this iOS does not tell what is accessible")),
+        _ => value.into(),
+    })
+}
+
+/// How many milliseconds a finger has to stay on an element, as a switch may not feel a quick one.
+pub fn held(node: &Node) -> f64 {
+    if matches!(kind(node), "Switch" | "Toggle") { 150.0 } else { 0.0 }
 }
 
 /// What an element says: its value, or else its label.
@@ -356,7 +420,9 @@ pub fn options(wanted: &Map<String, Value>, devices: usize) -> Result<Value> {
     }
     if let Some(bundle) = named("bundleId").filter(|_| named("app").is_none()) {
         options["bundleId"] = bundle.into();
-        // `start_what_is_there` does it.
+    }
+    // `start_what_is_there` does it.
+    if options.get("bundleId").is_some() || options["keepData"] == true {
         options["waits"] = true.into();
     }
     Ok(options)
@@ -365,14 +431,14 @@ pub fn options(wanted: &Map<String, Value>, devices: usize) -> Result<Value> {
 impl Session {
     /// An app that no file is given for loses what it stored and starts anew, unless `noReset` is set.
     async fn start_what_is_there(&mut self, wanted: &Map<String, Value>) -> Result<()> {
-        let Some(bundle) = wanted.get("bundleId").and_then(Value::as_str).filter(|_| !wanted.contains_key("app")) else {
+        let is_kept = wanted.get("noReset") == Some(&Value::Bool(true));
+        let Some(bundle) = self.package.clone().filter(|_| is_kept || !wanted.contains_key("app")) else {
             return Ok(());
         };
-        let is_kept = wanted.get("noReset") == Some(&Value::Bool(true));
         if !is_kept {
             // What belongs to iOS cannot be installed anew.
             let how = if bundle.starts_with("com.apple.") { "stop" } else { "clearData" };
-            self.act(how, bundle.into()).await?;
+            self.act(how, bundle.clone().into()).await?;
         }
         if wanted.get("autoLaunch") != Some(&Value::Bool(false)) {
             self.act("launch", json!({ "package": bundle, "stop": !is_kept })).await?;
@@ -384,9 +450,10 @@ impl Session {
         if wanted.get("noReset") == Some(&Value::Bool(true)) {
             self.act("letStay", Value::Null).await?;
         }
-        self.start_what_is_there(wanted).await?;
+        self.ask(json!({ "do": "tellMore" })).await?;
         let about = self.act("about", Value::Null).await?;
         self.package = about["bundle"].as_str().map(ToOwned::to_owned);
+        self.start_what_is_there(wanted).await?;
         for (name, value) in wanted {
             if let Some(name) = name.strip_prefix("settings[").and_then(|name| name.strip_suffix(']')) {
                 self.set(&json!({ name: value }))?;
@@ -453,11 +520,20 @@ impl Session {
 
     /// Types behind what is in a field.
     pub async fn write_on_iphone(&mut self, id: &str, text: &str) -> Result<()> {
-        self.focus(id).await?;
+        let (seen, node) = self.element(id).await?;
+        if FIELDS.contains(&kind(&seen.whole.nodes[node])) {
+            self.focus(id).await?;
+        } else {
+            // It may be a part of a field, or no field at all, which Appium does not mind.
+            self.tap(id).await?;
+        }
         self.type_on_iphone(text).await
     }
 
     pub async fn clear_on_iphone(&mut self, id: &str) -> Result<()> {
+        /// So many taps select a whole paragraph.
+        const SELECTS_ALL: u32 = 4;
+        let mut is_first = true;
         let end = Instant::now() + REACTS_WITHIN;
         loop {
             let (seen, node) = self.element(id).await?;
@@ -468,8 +544,15 @@ impl Session {
                 return Err(Failure::new(Kind::InvalidElementState, "the field keeps what is in it"));
             }
             self.focus(id).await?;
-            // Command and A, as the cursor may be anywhere.
-            self.ask(json!({ "do": "key", "key": "a", "modifiers": 1 << 4 })).await?;
+            // The cursor may be anywhere, so all is selected first: with the finger, as keys with Command hide the keyboard.
+            if is_first && kind(&seen.whole.nodes[node]) != "TextView" {
+                let (seen, node) = self.reach(id).await?;
+                let at = visible(&seen, node).middle();
+                self.play_on_iphone(&Gesture::tap(at, SELECTS_ALL, 0.0)).await?;
+            } else {
+                self.ask(json!({ "do": "key", "key": "a", "modifiers": 1 << 4 })).await?;
+            }
+            is_first = false;
             self.type_on_iphone("\u{e003}").await?;
         }
     }
@@ -583,6 +666,7 @@ mod tests {
         assert_eq!(names(&shop, "-ios class chain", "**/XCUIElementTypeCell[$label BEGINSWITH 'Milk'$]"), [6]);
         assert_eq!(find(&shop, "class name", "XCUIElementTypeButton", Some(5)).unwrap(), [8, 9, 10]);
         assert_eq!(find(&shop, "xpath", "//XCUIElementTypeButton", Some(5)).unwrap(), [8, 9, 10]);
+        assert_eq!(find(&shop, "accessibility id", "add", Some(4)).unwrap(), [4]);
         assert!(find(&shop, "-android uiautomator", "new UiSelector()", None).is_err());
     }
 
@@ -598,6 +682,8 @@ mod tests {
         assert_eq!(words(&shop.whole.nodes[4]), "Add");
         assert_eq!(attribute(10, "visible"), "false");
         assert!(super::attribute(&shop, 4, "accessible").is_err());
+        assert_eq!(attribute(0, "index"), "false");
+        assert_eq!(attribute(4, "traits"), "Button, NotEnabled");
     }
 
     #[test]
@@ -610,7 +696,9 @@ mod tests {
 
     #[test]
     fn writes_the_source_without_what_it_does_not_tell() {
-        let source = source(&shop());
+        let source = source(&shop(), Some("org.everytest.shop"));
+        assert!(source.starts_with("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<AppiumAUT>\n  <XCUIElementTypeApplication "));
+        assert!(source.contains("bundleId=\"org.everytest.shop\""));
         assert!(
             source.contains("<XCUIElementTypeStaticText type=\"XCUIElementTypeStaticText\" value=\"Milk &amp; &lt;eggs&gt;\"")
         );
@@ -624,6 +712,6 @@ mod tests {
         assert!(failure.message.ends_with(": autoAcceptAlerts, language"), "{}", failure.message);
         let wanted = json!({ "platformName": "iOS", "app": "Shop.app", "deviceName": "iPhone 16", "noReset": true });
         let options = options(wanted.as_object().unwrap(), 2).unwrap();
-        assert_eq!(options, json!({ "devices": 2, "keepData": true, "waits": false, "app": "Shop.app", "device": "iPhone 16" }));
+        assert_eq!(options, json!({ "devices": 2, "keepData": true, "waits": true, "app": "Shop.app", "device": "iPhone 16" }));
     }
 }

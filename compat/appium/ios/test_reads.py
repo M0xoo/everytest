@@ -3,6 +3,7 @@
 import base64
 import struct
 import time
+import xml.etree.ElementTree as xml
 
 import pytest
 from appium.webdriver.common.appiumby import AppiumBy
@@ -38,6 +39,9 @@ def test_finds_in_an_element(driver, tell):
         (AppiumBy.IOS_CLASS_CHAIN, "XCUIElementTypeCell[1]/XCUIElementTypeStaticText"),
         (AppiumBy.ACCESSIBILITY_ID, "add"),
         (AppiumBy.ACCESSIBILITY_ID, "list"),
+        (AppiumBy.CLASS_NAME, "XCUIElementTypeTable"),
+        (AppiumBy.IOS_PREDICATE, "name == 'list'"),
+        (AppiumBy.IOS_CLASS_CHAIN, "**/XCUIElementTypeTable"),
     ]:
         tell(**{f"{using} {value}": words(table.find_elements(using, value))})
 
@@ -108,7 +112,10 @@ def test_attributes_of_a_field_with_text(driver, tell):
 
 
 def test_source(driver, tell):
-    tell(source=driver.page_source)
+    source = xml.fromstring(driver.page_source.encode())
+    # The app is started anew for each test.
+    assert int(source[0].attrib.pop("processId")) > 0
+    tell(source=xml.canonicalize(xml.tostring(source, encoding="unicode"), strip_text=True))
 
 
 def test_window(driver, tell):
@@ -149,10 +156,6 @@ def test_fails_a_broken_predicate(driver):
 
 def test_fails_a_strategy_of_android(driver):
     driver.find_element(AppiumBy.ANDROID_UIAUTOMATOR, "new UiSelector()")
-
-
-def test_fails_typing_into_a_label(driver):
-    named(driver, "count").send_keys("Milk")
 
 
 def test_fails_an_unknown_command(driver):

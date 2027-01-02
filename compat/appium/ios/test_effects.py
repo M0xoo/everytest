@@ -34,6 +34,10 @@ def typed(driver):
     named(driver, "item").send_keys("Milk")
 
 
+def words(driver):
+    named(driver, "item").send_keys("Milk. Two eggs")
+
+
 def stopped(driver):
     simctl("terminate", SHOP)
 
@@ -59,7 +63,9 @@ COMMANDS = {
     "send keys without a key for them": (nothing, lambda driver: named(driver, "item").send_keys("Käse 🧀")),
     "send keys and enter": (nothing, lambda driver: named(driver, "item").send_keys("Milk\n")),
     "send keys to a secret field": (nothing, lambda driver: named(driver, "secret").send_keys("pa55 Word")),
+    "leaves alone: send keys to a label": (nothing, lambda driver: named(driver, "count").send_keys("Milk")),
     "clear": (typed, lambda driver: named(driver, "item").clear()),
+    "clear some words": (words, lambda driver: named(driver, "item").clear()),
     "actions: tap": (nothing, finger("add")),
     "actions: move": (nothing, finger("list", (0, -150, 600), (0, 0, 500))),
     "activate_app": (stopped, lambda driver: driver.activate_app(SHOP)),

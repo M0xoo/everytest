@@ -7,7 +7,7 @@ use std::{
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
-use tokio::time::{sleep, timeout};
+use tokio::time::{Instant, sleep, timeout};
 
 use super::{
     World,
@@ -21,6 +21,8 @@ const OFTEN: Duration = Duration::from_millis(250);
 const PATIENCE: Duration = Duration::from_secs(1);
 /// There is no other picture of a failure, and a large one takes a while on a busy computer.
 const LAST: Duration = Duration::from_secs(5);
+
+struct Late;
 
 /// Takes pictures for as long as `work` goes on.
 pub async fn during<T>(world: &World, test: &Rc<RunningTest>, work: impl Future<Output = T>) -> T {
@@ -40,18 +42,28 @@ pub async fn during<T>(world: &World, test: &Rc<RunningTest>, work: impl Future<
 
 /// Tells how the screen looks, unless it still looks the same. No step waits for a picture that nobody asked for.
 pub async fn take(world: &World, test: &RunningTest) {
-    tell(world, test, world.console.is_pictured(), PATIENCE).await;
+    let _ = tell(world, test, world.console.is_pictured(), PATIENCE).await;
 }
 
-/// The same with a picture in any case, for a test that failed.
+/// The same with a picture in any case, for a test that failed. It says so when none came in time.
 pub async fn take_last(world: &World, test: &RunningTest) {
     let has_dialog = test.last_call.borrow().as_ref().is_some_and(|last| last.page.has_dialog());
-    tell(world, test, true, if has_dialog { PATIENCE } else { LAST }).await;
+    let patience = if has_dialog { PATIENCE } else { LAST };
+    let is_late = tell(world, test, true, patience).await.is_err();
+    test.lacks_picture.set(is_late.then_some(if has_dialog {
+        "The page showed a dialog when the test failed, so it was not drawn."
+    } else {
+        "The screen was not drawn within 5 seconds after the test failed."
+    }));
 }
 
-async fn tell(world: &World, test: &RunningTest, wants_picture: bool, patience: Duration) {
-    let at = tenths(test.started.elapsed());
-    let Ok(Some(shows)) = timeout(patience, look(world, test, wants_picture, patience)).await else { return };
+/// Fails when the time ran out.
+async fn tell(world: &World, test: &RunningTest, wants_picture: bool, patience: Duration) -> Result<(), Late> {
+    let (at, asked) = (tenths(test.started.elapsed()), Instant::now());
+    let Ok(Some(shows)) = timeout(patience, look(world, test, wants_picture, patience)).await else {
+        // A plugin that gives up by itself may answer just before the time is over here.
+        return if asked.elapsed() >= patience { Err(Late) } else { Ok(()) };
+    };
     let mut hasher = DefaultHasher::new();
     let (Shown::Picture(said) | Shown::File(said) | Shown::Text(said)) = &shows;
     said.hash(&mut hasher);
@@ -59,6 +71,7 @@ async fn tell(world: &World, test: &RunningTest, wants_picture: bool, patience: 
     if test.glanced.replace(look) != look {
         world.console.happened(|| Event::Screen { test: test.id.clone(), at, shows });
     }
+    Ok(())
 }
 
 async fn look(world: &World, test: &RunningTest, wants_picture: bool, patience: Duration) -> Option<Shown> {
